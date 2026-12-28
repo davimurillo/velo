@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
+</p>
+
 # Registro de Cambios — VELO Universal Programming Language
 
 > 🌐 **Idioma / Language:** [English (`CHANGELOG.md`)](CHANGELOG.md) | **Español**

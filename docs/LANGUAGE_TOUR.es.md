@@ -1,4 +1,8 @@
-# Recorrido del Lenguaje VELO (`v0.3.0-dev` — Verificado hasta M12)
+<p align="center">
+  <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
+</p>
+
+# Recorrido del Lenguaje VELO (`v0.3.0-dev` — Verificado hasta M14)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 

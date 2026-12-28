@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../docs/assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
+</p>
+
 # VELO — Reproducible Benchmarks (`v0.2.0` — WASM/WASI + LLVM Native)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`RESULTS.es.md`)](RESULTS.es.md)

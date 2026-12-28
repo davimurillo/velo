@@ -1,4 +1,8 @@
-# VELO Language Tour (`v0.3.0-dev` — Verified through M12)
+<p align="center">
+  <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
+</p>
+
+# VELO Language Tour (`v0.3.0-dev` — Verified through M14)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`LANGUAGE_TOUR.es.md`)](LANGUAGE_TOUR.es.md)
 

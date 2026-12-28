@@ -1,4 +1,8 @@
-# Guía de Inicio Rápido — VELO (`v0.2.0`)
+<p align="center">
+  <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
+</p>
+
+# Guía de Inicio Rápido — VELO (`v0.2.0` → `v0.3.0-dev`)
 
 > 🌐 **Idioma / Language:** [English (`GETTING_STARTED.md`)](GETTING_STARTED.md) | **Español**
 

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
+</p>
+
 # VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.3.0-dev`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.

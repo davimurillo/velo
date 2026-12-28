@@ -1,4 +1,8 @@
-# Getting Started — VELO (`v0.2.0`)
+<p align="center">
+  <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
+</p>
+
+# Getting Started — VELO (`v0.2.0` → `v0.3.0-dev`)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`GETTING_STARTED.es.md`)](GETTING_STARTED.es.md)
 

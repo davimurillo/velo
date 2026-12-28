@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="280" />
+</p>
+
 # VELO — Universal Programming Language
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
