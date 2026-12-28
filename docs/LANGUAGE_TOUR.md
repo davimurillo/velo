@@ -188,7 +188,27 @@ fn sum_values<T: Valued, U: Valued>(a: &T, b: &U) -> Decimal {
 
 ---
 
-## 8. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 8. First-Class Functions, Capturing Closures, Combinators & Safe Slices (`VELO-SPEC-016`)
+
+- **Uniform function values (`fn(P1, ...) -> R`):** Pass named functions or by-value capturing closures (`|x| ...`, `|| ...`) as arguments, store them in variables, or return them from higher-order functions. Closures move non-`Copy` captures (`E0402`), forbid capturing references/slices (`E0312`), and are pure by default (`E0501`).
+- **Bounds-checked immutable slices (`&[T]`):** Slice vectors (`v[1..4]`, `v.as_slice()`) and sub-slice (`s[0..2]`) without copying elements; out-of-bounds ranges or indices trap deterministically with `AbiStatus::IndexOutOfBounds (9)`, and NLL borrow provenance prevents mutating the backing `Vec` while a slice is live (`E0403`) or returning a dangling slice (`E0404`).
+- **Functional combinators:** Chain `.filter()`, `.map()`, and `.fold()` over both `Vec<T>` and `&[T]` with left-to-right determinism.
+
+```velo
+fn make_tax_multiplier(rate: Decimal) -> fn(Decimal) -> Decimal {
+    return |net: Decimal| -> Decimal { return net * (1.00 + rate) }
+}
+
+let add_vat = make_tax_multiplier(0.18)
+let prices = [100.00, 50.00, 200.00, 25.00]
+let window: &[Decimal] = prices[1..3]
+let total = window.filter(|p| p >= 50.00).map(add_vat).fold(0.00, |acc, x| acc + x)
+assert(total == 295.0000)
+```
+
+---
+
+## 9. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

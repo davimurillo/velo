@@ -51,6 +51,8 @@ pub struct RuntimeFuncs {
     pub vec_new: u32,
     pub vec_ensure_cap: u32,
     pub vec_elem_ptr: u32,
+    pub slice_check_bounds: u32,
+    pub slice_elem_ptr: u32,
     pub write_fd: u32,
     pub trap: u32,
     pub print_str: u32,
@@ -163,6 +165,14 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
         vec_new: module.reserve_func(vec![ValType::I32, ValType::I32], vec![ValType::I32]),
         vec_ensure_cap: module.reserve_func(vec![ValType::I32, ValType::I32], vec![]),
         vec_elem_ptr: module.reserve_func(vec![ValType::I32, ValType::I64], vec![ValType::I32]),
+        slice_check_bounds: module.reserve_func(
+            vec![ValType::I64, ValType::I64, ValType::I64],
+            vec![],
+        ),
+        slice_elem_ptr: module.reserve_func(
+            vec![ValType::I32, ValType::I64, ValType::I32, ValType::I64],
+            vec![ValType::I32],
+        ),
         write_fd: module.reserve_func(vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
         trap: module.reserve_func(vec![ValType::I32], vec![]),
         print_str: module.reserve_func(vec![ValType::I64], vec![]),
@@ -756,6 +766,51 @@ fn build_vec_helpers(m: &mut WasmModule, rt: &RuntimeFuncs) {
         b.i32_mul();
         b.i32_add();
         m.set_func_body(rt.vec_elem_ptr, b);
+    }
+
+    // 4. slice_check_bounds(len: i64, start: i64, end: i64) -> traps IndexOutOfBounds (9)
+    {
+        let mut b = FuncBody::new();
+        b.local_get(1);
+        b.i64_const(0);
+        b.i64_lt_s();
+        b.local_get(2);
+        b.local_get(1);
+        b.i64_lt_s();
+        b.i32_or();
+        b.local_get(2);
+        b.local_get(0);
+        b.i64_gt_s();
+        b.i32_or();
+        b.if_(BlockType::Empty);
+        b.i32_const(AbiStatus::IndexOutOfBounds as i32);
+        b.call(rt.trap);
+        b.end();
+        m.set_func_body(rt.slice_check_bounds, b);
+    }
+
+    // 5. slice_elem_ptr(data_ptr: i32, len: i64, elem_size: i32, idx: i64) -> i32
+    {
+        let mut b = FuncBody::new();
+        b.local_get(3);
+        b.i64_const(0);
+        b.i64_lt_s();
+        b.local_get(3);
+        b.local_get(1);
+        b.i64_ge_s();
+        b.i32_or();
+        b.if_(BlockType::Empty);
+        b.i32_const(AbiStatus::IndexOutOfBounds as i32);
+        b.call(rt.trap);
+        b.end();
+
+        b.local_get(0);
+        b.local_get(3);
+        b.i32_wrap_i64();
+        b.local_get(2);
+        b.i32_mul();
+        b.i32_add();
+        m.set_func_body(rt.slice_elem_ptr, b);
     }
 }
 

@@ -56,6 +56,13 @@ pub enum IrType {
     Result(Box<IrType>, Box<IrType>),
     Option(Box<IrType>),
     Vec(Box<IrType>),
+    Slice(Box<IrType>),
+    Fn {
+        params: Vec<IrType>,
+        return_type: Box<IrType>,
+    },
+    /// Opaque environment pointer used strictly as parameter 0 of synthesized closure/thunk functions.
+    OpaquePtr,
     Struct(StructId),
     Enum(EnumId),
     Tuple(Vec<IrType>),
@@ -124,6 +131,19 @@ impl IrType {
             Type::Vec(elem) => {
                 Self::Vec(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
             }
+            Type::Slice(elem) => {
+                Self::Slice(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
+            }
+            Type::Fn {
+                params,
+                return_type,
+            } => Self::Fn {
+                params: params
+                    .iter()
+                    .map(|p| Self::from_velo_type(p, struct_ids, enum_ids))
+                    .collect(),
+                return_type: Box::new(Self::from_velo_type(return_type, struct_ids, enum_ids)),
+            },
             Type::Ref { mutable, inner } => Self::Ref {
                 mutable: *mutable,
                 inner: Box::new(Self::from_velo_type(inner, struct_ids, enum_ids)),
@@ -188,7 +208,10 @@ impl IrType {
             | Self::Rate { .. }
             | Self::RoundingMode
             | Self::DecimalError
-            | Self::Error => true,
+            | Self::Error
+            | Self::Slice(_)
+            | Self::Fn { .. }
+            | Self::OpaquePtr => true,
             Self::Ref { mutable, .. } => !mutable,
             Self::String
             | Self::DynamicMoney
@@ -221,6 +244,21 @@ impl fmt::Display for IrType {
             Self::Result(ok, err) => write!(f, "result<{ok}, {err}>"),
             Self::Option(inner) => write!(f, "option<{inner}>"),
             Self::Vec(elem) => write!(f, "vec<{elem}>"),
+            Self::Slice(elem) => write!(f, "slice<{elem}>"),
+            Self::Fn {
+                params,
+                return_type,
+            } => {
+                f.write_str("fn(")?;
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{p}")?;
+                }
+                write!(f, ")->{return_type}")
+            }
+            Self::OpaquePtr => f.write_str("opaque_ptr"),
             Self::Struct(sid) => write!(f, "struct#{}", sid.0),
             Self::Enum(eid) => write!(f, "enum#{}", eid.0),
             Self::Tuple(elems) => {
@@ -297,7 +335,10 @@ impl IrModule {
             | IrType::Rate { .. }
             | IrType::RoundingMode
             | IrType::DecimalError
-            | IrType::Error => true,
+            | IrType::Error
+            | IrType::Slice(_)
+            | IrType::Fn { .. }
+            | IrType::OpaquePtr => true,
             IrType::Ref { mutable, .. } => !mutable,
             IrType::String | IrType::DynamicMoney | IrType::Vec(_) => false,
             IrType::Option(inner) => self.is_type_copy(inner),
@@ -476,6 +517,40 @@ pub enum InstKind {
         vec: ValueId,
         index: ValueId,
         value: ValueId,
+    },
+
+    SliceFromVec {
+        vec: ValueId,
+        start: ValueId,
+        end: ValueId,
+    },
+    SliceSub {
+        slice: ValueId,
+        start: ValueId,
+        end: ValueId,
+    },
+    SliceLen(ValueId),
+    SliceGet {
+        slice: ValueId,
+        index: ValueId,
+    },
+
+    ClosureEnvNew {
+        struct_id: StructId,
+        fields: Vec<ValueId>,
+    },
+    ClosureEnvGet {
+        env: ValueId,
+        struct_id: StructId,
+        field_index: u32,
+    },
+    MakeClosure {
+        func: FuncId,
+        env: Option<ValueId>,
+    },
+    CallIndirect {
+        callee: ValueId,
+        args: Vec<ValueId>,
     },
 
     MakeDynamicMoney {
@@ -668,7 +743,8 @@ pub fn lower_program(
         entry: None,
     };
 
-    // Assign FuncIds deterministically to all top-level functions and all `impl` methods
+    // Assign FuncIds deterministically to all top-level functions and all `impl` methods,
+    // pre-reserving slots so closures/thunks synthesized during lowering append cleanly.
     let mut fn_ids: HashMap<String, FuncId> = HashMap::new();
     for item in &program.items {
         match item {
@@ -678,13 +754,37 @@ pub fn lower_program(
                 if f.name.name == "main" {
                     module.entry = Some(id);
                 }
+                module.functions.push(IrFunction {
+                    id,
+                    is_pub: false,
+                    extern_abi: None,
+                    link_name: None,
+                    name: f.name.name.clone(),
+                    params: Vec::new(),
+                    return_type: IrType::Unit,
+                    effects: Vec::new(),
+                    locals: Vec::new(),
+                    blocks: Vec::new(),
+                });
             }
             ast::Item::Impl(imp) => {
                 for m in &imp.methods {
                     let canonical = format!("{}::{}", imp.target.name, m.name.name);
                     if checked.fn_signatures.contains_key(&canonical) {
                         let id = FuncId(fn_ids.len() as u32);
-                        fn_ids.insert(canonical, id);
+                        fn_ids.insert(canonical.clone(), id);
+                        module.functions.push(IrFunction {
+                            id,
+                            is_pub: false,
+                            extern_abi: None,
+                            link_name: None,
+                            name: canonical,
+                            params: Vec::new(),
+                            return_type: IrType::Unit,
+                            effects: Vec::new(),
+                            locals: Vec::new(),
+                            blocks: Vec::new(),
+                        });
                     }
                 }
             }
@@ -692,6 +792,7 @@ pub fn lower_program(
         }
     }
 
+    let mut fn_thunks: HashMap<FuncId, FuncId> = HashMap::new();
     for item in &program.items {
         match item {
             ast::Item::Function(f) => {
@@ -707,6 +808,7 @@ pub fn lower_program(
                     &enum_ids,
                     &fn_ids,
                     &extern_fn_ids,
+                    &mut fn_thunks,
                 );
             }
             ast::Item::Impl(imp) => {
@@ -724,6 +826,7 @@ pub fn lower_program(
                             &enum_ids,
                             &fn_ids,
                             &extern_fn_ids,
+                            &mut fn_thunks,
                         );
                     }
                 }
@@ -747,6 +850,7 @@ fn lower_one_function(
     enum_ids: &HashMap<String, EnumId>,
     fn_ids: &HashMap<String, FuncId>,
     extern_fn_ids: &HashMap<String, ExternFuncId>,
+    fn_thunks: &mut HashMap<FuncId, FuncId>,
 ) {
     let sig = &checked.fn_signatures[canonical_name];
     let ret_ty = IrType::from_velo_type(&sig.return_type, struct_ids, enum_ids);
@@ -758,6 +862,7 @@ fn lower_one_function(
         enum_ids,
         fn_ids,
         extern_fn_ids,
+        fn_thunks,
         fn_return_ty: ret_ty.clone(),
         locals: Vec::new(),
         sym_to_local: HashMap::new(),
@@ -797,7 +902,7 @@ fn lower_one_function(
 
     let locals = builder.locals;
     let blocks = builder.blocks;
-    module.functions.push(IrFunction {
+    module.functions[func_id.0 as usize] = IrFunction {
         id: func_id,
         is_pub: f.is_pub && !canonical_name.contains("::"),
         extern_abi: f.extern_abi.as_ref().map(|(abi, _)| abi.clone()),
@@ -808,7 +913,7 @@ fn lower_one_function(
         effects: sig.effects.clone(),
         locals,
         blocks,
-    });
+    };
 }
 
 struct FnLowerer<'a> {
@@ -819,6 +924,7 @@ struct FnLowerer<'a> {
     enum_ids: &'a HashMap<String, EnumId>,
     fn_ids: &'a HashMap<String, FuncId>,
     extern_fn_ids: &'a HashMap<String, ExternFuncId>,
+    fn_thunks: &'a mut HashMap<FuncId, FuncId>,
     fn_return_ty: IrType,
     locals: Vec<IrLocal>,
     sym_to_local: HashMap<SymbolId, LocalId>,
@@ -1161,16 +1267,26 @@ impl<'a> FnLowerer<'a> {
                     self.switch_to(exit_bb);
                 }
                 ast::ForIter::Collection(col) => {
-                    let col_ref = self.lower_borrowed_base(col);
-                    let elem_ty = match self.expr_ir_type(col.id) {
-                        IrType::Vec(e) => *e,
+                    let raw_col_ty = self.expr_ir_type(col.id);
+                    let is_slice = matches!(raw_col_ty, IrType::Slice(_));
+                    let col_val = if is_slice {
+                        self.lower_expr(col)
+                    } else {
+                        self.lower_borrowed_base(col)
+                    };
+                    let elem_ty = match raw_col_ty {
+                        IrType::Slice(e) | IrType::Vec(e) => *e,
                         IrType::Ref { inner, .. } => match *inner {
-                            IrType::Vec(e) => *e,
+                            IrType::Vec(e) | IrType::Slice(e) => *e,
                             _ => IrType::Unit,
                         },
                         _ => IrType::Unit,
                     };
-                    let len_v = self.emit(IrType::I64, InstKind::VecLen(col_ref), col.span);
+                    let len_v = if is_slice {
+                        self.emit(IrType::I64, InstKind::SliceLen(col_val), col.span)
+                    } else {
+                        self.emit(IrType::I64, InstKind::VecLen(col_val), col.span)
+                    };
                     let idx_local = self.alloc_local(
                         "__for_idx".to_string(),
                         IrType::I64,
@@ -1211,14 +1327,25 @@ impl<'a> FnLowerer<'a> {
 
                     self.switch_to(body_bb);
                     let cur_idx = self.emit(IrType::I64, InstKind::LocalGet(idx_local), var.span);
-                    let elem_v = self.emit(
-                        elem_ty.clone(),
-                        InstKind::VecGet {
-                            vec: col_ref,
-                            index: cur_idx,
-                        },
-                        var.span,
-                    );
+                    let elem_v = if is_slice {
+                        self.emit(
+                            elem_ty.clone(),
+                            InstKind::SliceGet {
+                                slice: col_val,
+                                index: cur_idx,
+                            },
+                            var.span,
+                        )
+                    } else {
+                        self.emit(
+                            elem_ty.clone(),
+                            InstKind::VecGet {
+                                vec: col_val,
+                                index: cur_idx,
+                            },
+                            var.span,
+                        )
+                    };
                     if let Some(&sym_id) = self.resolution.node_symbols.get(&stmt.id) {
                         let var_local = self.alloc_local(
                             var.name.clone(),
@@ -1309,11 +1436,26 @@ impl<'a> FnLowerer<'a> {
                 if segments.len() == 1 && segments[0].name == "None" {
                     return self.emit(ir_ty, InstKind::MakeNone, expr.span);
                 }
-                if let Some(&sym_id) = self.resolution.node_symbols.get(&expr.id)
-                    && let Some(&local_id) = self.sym_to_local.get(&sym_id)
-                {
-                    let ty = self.locals[local_id.0 as usize].ty.clone();
-                    return self.emit(ty, InstKind::LocalGet(local_id), expr.span);
+                if let Some(&sym_id) = self.resolution.node_symbols.get(&expr.id) {
+                    if let Some(&local_id) = self.sym_to_local.get(&sym_id) {
+                        let ty = self.locals[local_id.0 as usize].ty.clone();
+                        return self.emit(ty, InstKind::LocalGet(local_id), expr.span);
+                    }
+                    // Named function used as a first-class `fn(...) -> ...` value (VELO-SPEC-016)
+                    if segments.len() == 1
+                        && let Some(&target_fid) = self.fn_ids.get(&segments[0].name)
+                        && matches!(ir_ty, IrType::Fn { .. })
+                    {
+                        let thunk_fid = self.get_or_create_fn_thunk(target_fid, &ir_ty, expr.span);
+                        return self.emit(
+                            ir_ty,
+                            InstKind::MakeClosure {
+                                func: thunk_fid,
+                                env: None,
+                            },
+                            expr.span,
+                        );
+                    }
                 }
                 self.emit(IrType::Unit, InstKind::ConstUnit, expr.span)
             }
@@ -1509,6 +1651,19 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             ast::ExprKind::Call { callee, args } => {
+                // Indirect call through a first-class `fn(...) -> ...` value (callee first, then args left-to-right)
+                if matches!(self.checked.expr_types.get(&callee.id), Some(Type::Fn { .. })) {
+                    let callee_v = self.lower_expr(callee);
+                    let arg_vals: Vec<ValueId> = args.iter().map(|a| self.lower_expr(a)).collect();
+                    return self.emit(
+                        ir_ty,
+                        InstKind::CallIndirect {
+                            callee: callee_v,
+                            args: arg_vals,
+                        },
+                        expr.span,
+                    );
+                }
                 // Evaluate arguments strictly left-to-right!
                 let arg_vals: Vec<ValueId> = args.iter().map(|a| self.lower_expr(a)).collect();
                 if let ast::ExprKind::Path { segments, .. } = &callee.kind {
@@ -1747,20 +1902,38 @@ impl<'a> FnLowerer<'a> {
                     other => other.clone(),
                 };
                 match deref_velo_ty {
-                    Some(Type::Vec(_)) => {
-                        let needs_mut = matches!(method.name.as_str(), "push" | "pop");
-                        let vec_ref = if needs_mut {
+                    Some(Type::Vec(_)) | Some(Type::Slice(_)) => {
+                        let is_slice = matches!(deref_velo_ty, Some(Type::Slice(_)));
+                        let needs_mut = !is_slice && matches!(method.name.as_str(), "push" | "pop");
+                        let col_val = if is_slice {
+                            self.lower_expr(receiver)
+                        } else if needs_mut {
                             self.lower_mut_borrowed_base(receiver)
                         } else {
                             self.lower_borrowed_base(receiver)
                         };
                         let arg_vals: Vec<ValueId> =
                             args.iter().map(|a| self.lower_expr(a)).collect();
+                        let elem_ir_ty = match &deref_velo_ty {
+                            Some(Type::Vec(e)) | Some(Type::Slice(e)) => {
+                                IrType::from_velo_type(e, self.struct_ids, self.enum_ids)
+                            }
+                            _ => IrType::Unit,
+                        };
                         return match method.name.as_str() {
-                            "len" => self.emit(IrType::I64, InstKind::VecLen(vec_ref), expr.span),
+                            "len" => {
+                                if is_slice {
+                                    self.emit(IrType::I64, InstKind::SliceLen(col_val), expr.span)
+                                } else {
+                                    self.emit(IrType::I64, InstKind::VecLen(col_val), expr.span)
+                                }
+                            }
                             "is_empty" => {
-                                let len =
-                                    self.emit(IrType::I64, InstKind::VecLen(vec_ref), expr.span);
+                                let len = if is_slice {
+                                    self.emit(IrType::I64, InstKind::SliceLen(col_val), expr.span)
+                                } else {
+                                    self.emit(IrType::I64, InstKind::VecLen(col_val), expr.span)
+                                };
                                 let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
                                 self.emit(
                                     IrType::Bool,
@@ -1768,26 +1941,43 @@ impl<'a> FnLowerer<'a> {
                                     expr.span,
                                 )
                             }
+                            "as_slice" => {
+                                let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
+                                let len =
+                                    self.emit(IrType::I64, InstKind::VecLen(col_val), expr.span);
+                                self.emit(
+                                    ir_ty,
+                                    InstKind::SliceFromVec {
+                                        vec: col_val,
+                                        start: zero,
+                                        end: len,
+                                    },
+                                    expr.span,
+                                )
+                            }
                             "push" => self.emit(
                                 IrType::Unit,
                                 InstKind::VecPush {
-                                    vec: vec_ref,
+                                    vec: col_val,
                                     value: arg_vals[0],
                                 },
                                 expr.span,
                             ),
-                            "pop" => self.emit(ir_ty, InstKind::VecPop(vec_ref), expr.span),
+                            "pop" => self.emit(ir_ty, InstKind::VecPop(col_val), expr.span),
                             "get" => {
                                 let idx_v = arg_vals[0];
                                 let res_local = self.alloc_local(
-                                    "__vec_get".to_string(),
+                                    "__col_get".to_string(),
                                     ir_ty.clone(),
                                     true,
                                     false,
                                     expr.span,
                                 );
-                                let len =
-                                    self.emit(IrType::I64, InstKind::VecLen(vec_ref), expr.span);
+                                let len = if is_slice {
+                                    self.emit(IrType::I64, InstKind::SliceLen(col_val), expr.span)
+                                } else {
+                                    self.emit(IrType::I64, InstKind::VecLen(col_val), expr.span)
+                                };
                                 let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
                                 let ge0 = self.emit(
                                     IrType::Bool,
@@ -1815,18 +2005,25 @@ impl<'a> FnLowerer<'a> {
                                     else_bb: oob_bb,
                                 });
                                 self.switch_to(in_bounds_bb);
-                                let elem_ty = match &ir_ty {
-                                    IrType::Option(e) => e.as_ref().clone(),
-                                    _ => IrType::Unit,
+                                let ev = if is_slice {
+                                    self.emit(
+                                        elem_ir_ty,
+                                        InstKind::SliceGet {
+                                            slice: col_val,
+                                            index: idx_v,
+                                        },
+                                        expr.span,
+                                    )
+                                } else {
+                                    self.emit(
+                                        elem_ir_ty,
+                                        InstKind::VecGet {
+                                            vec: col_val,
+                                            index: idx_v,
+                                        },
+                                        expr.span,
+                                    )
                                 };
-                                let ev = self.emit(
-                                    elem_ty,
-                                    InstKind::VecGet {
-                                        vec: vec_ref,
-                                        index: idx_v,
-                                    },
-                                    expr.span,
-                                );
                                 let some_v =
                                     self.emit(ir_ty.clone(), InstKind::MakeSome(ev), expr.span);
                                 self.emit(
@@ -1847,6 +2044,31 @@ impl<'a> FnLowerer<'a> {
                                 self.switch_to(join_bb);
                                 self.emit(ir_ty, InstKind::LocalGet(res_local), expr.span)
                             }
+                            "map" => self.lower_combinator_map(
+                                col_val,
+                                is_slice,
+                                elem_ir_ty,
+                                arg_vals[0],
+                                ir_ty,
+                                expr.span,
+                            ),
+                            "filter" => self.lower_combinator_filter(
+                                col_val,
+                                is_slice,
+                                elem_ir_ty,
+                                arg_vals[0],
+                                ir_ty,
+                                expr.span,
+                            ),
+                            "fold" => self.lower_combinator_fold(
+                                col_val,
+                                is_slice,
+                                elem_ir_ty,
+                                arg_vals[0],
+                                arg_vals[1],
+                                ir_ty,
+                                expr.span,
+                            ),
                             _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                         };
                     }
@@ -2233,16 +2455,67 @@ impl<'a> FnLowerer<'a> {
                 self.emit(ir_ty, InstKind::VecNew(vals), expr.span)
             }
             ast::ExprKind::Index { receiver, index } => {
-                let vec_ref = self.lower_borrowed_base(receiver);
-                let idx_v = self.lower_expr(index);
-                self.emit(
-                    ir_ty,
-                    InstKind::VecGet {
-                        vec: vec_ref,
-                        index: idx_v,
-                    },
-                    expr.span,
-                )
+                let recv_ty = self.expr_ir_type(receiver.id);
+                if matches!(recv_ty, IrType::Slice(_)) {
+                    let slice_v = self.lower_expr(receiver);
+                    let idx_v = self.lower_expr(index);
+                    self.emit(
+                        ir_ty,
+                        InstKind::SliceGet {
+                            slice: slice_v,
+                            index: idx_v,
+                        },
+                        expr.span,
+                    )
+                } else {
+                    let vec_ref = self.lower_borrowed_base(receiver);
+                    let idx_v = self.lower_expr(index);
+                    self.emit(
+                        ir_ty,
+                        InstKind::VecGet {
+                            vec: vec_ref,
+                            index: idx_v,
+                        },
+                        expr.span,
+                    )
+                }
+            }
+            ast::ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => {
+                let recv_ty = self.expr_ir_type(receiver.id);
+                if matches!(recv_ty, IrType::Slice(_)) {
+                    let slice_v = self.lower_expr(receiver);
+                    let st_v = self.lower_expr(start);
+                    let en_v = self.lower_expr(end);
+                    self.emit(
+                        ir_ty,
+                        InstKind::SliceSub {
+                            slice: slice_v,
+                            start: st_v,
+                            end: en_v,
+                        },
+                        expr.span,
+                    )
+                } else {
+                    let vec_ref = self.lower_borrowed_base(receiver);
+                    let st_v = self.lower_expr(start);
+                    let en_v = self.lower_expr(end);
+                    self.emit(
+                        ir_ty,
+                        InstKind::SliceFromVec {
+                            vec: vec_ref,
+                            start: st_v,
+                            end: en_v,
+                        },
+                        expr.span,
+                    )
+                }
+            }
+            ast::ExprKind::Closure { params, body, .. } => {
+                self.lower_closure(expr.id, params, body, ir_ty, expr.span)
             }
             ast::ExprKind::Field { receiver, field } => {
                 let recv_ty = self.expr_ir_type(receiver.id);
@@ -2293,6 +2566,530 @@ impl<'a> FnLowerer<'a> {
                 self.emit(ir_ty, InstKind::ResultUnwrap(res_v), expr.span)
             }
         }
+    }
+
+    /// Synthesizes (or retrieves cached) closure-compatible thunk for a named top-level function.
+    fn get_or_create_fn_thunk(&mut self, target: FuncId, fn_ir_ty: &IrType, span: Span) -> FuncId {
+        if let Some(&existing) = self.fn_thunks.get(&target) {
+            return existing;
+        }
+        let (param_tys, ret_ty) = match fn_ir_ty {
+            IrType::Fn {
+                params,
+                return_type,
+            } => (params.clone(), return_type.as_ref().clone()),
+            _ => (Vec::new(), IrType::Unit),
+        };
+        let thunk_id = FuncId(self.module.functions.len() as u32);
+        let target_name = self.module.functions[target.0 as usize].name.clone();
+        let mut params = Vec::with_capacity(1 + param_tys.len());
+        params.push(("__env".to_string(), IrType::OpaquePtr));
+        let mut instructions = Vec::new();
+        let mut call_args = Vec::with_capacity(param_tys.len());
+        let mut next_val = 0u32;
+        for (i, pty) in param_tys.into_iter().enumerate() {
+            params.push((format!("p{i}"), pty.clone()));
+            let vid = ValueId(next_val);
+            next_val += 1;
+            instructions.push(Instruction {
+                result: vid,
+                ty: pty,
+                kind: InstKind::ParamGet((i + 1) as u32),
+                span,
+            });
+            call_args.push(vid);
+        }
+        let res_vid = ValueId(next_val);
+        instructions.push(Instruction {
+            result: res_vid,
+            ty: ret_ty.clone(),
+            kind: InstKind::Call {
+                callee: target,
+                args: call_args,
+            },
+            span,
+        });
+        self.module.functions.push(IrFunction {
+            id: thunk_id,
+            is_pub: false,
+            extern_abi: None,
+            link_name: None,
+            name: format!("__thunk_{}_{}", target_name.replace("::", "__"), thunk_id.0),
+            params,
+            return_type: ret_ty,
+            effects: Vec::new(),
+            locals: Vec::new(),
+            blocks: vec![BasicBlock {
+                id: BlockId(0),
+                instructions,
+                terminator: Some(Terminator::Return(res_vid)),
+            }],
+        });
+        self.fn_thunks.insert(target, thunk_id);
+        thunk_id
+    }
+
+    /// Lowers a closure expression into a persistent capture env (if capturing) and a synthesized `IrFunction`.
+    fn lower_closure(
+        &mut self,
+        closure_id: ast::NodeId,
+        params: &[ast::ClosureParam],
+        body: &ast::Expr,
+        fn_ir_ty: IrType,
+        span: Span,
+    ) -> ValueId {
+        let captures = self
+            .resolution
+            .closure_captures
+            .get(&closure_id)
+            .cloned()
+            .unwrap_or_default();
+
+        // Capture outer variables by value in enclosing scope (checked by velo-ownership!)
+        let mut cap_vals = Vec::with_capacity(captures.len());
+        let mut cap_fields = Vec::with_capacity(captures.len());
+        for &cap_sym in &captures {
+            if let Some(&outer_lid) = self.sym_to_local.get(&cap_sym) {
+                let cty = self.locals[outer_lid.0 as usize].ty.clone();
+                let cv = self.emit(cty.clone(), InstKind::LocalGet(outer_lid), span);
+                cap_vals.push(cv);
+                cap_fields.push((self.resolution.symbol(cap_sym).name.clone(), cty));
+            }
+        }
+
+        let (env_sid, env_val) = if !cap_vals.is_empty() {
+            let sid = StructId(self.module.structs.len() as u32);
+            self.module.structs.push(IrStructDef {
+                id: sid,
+                name: format!("__ClosureEnv_{}", sid.0),
+                fields: cap_fields.clone(),
+            });
+            let ev = self.emit(
+                IrType::OpaquePtr,
+                InstKind::ClosureEnvNew {
+                    struct_id: sid,
+                    fields: cap_vals,
+                },
+                span,
+            );
+            (Some(sid), Some(ev))
+        } else {
+            (None, None)
+        };
+
+        let (param_tys, ret_ty) = match &fn_ir_ty {
+            IrType::Fn {
+                params: pt,
+                return_type: rt,
+            } => (pt.clone(), rt.as_ref().clone()),
+            _ => (Vec::new(), IrType::Unit),
+        };
+
+        // Reserve slot in module.functions so nested closures inside `body` append cleanly after us
+        let closure_fid = FuncId(self.module.functions.len() as u32);
+        let closure_name = format!("__closure_{}", closure_fid.0);
+        self.module.functions.push(IrFunction {
+            id: closure_fid,
+            is_pub: false,
+            extern_abi: None,
+            link_name: None,
+            name: closure_name.clone(),
+            params: Vec::new(),
+            return_type: ret_ty.clone(),
+            effects: Vec::new(),
+            locals: Vec::new(),
+            blocks: Vec::new(),
+        });
+
+        let mut inner = FnLowerer {
+            module: self.module,
+            resolution: self.resolution,
+            checked: self.checked,
+            struct_ids: self.struct_ids,
+            enum_ids: self.enum_ids,
+            fn_ids: self.fn_ids,
+            extern_fn_ids: self.extern_fn_ids,
+            fn_thunks: self.fn_thunks,
+            fn_return_ty: ret_ty.clone(),
+            locals: Vec::new(),
+            sym_to_local: HashMap::new(),
+            blocks: Vec::new(),
+            current_bb: BlockId(0),
+            next_val: 0,
+            loop_stack: Vec::new(),
+        };
+        inner.new_block(); // bb0
+
+        // Param 0: opaque environment pointer; unpack captured locals first
+        let mut ir_params = Vec::with_capacity(1 + params.len());
+        ir_params.push(("__env".to_string(), IrType::OpaquePtr));
+        if let Some(sid) = env_sid {
+            let env_p = inner.emit(IrType::OpaquePtr, InstKind::ParamGet(0), span);
+            for (i, (&cap_sym, (cname, cty))) in captures.iter().zip(cap_fields.iter()).enumerate() {
+                let cap_lid = inner.alloc_local(cname.clone(), cty.clone(), false, false, span);
+                inner.sym_to_local.insert(cap_sym, cap_lid);
+                let fv = inner.emit(
+                    cty.clone(),
+                    InstKind::ClosureEnvGet {
+                        env: env_p,
+                        struct_id: sid,
+                        field_index: i as u32,
+                    },
+                    span,
+                );
+                inner.emit(IrType::Unit, InstKind::LocalSet(cap_lid, fv), span);
+            }
+        }
+
+        // Params 1..=N: explicit closure parameters
+        for (i, (p, pty)) in params.iter().zip(param_tys.iter()).enumerate() {
+            ir_params.push((p.name.name.clone(), pty.clone()));
+            let lid = inner.alloc_local(p.name.name.clone(), pty.clone(), false, true, p.span);
+            if let Some(&psym) = self.resolution.node_symbols.get(&p.id) {
+                inner.sym_to_local.insert(psym, lid);
+            }
+            let pv = inner.emit(pty.clone(), InstKind::ParamGet((i + 1) as u32), p.span);
+            inner.emit(IrType::Unit, InstKind::LocalSet(lid, pv), p.span);
+        }
+
+        let body_val = inner.lower_expr(body);
+        if !inner.is_current_terminated() {
+            let rv = if ret_ty == IrType::Unit {
+                inner.emit(IrType::Unit, InstKind::ConstUnit, body.span)
+            } else {
+                body_val
+            };
+            inner.terminate(Terminator::Return(rv));
+        }
+
+        let locals = inner.locals;
+        let blocks = inner.blocks;
+        self.module.functions[closure_fid.0 as usize] = IrFunction {
+            id: closure_fid,
+            is_pub: false,
+            extern_abi: None,
+            link_name: None,
+            name: closure_name,
+            params: ir_params,
+            return_type: ret_ty,
+            effects: Vec::new(),
+            locals,
+            blocks,
+        };
+
+        self.emit(
+            fn_ir_ty,
+            InstKind::MakeClosure {
+                func: closure_fid,
+                env: env_val,
+            },
+            span,
+        )
+    }
+
+    fn lower_combinator_map(
+        &mut self,
+        col_val: ValueId,
+        is_slice: bool,
+        elem_ty: IrType,
+        fn_val: ValueId,
+        out_vec_ty: IrType,
+        span: Span,
+    ) -> ValueId {
+        let out_elem_ty = match &out_vec_ty {
+            IrType::Vec(e) => e.as_ref().clone(),
+            _ => IrType::Unit,
+        };
+        let out_v = self.emit(out_vec_ty.clone(), InstKind::VecNew(Vec::new()), span);
+        let out_local = self.alloc_local("__map_out".to_string(), out_vec_ty.clone(), true, false, span);
+        self.emit(IrType::Unit, InstKind::LocalSet(out_local, out_v), span);
+
+        let len_v = if is_slice {
+            self.emit(IrType::I64, InstKind::SliceLen(col_val), span)
+        } else {
+            self.emit(IrType::I64, InstKind::VecLen(col_val), span)
+        };
+        let idx_local = self.alloc_local("__map_i".to_string(), IrType::I64, true, false, span);
+        let len_local = self.alloc_local("__map_len".to_string(), IrType::I64, false, false, span);
+        let zero = self.emit(IrType::I64, InstKind::ConstInt(0), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_local, zero), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(len_local, len_v), span);
+
+        let header_bb = self.new_block();
+        let body_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Jump(header_bb));
+
+        self.switch_to(header_bb);
+        let cur_i = self.emit(IrType::I64, InstKind::LocalGet(idx_local), span);
+        let lim = self.emit(IrType::I64, InstKind::LocalGet(len_local), span);
+        let cond = self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Lt, cur_i, lim), span);
+        self.terminate(Terminator::Branch {
+            cond,
+            then_bb: body_bb,
+            else_bb: exit_bb,
+        });
+
+        self.switch_to(body_bb);
+        let elem = if is_slice {
+            self.emit(
+                elem_ty,
+                InstKind::SliceGet {
+                    slice: col_val,
+                    index: cur_i,
+                },
+                span,
+            )
+        } else {
+            self.emit(
+                elem_ty,
+                InstKind::VecGet {
+                    vec: col_val,
+                    index: cur_i,
+                },
+                span,
+            )
+        };
+        let mapped = self.emit(
+            out_elem_ty,
+            InstKind::CallIndirect {
+                callee: fn_val,
+                args: vec![elem],
+            },
+            span,
+        );
+        let out_ref = self.emit(
+            IrType::Ref {
+                mutable: true,
+                inner: Box::new(out_vec_ty.clone()),
+            },
+            InstKind::Borrow {
+                local: out_local,
+                mutable: true,
+            },
+            span,
+        );
+        self.emit(
+            IrType::Unit,
+            InstKind::VecPush {
+                vec: out_ref,
+                value: mapped,
+            },
+            span,
+        );
+        let one = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let next_i = self.emit(IrType::I64, InstKind::IntAdd(cur_i, one), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_local, next_i), span);
+        self.terminate(Terminator::Jump(header_bb));
+
+        self.switch_to(exit_bb);
+        self.emit(out_vec_ty, InstKind::LocalGet(out_local), span)
+    }
+
+    fn lower_combinator_filter(
+        &mut self,
+        col_val: ValueId,
+        is_slice: bool,
+        elem_ty: IrType,
+        pred_val: ValueId,
+        out_vec_ty: IrType,
+        span: Span,
+    ) -> ValueId {
+        let out_v = self.emit(out_vec_ty.clone(), InstKind::VecNew(Vec::new()), span);
+        let out_local =
+            self.alloc_local("__flt_out".to_string(), out_vec_ty.clone(), true, false, span);
+        self.emit(IrType::Unit, InstKind::LocalSet(out_local, out_v), span);
+
+        let len_v = if is_slice {
+            self.emit(IrType::I64, InstKind::SliceLen(col_val), span)
+        } else {
+            self.emit(IrType::I64, InstKind::VecLen(col_val), span)
+        };
+        let idx_local = self.alloc_local("__flt_i".to_string(), IrType::I64, true, false, span);
+        let len_local = self.alloc_local("__flt_len".to_string(), IrType::I64, false, false, span);
+        let zero = self.emit(IrType::I64, InstKind::ConstInt(0), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_local, zero), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(len_local, len_v), span);
+
+        let header_bb = self.new_block();
+        let body_bb = self.new_block();
+        let push_bb = self.new_block();
+        let step_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Jump(header_bb));
+
+        self.switch_to(header_bb);
+        let cur_i = self.emit(IrType::I64, InstKind::LocalGet(idx_local), span);
+        let lim = self.emit(IrType::I64, InstKind::LocalGet(len_local), span);
+        let cond = self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Lt, cur_i, lim), span);
+        self.terminate(Terminator::Branch {
+            cond,
+            then_bb: body_bb,
+            else_bb: exit_bb,
+        });
+
+        self.switch_to(body_bb);
+        let elem = if is_slice {
+            self.emit(
+                elem_ty.clone(),
+                InstKind::SliceGet {
+                    slice: col_val,
+                    index: cur_i,
+                },
+                span,
+            )
+        } else {
+            self.emit(
+                elem_ty.clone(),
+                InstKind::VecGet {
+                    vec: col_val,
+                    index: cur_i,
+                },
+                span,
+            )
+        };
+        let keep = self.emit(
+            IrType::Bool,
+            InstKind::CallIndirect {
+                callee: pred_val,
+                args: vec![elem],
+            },
+            span,
+        );
+        self.terminate(Terminator::Branch {
+            cond: keep,
+            then_bb: push_bb,
+            else_bb: step_bb,
+        });
+
+        self.switch_to(push_bb);
+        let elem2 = if is_slice {
+            self.emit(
+                elem_ty,
+                InstKind::SliceGet {
+                    slice: col_val,
+                    index: cur_i,
+                },
+                span,
+            )
+        } else {
+            self.emit(
+                elem_ty,
+                InstKind::VecGet {
+                    vec: col_val,
+                    index: cur_i,
+                },
+                span,
+            )
+        };
+        let out_ref = self.emit(
+            IrType::Ref {
+                mutable: true,
+                inner: Box::new(out_vec_ty.clone()),
+            },
+            InstKind::Borrow {
+                local: out_local,
+                mutable: true,
+            },
+            span,
+        );
+        self.emit(
+            IrType::Unit,
+            InstKind::VecPush {
+                vec: out_ref,
+                value: elem2,
+            },
+            span,
+        );
+        self.terminate(Terminator::Jump(step_bb));
+
+        self.switch_to(step_bb);
+        let one = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let next_i = self.emit(IrType::I64, InstKind::IntAdd(cur_i, one), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_local, next_i), span);
+        self.terminate(Terminator::Jump(header_bb));
+
+        self.switch_to(exit_bb);
+        self.emit(out_vec_ty, InstKind::LocalGet(out_local), span)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_combinator_fold(
+        &mut self,
+        col_val: ValueId,
+        is_slice: bool,
+        elem_ty: IrType,
+        init_val: ValueId,
+        fn_val: ValueId,
+        acc_ty: IrType,
+        span: Span,
+    ) -> ValueId {
+        let acc_local = self.alloc_local("__fold_acc".to_string(), acc_ty.clone(), true, false, span);
+        self.emit(IrType::Unit, InstKind::LocalSet(acc_local, init_val), span);
+
+        let len_v = if is_slice {
+            self.emit(IrType::I64, InstKind::SliceLen(col_val), span)
+        } else {
+            self.emit(IrType::I64, InstKind::VecLen(col_val), span)
+        };
+        let idx_local = self.alloc_local("__fold_i".to_string(), IrType::I64, true, false, span);
+        let len_local = self.alloc_local("__fold_len".to_string(), IrType::I64, false, false, span);
+        let zero = self.emit(IrType::I64, InstKind::ConstInt(0), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_local, zero), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(len_local, len_v), span);
+
+        let header_bb = self.new_block();
+        let body_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Jump(header_bb));
+
+        self.switch_to(header_bb);
+        let cur_i = self.emit(IrType::I64, InstKind::LocalGet(idx_local), span);
+        let lim = self.emit(IrType::I64, InstKind::LocalGet(len_local), span);
+        let cond = self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Lt, cur_i, lim), span);
+        self.terminate(Terminator::Branch {
+            cond,
+            then_bb: body_bb,
+            else_bb: exit_bb,
+        });
+
+        self.switch_to(body_bb);
+        let cur_acc = self.emit(acc_ty.clone(), InstKind::LocalGet(acc_local), span);
+        let elem = if is_slice {
+            self.emit(
+                elem_ty,
+                InstKind::SliceGet {
+                    slice: col_val,
+                    index: cur_i,
+                },
+                span,
+            )
+        } else {
+            self.emit(
+                elem_ty,
+                InstKind::VecGet {
+                    vec: col_val,
+                    index: cur_i,
+                },
+                span,
+            )
+        };
+        let next_acc = self.emit(
+            acc_ty.clone(),
+            InstKind::CallIndirect {
+                callee: fn_val,
+                args: vec![cur_acc, elem],
+            },
+            span,
+        );
+        self.emit(IrType::Unit, InstKind::LocalSet(acc_local, next_acc), span);
+        let one = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let next_i = self.emit(IrType::I64, InstKind::IntAdd(cur_i, one), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_local, next_i), span);
+        self.terminate(Terminator::Jump(header_bb));
+
+        self.switch_to(exit_bb);
+        self.emit(acc_ty, InstKind::LocalGet(acc_local), span)
     }
 
     /// Lowers a `match` expression into an explicit CFG decision chain.
@@ -3461,6 +4258,50 @@ fn verify_inst(
                 errors.push(IrVerifyError {
                     function: func.name.clone(),
                     message: format!("extern call target ExternFuncId({}) out of bounds", callee.0),
+                });
+            }
+        }
+        InstKind::CallIndirect { callee, args } => {
+            if let Some(IrType::Fn {
+                params,
+                return_type,
+            }) = require_val(func, *callee, val_types, errors).cloned()
+            {
+                if args.len() != params.len() {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "call_indirect arity mismatch: expected {}, found {}",
+                            params.len(),
+                            args.len()
+                        ),
+                    });
+                }
+                for (a, pt) in args.iter().zip(params.iter()) {
+                    if let Some(at) = require_val(func, *a, val_types, errors)
+                        && at != pt
+                    {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "call_indirect argument mismatch: expected `{pt}`, found `{at}`"
+                            ),
+                        });
+                    }
+                }
+                if *return_type != inst.ty {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "call_indirect return mismatch: expected `{return_type}`, found `{}`",
+                            inst.ty
+                        ),
+                    });
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: "call_indirect target must have `fn(...)` type".to_string(),
                 });
             }
         }

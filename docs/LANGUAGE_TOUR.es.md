@@ -188,7 +188,27 @@ fn sum_values<T: Valued, U: Valued>(a: &T, b: &U) -> Decimal {
 
 ---
 
-## 8. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
+## 8. Funciones de Primera Clase, Closures, Combinadores y Slices Seguros (`VELO-SPEC-016`)
+
+- **Valores funcionales uniformes (`fn(P1, ...) -> R`):** Pasa funciones nombradas o *closures* con captura por valor (`|x| ...`, `|| ...`) como argumentos, almacénalos en variables o retórnalos desde funciones de orden superior. Los *closures* mueven capturas no-`Copy` (`E0402`), prohíben capturar referencias o slices (`E0312`) y son puros por defecto (`E0501`).
+- **Slices inmutables verificados por límites (`&[T]`):** Extrae vistas (`v[1..4]`, `v.as_slice()`) y sub-slices (`s[0..2]`) sin copiar elementos; cualquier rango o índice fuera de límites dispara determinísticamente `AbiStatus::IndexOutOfBounds (9)`, y la procedencia de préstamos NLL impide mutar el `Vec` subyacente mientras el slice esté vivo (`E0403`) o retornar un slice colgante (`E0404`).
+- **Combinadores funcionales:** Encadena `.filter()`, `.map()` y `.fold()` sobre `Vec<T>` y `&[T]` con evaluación determinista izquierda-a-derecha.
+
+```velo
+fn make_tax_multiplier(rate: Decimal) -> fn(Decimal) -> Decimal {
+    return |net: Decimal| -> Decimal { return net * (1.00 + rate) }
+}
+
+let add_vat = make_tax_multiplier(0.18)
+let prices = [100.00, 50.00, 200.00, 25.00]
+let window: &[Decimal] = prices[1..3]
+let total = window.filter(|p| p >= 50.00).map(add_vat).fold(0.00, |acc, x| acc + x)
+assert(total == 295.0000)
+```
+
+---
+
+## 9. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
 
 - **Inmutabilidad por defecto:** `let` es inmutable (`E0401`); usa `let mut` para mutar.
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).

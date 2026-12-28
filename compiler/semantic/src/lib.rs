@@ -41,6 +41,8 @@ pub struct CheckedProgram {
     pub resolved_structs: HashMap<NodeId, String>,
     /// Maps enum variant constructors (`Path`/`Call`) and `PatternKind::Variant` nodes to `(enum_name, variant_idx)`.
     pub resolved_enum_variants: HashMap<NodeId, (String, u32)>,
+    /// Resolved `(param_types, return_type)` for every `ExprKind::Closure` node (VELO-SPEC-016).
+    pub closure_types: HashMap<NodeId, (Vec<Type>, Type)>,
 }
 
 /// Type-checks and semantically validates a parsed and resolved [`Program`].
@@ -741,6 +743,14 @@ impl<'a> Checker<'a> {
                     Type::Tuple(elems.iter().map(|e| self.resolve_type_expr(e)).collect())
                 }
             }
+            TypeExprKind::Slice(elem) => Type::Slice(Box::new(self.resolve_type_expr(elem))),
+            TypeExprKind::Fn {
+                params,
+                return_type,
+            } => Type::Fn {
+                params: params.iter().map(|p| self.resolve_type_expr(p)).collect(),
+                return_type: Box::new(self.resolve_type_expr(return_type)),
+            },
             TypeExprKind::Named { path, args } => {
                 let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
                 match name {
@@ -1195,7 +1205,7 @@ impl<'a> Checker<'a> {
                             other => other,
                         };
                         match base {
-                            Type::Vec(elem) => elem.as_ref().clone(),
+                            Type::Vec(elem) | Type::Slice(elem) => elem.as_ref().clone(),
                             Type::Poison => Type::Poison,
                             other => {
                                 self.diags.push(Diagnostic::error(
@@ -1431,7 +1441,7 @@ impl<'a> Checker<'a> {
                     other => other,
                 };
                 match base {
-                    Type::Vec(elem) => elem.as_ref().clone(),
+                    Type::Vec(elem) | Type::Slice(elem) => elem.as_ref().clone(),
                     Type::Poison => Type::Poison,
                     other => {
                         self.diags.push(Diagnostic::error(
@@ -1443,6 +1453,38 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => {
+                let recv_ty = self.check_expr(receiver, None);
+                let st_ty = self.check_expr(start, Some(&Type::Int(IntType::I64)));
+                let en_ty = self.check_expr(end, Some(&Type::Int(IntType::I64)));
+                self.require_same_type(&Type::Int(IntType::I64), &st_ty, start.span, "slice start");
+                self.require_same_type(&Type::Int(IntType::I64), &en_ty, end.span, "slice end");
+                let base = match &recv_ty {
+                    Type::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                match base {
+                    Type::Vec(elem) | Type::Slice(elem) => Type::Slice(elem.clone()),
+                    Type::Poison => Type::Poison,
+                    other => {
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            format!("cannot slice non-collection type `{other}`"),
+                            receiver.span,
+                        ));
+                        Type::Poison
+                    }
+                }
+            }
+            ExprKind::Closure {
+                params,
+                return_type,
+                body,
+            } => self.check_closure(expr.id, params, return_type.as_ref(), body, expected, expr.span),
             ExprKind::Cast {
                 expr: inner,
                 target,
@@ -1699,8 +1741,36 @@ impl<'a> Checker<'a> {
                 if sym.kind == SymbolKind::Builtin {
                     return Type::Named(sym.name.clone());
                 }
-                if matches!(sym.kind, SymbolKind::Function | SymbolKind::ExternFunction) {
+                if sym.kind == SymbolKind::Function {
+                    if let Some(sig) = self.out.fn_signatures.get(&sym.name).cloned() {
+                        if !sig.effects.is_empty() {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0501",
+                                    format!(
+                                        "function `{}` declares effects [{}] and cannot be used as a pure function value",
+                                        sym.name,
+                                        sig.effects.join(", ")
+                                    ),
+                                    span,
+                                )
+                                .with_help("first-class `fn(...) -> ...` values must be pure in VELO v0.3"),
+                            );
+                        }
+                        return Type::Fn {
+                            params: sig.params,
+                            return_type: Box::new(sig.return_type),
+                        };
+                    }
                     return Type::Named(sym.name.clone());
+                }
+                if sym.kind == SymbolKind::ExternFunction {
+                    self.diags.push(Diagnostic::error(
+                        "E0501",
+                        format!("`extern \"C\"` function `{}` cannot be passed as a pure function value", sym.name),
+                        span,
+                    ));
+                    return Type::Poison;
                 }
             }
             return Type::Poison;
@@ -2181,16 +2251,143 @@ impl<'a> Checker<'a> {
             }
         }
 
-        let _ = self.check_expr(callee, None);
+        let callee_ty = self.check_expr(callee, None);
+        if let Type::Fn {
+            params,
+            return_type,
+        } = callee_ty
+        {
+            if args.len() != params.len() {
+                self.diags.push(Diagnostic::error(
+                    "E0303",
+                    format!(
+                        "function value expects {} argument(s), found {}",
+                        params.len(),
+                        args.len()
+                    ),
+                    span,
+                ));
+            }
+            for (arg, exp) in args.iter().zip(params.iter()) {
+                let actual = self.check_expr(arg, Some(exp));
+                self.require_same_type(exp, &actual, arg.span, "function value argument");
+            }
+            return *return_type;
+        }
         for a in args {
             let _ = self.check_expr(a, None);
         }
-        self.diags.push(Diagnostic::error(
-            "E0301",
-            "callee is not a known callable function",
-            callee.span,
-        ));
+        if !callee_ty.is_poison() {
+            self.diags.push(Diagnostic::error(
+                "E0301",
+                format!("callee of type `{callee_ty}` is not a callable function"),
+                callee.span,
+            ));
+        }
         Type::Poison
+    }
+
+    fn check_closure(
+        &mut self,
+        closure_id: NodeId,
+        params: &[ClosureParam],
+        return_type: Option<&TypeExpr>,
+        body: &Expr,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Type {
+        // Reject capturing `&T` / `&mut T` / `&[T]` references in closures (prevents dangling escapes, E0312)
+        if let Some(caps) = self.res.closure_captures.get(&closure_id) {
+            for &cap_sym in caps {
+                if let Some(cap_ty) = self.out.symbol_types.get(&cap_sym)
+                    && contains_ref_type(cap_ty)
+                {
+                    let sym_name = &self.res.symbol(cap_sym).name;
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0312",
+                            format!(
+                                "closure cannot capture reference variable `{sym_name}` of type `{cap_ty}`"
+                            ),
+                            span,
+                        )
+                        .with_help("capture an owned value or copy the referenced scalar before creating the closure"),
+                    );
+                }
+            }
+        }
+
+        let (exp_params, exp_ret) = match expected {
+            Some(Type::Fn {
+                params: ep,
+                return_type: er,
+            }) => (Some(ep.as_slice()), Some(er.as_ref())),
+            _ => (None, None),
+        };
+
+        let mut param_tys = Vec::with_capacity(params.len());
+        for (idx, p) in params.iter().enumerate() {
+            let p_ty = if let Some(te) = &p.ty {
+                self.resolve_type_expr(te)
+            } else if let Some(ep) = exp_params.and_then(|s| s.get(idx)) {
+                ep.clone()
+            } else {
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0301",
+                        format!("cannot infer type for closure parameter `{}`", p.name.name),
+                        p.span,
+                    )
+                    .with_help(format!(
+                        "add an explicit parameter type annotation, e.g. `|{}: Int64| ...`",
+                        p.name.name
+                    )),
+                );
+                Type::Poison
+            };
+            if let Some(&sym_id) = self.res.node_symbols.get(&p.id) {
+                self.out.symbol_types.insert(sym_id, p_ty.clone());
+            }
+            param_tys.push(p_ty);
+        }
+
+        let declared_ret = return_type.map(|t| self.resolve_type_expr(t));
+        let body_hint = declared_ret.as_ref().or_else(|| {
+            exp_ret.filter(|t| !t.is_poison())
+        });
+
+        let prev_ret = std::mem::replace(
+            &mut self.current_return,
+            body_hint.cloned().unwrap_or(Type::Unit),
+        );
+        let prev_loop = std::mem::replace(&mut self.loop_depth, 0);
+        let body_ty = self.check_expr(body, body_hint);
+        self.loop_depth = prev_loop;
+        self.current_return = prev_ret;
+
+        let final_ret = if let Some(dr) = declared_ret {
+            if body_ty != Type::Never && !body_ty.is_poison() {
+                self.require_same_type(&dr, &body_ty, body.span, "closure return value");
+            }
+            dr
+        } else if let Some(er) = exp_ret.filter(|t| !t.is_poison()) {
+            if body_ty != Type::Never && !body_ty.is_poison() {
+                self.require_same_type(er, &body_ty, body.span, "closure return value");
+            }
+            er.clone()
+        } else if body_ty == Type::Never {
+            Type::Unit
+        } else {
+            body_ty
+        };
+
+        self.out
+            .closure_types
+            .insert(closure_id, (param_tys.clone(), final_ret.clone()));
+        Type::Fn {
+            params: param_tys,
+            return_type: Box::new(final_ret),
+        }
     }
 
     fn check_method_call(
@@ -2317,8 +2514,9 @@ impl<'a> Checker<'a> {
             other => (other, None),
         };
 
-        // Vec<T> methods (VELO-SPEC-013)
-        if let Type::Vec(elem_ty) = deref_recv {
+        // Vec<T> & &[T] methods and functional combinators (VELO-SPEC-013, VELO-SPEC-016)
+        if let Type::Vec(elem_ty) | Type::Slice(elem_ty) = deref_recv {
+            let is_vec = matches!(deref_recv, Type::Vec(_));
             let elem_ty = elem_ty.as_ref().clone();
             match method.name.as_str() {
                 "len" => {
@@ -2333,16 +2531,80 @@ impl<'a> Checker<'a> {
                     }
                     return Type::Bool;
                 }
+                "as_slice" if is_vec => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.as_slice()` takes 0 arguments", span));
+                    }
+                    return Type::Slice(Box::new(elem_ty));
+                }
                 "get" => {
                     if args.len() != 1 {
                         self.diags.push(Diagnostic::error("E0303", "`.get(idx)` expects 1 argument", span));
                         return Type::Poison;
                     }
                     let idx_ty = self.check_expr(&args[0], Some(&Type::Int(IntType::I64)));
-                    self.require_same_type(&Type::Int(IntType::I64), &idx_ty, args[0].span, "Vec::get index");
+                    self.require_same_type(&Type::Int(IntType::I64), &idx_ty, args[0].span, "collection `.get` index");
                     return Type::Option(Box::new(elem_ty));
                 }
-                "push" | "pop" => {
+                "map" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", "`.map(f)` expects 1 argument", span));
+                        return Type::Poison;
+                    }
+                    let hint = Type::Fn {
+                        params: vec![elem_ty.clone()],
+                        return_type: Box::new(Type::Poison),
+                    };
+                    let fn_ty = self.check_expr(&args[0], Some(&hint));
+                    if let Type::Fn { params, return_type } = fn_ty {
+                        if params.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`.map(f)` expects a 1-argument function, found {}", params.len()),
+                                args[0].span,
+                            ));
+                        } else {
+                            self.require_same_type(&elem_ty, &params[0], args[0].span, "`.map` function parameter");
+                        }
+                        return Type::Vec(return_type);
+                    }
+                    if !fn_ty.is_poison() {
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            format!("`.map(f)` expects a function `fn({elem_ty}) -> U`, found `{fn_ty}`"),
+                            args[0].span,
+                        ));
+                    }
+                    return Type::Poison;
+                }
+                "filter" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", "`.filter(pred)` expects 1 argument", span));
+                        return Type::Poison;
+                    }
+                    let expected_fn = Type::Fn {
+                        params: vec![elem_ty.clone()],
+                        return_type: Box::new(Type::Bool),
+                    };
+                    let fn_ty = self.check_expr(&args[0], Some(&expected_fn));
+                    self.require_same_type(&expected_fn, &fn_ty, args[0].span, "`.filter` predicate");
+                    return Type::Vec(Box::new(elem_ty));
+                }
+                "fold" => {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::error("E0303", "`.fold(init, f)` expects 2 arguments", span));
+                        return Type::Poison;
+                    }
+                    let acc_ty = self.check_expr(&args[0], None);
+                    let expected_fn = Type::Fn {
+                        params: vec![acc_ty.clone(), elem_ty.clone()],
+                        return_type: Box::new(acc_ty.clone()),
+                    };
+                    let fn_ty = self.check_expr(&args[1], Some(&expected_fn));
+                    self.require_same_type(&expected_fn, &fn_ty, args[1].span, "`.fold` accumulator function");
+                    return acc_ty;
+                }
+                "push" | "pop" if is_vec => {
                     let is_mut = match recv_mut_ref {
                         Some(true) => true,
                         Some(false) => false,
@@ -3273,6 +3535,8 @@ impl<'a> Checker<'a> {
             | Type::RoundingMode
             | Type::DecimalError
             | Type::Error
+            | Type::Slice(_)
+            | Type::Fn { .. }
             | Type::Poison => true,
             Type::Ref { mutable, .. } => !mutable,
             Type::String | Type::DynamicMoney | Type::Vec(_) | Type::Named(_) => false,
@@ -3355,7 +3619,7 @@ fn substitute_self_type(ty: &Type, self_ty: &Type) -> Type {
 
 fn contains_ref_type(ty: &Type) -> bool {
     match ty {
-        Type::Ref { .. } => true,
+        Type::Ref { .. } | Type::Slice(_) => true,
         Type::Tuple(elems) => elems.iter().any(contains_ref_type),
         Type::Vec(elem) | Type::Option(elem) => contains_ref_type(elem),
         Type::Result(ok, err) => contains_ref_type(ok) || contains_ref_type(err),

@@ -32,12 +32,14 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     let mut out = String::with_capacity(4096);
     writeln!(
         out,
-        "; VELO LLVM IR Backend (VELO IR v{}.{}.{} -> VELO_ABI_V0_2)",
+        "; VELO LLVM IR Backend (VELO IR v{}.{}.{} -> VELO_ABI_V0_3)",
         module.ir_version.0, module.ir_version.1, module.ir_version.2
     )
     .unwrap();
     writeln!(out, "%VeloDec = type {{ i64, i64, i32, i32 }}").unwrap();
     writeln!(out, "%VeloStr = type {{ ptr, i64 }}").unwrap();
+    writeln!(out, "%VeloSlice = type {{ ptr, i64 }}").unwrap();
+    writeln!(out, "%VeloFn = type {{ ptr, ptr }}").unwrap();
     writeln!(out, "%VeloDynMoney = type {{ %VeloStr, %VeloDec }}").unwrap();
     writeln!(out, "%VeloDecRes = type {{ i32, i32, %VeloDec }}").unwrap();
     for s in &module.structs {
@@ -105,6 +107,10 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare void @velo_abi_v0_2_vec_push(ptr, ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_2_vec_elem_ptr(ptr, i64)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_2_vec_pop_ptr(ptr)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_3_alloc(i64, i64)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_3_vec_data_ptr(ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_3_slice_check_bounds(i64, i64, i64)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_3_slice_elem_ptr(ptr, i64, i64, i64)").unwrap();
     for ext in &module.extern_functions {
         let ret_ty = if ext.return_type == IrType::Unit {
             "void".to_string()
@@ -212,8 +218,10 @@ fn llvm_type(ty: &IrType) -> String {
         IrType::I64 => "i64".to_string(),
         IrType::F64 => "double".to_string(),
         IrType::String => "%VeloStr".to_string(),
+        IrType::Slice(_) => "%VeloSlice".to_string(),
+        IrType::Fn { .. } => "%VeloFn".to_string(),
         IrType::DynamicMoney => "%VeloDynMoney".to_string(),
-        IrType::Vec(_) => "ptr".to_string(),
+        IrType::Vec(_) | IrType::OpaquePtr => "ptr".to_string(),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
             "%VeloDec".to_string()
         }
@@ -261,8 +269,8 @@ fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
         | IrType::RoundingMode
         | IrType::DecimalError
         | IrType::Error => (4, 4),
-        IrType::I64 | IrType::F64 | IrType::Vec(_) => (8, 8),
-        IrType::String => (16, 8),
+        IrType::I64 | IrType::F64 | IrType::Vec(_) | IrType::OpaquePtr => (8, 8),
+        IrType::String | IrType::Slice(_) | IrType::Fn { .. } => (16, 8),
         IrType::DynamicMoney => (40, 8),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
             (24, 8)
@@ -906,6 +914,216 @@ fn emit_function(
                     writeln!(out, "  store {dst_ty} %t{o2}, ptr %val_{dst}").unwrap();
                     writeln!(out, "  br label %vpop_done_{lbl}").unwrap();
                     writeln!(out, "vpop_done_{lbl}:").unwrap();
+                }
+
+                // Safe immutable slices `&[T]` (`%VeloSlice = type { ptr, i64 }`)
+                InstKind::SliceFromVec { vec, start, end } => {
+                    let elem_ty = match &inst.ty {
+                        IrType::Slice(e) => e.as_ref().clone(),
+                        _ => IrType::Unit,
+                    };
+                    let (esz, _) = llvm_type_size_align(module, &elem_ty);
+                    let vp = next_tmp();
+                    let vs = next_tmp();
+                    let ve = next_tmp();
+                    let vlen = next_tmp();
+                    let vdata = next_tmp();
+                    let boff = next_tmp();
+                    let sptr = next_tmp();
+                    let slen = next_tmp();
+                    let s1 = next_tmp();
+                    let s2 = next_tmp();
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
+                    writeln!(out, "  %t{vs} = load i64, ptr %val_{}", start.0).unwrap();
+                    writeln!(out, "  %t{ve} = load i64, ptr %val_{}", end.0).unwrap();
+                    writeln!(out, "  %t{vlen} = call i64 @velo_abi_v0_2_vec_len(ptr %t{vp})").unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_3_slice_check_bounds(i64 %t{vlen}, i64 %t{vs}, i64 %t{ve})"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "  %t{vdata} = call ptr @velo_abi_v0_3_vec_data_ptr(ptr %t{vp})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{boff} = mul i64 %t{vs}, {esz}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{sptr} = getelementptr i8, ptr %t{vdata}, i64 %t{boff}"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{slen} = sub i64 %t{ve}, %t{vs}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{s1} = insertvalue %VeloSlice zeroinitializer, ptr %t{sptr}, 0"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "  %t{s2} = insertvalue %VeloSlice %t{s1}, i64 %t{slen}, 1"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store %VeloSlice %t{s2}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::SliceSub { slice, start, end } => {
+                    let elem_ty = match &inst.ty {
+                        IrType::Slice(e) => e.as_ref().clone(),
+                        _ => IrType::Unit,
+                    };
+                    let (esz, _) = llvm_type_size_align(module, &elem_ty);
+                    let sv = next_tmp();
+                    let sdata = next_tmp();
+                    let cur_len = next_tmp();
+                    let vs = next_tmp();
+                    let ve = next_tmp();
+                    let boff = next_tmp();
+                    let nptr = next_tmp();
+                    let nlen = next_tmp();
+                    let s1 = next_tmp();
+                    let s2 = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloSlice, ptr %val_{}", slice.0).unwrap();
+                    writeln!(out, "  %t{sdata} = extractvalue %VeloSlice %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{cur_len} = extractvalue %VeloSlice %t{sv}, 1").unwrap();
+                    writeln!(out, "  %t{vs} = load i64, ptr %val_{}", start.0).unwrap();
+                    writeln!(out, "  %t{ve} = load i64, ptr %val_{}", end.0).unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_3_slice_check_bounds(i64 %t{cur_len}, i64 %t{vs}, i64 %t{ve})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{boff} = mul i64 %t{vs}, {esz}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{nptr} = getelementptr i8, ptr %t{sdata}, i64 %t{boff}"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{nlen} = sub i64 %t{ve}, %t{vs}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{s1} = insertvalue %VeloSlice zeroinitializer, ptr %t{nptr}, 0"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "  %t{s2} = insertvalue %VeloSlice %t{s1}, i64 %t{nlen}, 1"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store %VeloSlice %t{s2}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::SliceLen(slice) => {
+                    let sv = next_tmp();
+                    let lv = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloSlice, ptr %val_{}", slice.0).unwrap();
+                    writeln!(out, "  %t{lv} = extractvalue %VeloSlice %t{sv}, 1").unwrap();
+                    writeln!(out, "  store i64 %t{lv}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::SliceGet { slice, index } => {
+                    let (esz, _) = llvm_type_size_align(module, &inst.ty);
+                    let sv = next_tmp();
+                    let sdata = next_tmp();
+                    let slen = next_tmp();
+                    let iv = next_tmp();
+                    let ep = next_tmp();
+                    let ev = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloSlice, ptr %val_{}", slice.0).unwrap();
+                    writeln!(out, "  %t{sdata} = extractvalue %VeloSlice %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{slen} = extractvalue %VeloSlice %t{sv}, 1").unwrap();
+                    writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_abi_v0_3_slice_elem_ptr(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{iv})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{ev} = load {dst_ty}, ptr %t{ep}").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{ev}, ptr %val_{dst}").unwrap();
+                }
+
+                // First-class functions & closures (`%VeloFn = type { ptr, ptr }`)
+                InstKind::ClosureEnvNew { struct_id, fields } => {
+                    let (sz, align) = llvm_type_size_align(module, &IrType::Struct(*struct_id));
+                    let ep = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_abi_v0_3_alloc(i64 {sz}, i64 {align})"
+                    )
+                    .unwrap();
+                    for (i, fv) in fields.iter().enumerate() {
+                        let fty = llvm_type(&val_types[fv]);
+                        let fp = next_tmp();
+                        let tl = next_tmp();
+                        writeln!(
+                            out,
+                            "  %t{fp} = getelementptr %VeloStruct_{}, ptr %t{ep}, i32 0, i32 {i}",
+                            struct_id.0
+                        )
+                        .unwrap();
+                        writeln!(out, "  %t{tl} = load {fty}, ptr %val_{}", fv.0).unwrap();
+                        writeln!(out, "  store {fty} %t{tl}, ptr %t{fp}").unwrap();
+                    }
+                    writeln!(out, "  store ptr %t{ep}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ClosureEnvGet {
+                    env,
+                    struct_id,
+                    field_index,
+                } => {
+                    let ep = next_tmp();
+                    let fp = next_tmp();
+                    let fv = next_tmp();
+                    writeln!(out, "  %t{ep} = load ptr, ptr %val_{}", env.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{fp} = getelementptr %VeloStruct_{}, ptr %t{ep}, i32 0, i32 {field_index}",
+                        struct_id.0
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{fv} = load {dst_ty}, ptr %t{fp}").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{fv}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::MakeClosure { func, env } => {
+                    let sym = &fn_names[func];
+                    let t1 = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{t1} = insertvalue %VeloFn zeroinitializer, ptr {sym}, 0"
+                    )
+                    .unwrap();
+                    if let Some(ev) = env {
+                        let tep = next_tmp();
+                        let t2 = next_tmp();
+                        writeln!(out, "  %t{tep} = load ptr, ptr %val_{}", ev.0).unwrap();
+                        writeln!(
+                            out,
+                            "  %t{t2} = insertvalue %VeloFn %t{t1}, ptr %t{tep}, 1"
+                        )
+                        .unwrap();
+                        writeln!(out, "  store %VeloFn %t{t2}, ptr %val_{dst}").unwrap();
+                    } else {
+                        writeln!(out, "  store %VeloFn %t{t1}, ptr %val_{dst}").unwrap();
+                    }
+                }
+                InstKind::CallIndirect { callee, args } => {
+                    let cfn = next_tmp();
+                    let fnp = next_tmp();
+                    let envp = next_tmp();
+                    writeln!(out, "  %t{cfn} = load %VeloFn, ptr %val_{}", callee.0).unwrap();
+                    writeln!(out, "  %t{fnp} = extractvalue %VeloFn %t{cfn}, 0").unwrap();
+                    writeln!(out, "  %t{envp} = extractvalue %VeloFn %t{cfn}, 1").unwrap();
+                    let mut loaded = Vec::with_capacity(args.len());
+                    for a in args {
+                        let aty = llvm_type(&val_types[a]);
+                        let ta = next_tmp();
+                        writeln!(out, "  %t{ta} = load {aty}, ptr %val_{}", a.0).unwrap();
+                        loaded.push((aty, ta));
+                    }
+                    let tr = next_tmp();
+                    write!(out, "  %t{tr} = call {dst_ty} %t{fnp}(ptr %t{envp}").unwrap();
+                    for (aty, ta) in &loaded {
+                        write!(out, ", {aty} %t{ta}").unwrap();
+                    }
+                    writeln!(out, ")").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
                 }
 
                 // DynamicMoney (`%VeloDynMoney = type { %VeloStr, %VeloDec }`)

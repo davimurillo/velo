@@ -84,6 +84,11 @@ pub enum Type {
     Result(Box<Type>, Box<Type>),
     Option(Box<Type>),
     Vec(Box<Type>),
+    Slice(Box<Type>),
+    Fn {
+        params: Vec<Type>,
+        return_type: Box<Type>,
+    },
     Ref {
         mutable: bool,
         inner: Box<Type>,
@@ -146,6 +151,20 @@ impl fmt::Display for Type {
             Self::Result(ok, err) => write!(f, "Result<{ok}, {err}>"),
             Self::Option(inner) => write!(f, "Option<{inner}>"),
             Self::Vec(elem) => write!(f, "Vec<{elem}>"),
+            Self::Slice(elem) => write!(f, "&[{elem}]"),
+            Self::Fn {
+                params,
+                return_type,
+            } => {
+                f.write_str("fn(")?;
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{p}")?;
+                }
+                write!(f, ") -> {return_type}")
+            }
             Self::Ref { mutable: true, inner } => write!(f, "&mut {inner}"),
             Self::Ref { mutable: false, inner } => write!(f, "&{inner}"),
             Self::Tuple(elems) => {

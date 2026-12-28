@@ -46,6 +46,7 @@
 | `VELO-SPEC-013` | 0.2.0 | Colecciones Seguras (`Vec<T>`), `String` Dinámico, `for`, `Percentage`, `DynamicMoney` y `runtime/memory` (Hito M10) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-013-collections-strings-for-memory.md` |
 | `VELO-SPEC-014` | 0.2.0 | Interoperabilidad Nivel 1 (`extern "C"`, `ffi.unsafe`, `--emit-c-header` y `--emit-web-bindings`) (Hito M11) | `VERIFIED` | `SPECIFICATIONS/INTEROPERABILITY/VELO-SPEC-014-interop-level1-ffi-bindings.md` |
 | `VELO-SPEC-015` | 0.3.0 | Generics Monomorfizados, `trait`, `impl Trait for Type` y Trait Bounds (Hito M12) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-015-generics-and-traits.md` |
+| `VELO-SPEC-016` | 0.3.0 | Funciones como Valores, Closures (`\|x\| ...`), Combinadores y Slices Seguros (`&[T]`) (Hito M13) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-016-functions-closures-slices.md` |
 
 ---
 
@@ -84,9 +85,10 @@
 
 ---
 
-## 5. Matriz de Funcionalidades (`VELO v0.3.0-dev` — En progreso: M12 Completado)
+## 5. Matriz de Funcionalidades (`VELO v0.3.0-dev` — En progreso: M12–M13 Completados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
 | Evolución aditiva `VELO_ABI_V0_3` (`0x0000_0300`) & `VELO IR v0.3.0` | `VELO-ADR-007` | `VERIFIED` | `velo-rt-abi` (`TaskCancelled=11`, `TaskFailed=12`) + `AT-01` + `AT-18` |
 | Generics monomorfizados (`struct`, `enum`, `fn`, `impl`), `trait`, `impl Trait for Type`, bounds y `*expr` | `VELO-SPEC-015` | `VERIFIED` | `AT-19a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, `impl` condicional `Boxed<T: Valued>`, `impl` en `Decimal`, `E0320`–`E0324`, Copy/Move `E0402`, efectos `E0501`, `match` `E0310`) + `examples/generics_and_traits.velo` |
+| Funciones como valores (`fn(P...) -> R`), closures (`\|x\| ...`, `\|\| ...`), combinadores (`.map`/`.filter`/`.fold`) y slices seguros (`&[T]`) | `VELO-SPEC-016` | `VERIFIED` | `AT-20a..d` (paridad bit-a-bit WASM `call_indirect` vs LLVM `%VeloFn`/`%VeloSlice` `O0`/`O1`, closures anidados y retornados, 5 traps `IndexOutOfBounds (9)`, NLL `E0403`/`E0404`, Move `E0402`, ref/slice `E0312`, pureza `E0501`) + `examples/closures_and_slices.velo` |

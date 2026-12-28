@@ -86,11 +86,55 @@ impl CodegenBackend for WasmWasiBackend {
         // Reserve WASI `_start () -> ()` entry wrapper
         let start_fn = wasm.reserve_func(vec![], vec![]);
 
+        // Pre-register indirect call table slots and type indices for closures / first-class fns
+        let mut fn_table_slots: HashMap<FuncId, u32> = HashMap::new();
+        let mut indirect_types: HashMap<(Vec<ValType>, Vec<ValType>), u32> = HashMap::new();
+        for func in &ir.functions {
+            let mut val_tys: HashMap<ValueId, IrType> = HashMap::new();
+            for bb in &func.blocks {
+                for inst in &bb.instructions {
+                    val_tys.insert(inst.result, inst.ty.clone());
+                }
+            }
+            for bb in &func.blocks {
+                for inst in &bb.instructions {
+                    match &inst.kind {
+                        InstKind::MakeClosure { func: target, .. } => {
+                            let widx = ir_to_wasm_fn[target];
+                            let slot = wasm.add_table_func(widx);
+                            fn_table_slots.insert(*target, slot);
+                        }
+                        InstKind::CallIndirect { callee, .. } => {
+                            if let Some((params, ret_ty)) =
+                                val_tys.get(callee).and_then(peel_fn_sig)
+                            {
+                                let mut wparams = Vec::with_capacity(1 + params.len());
+                                wparams.push(ValType::I32);
+                                wparams.extend(params.iter().map(ir_to_valtype));
+                                let wresults = vec![ir_to_valtype(ret_ty)];
+                                let type_idx = wasm.intern_type(wparams.clone(), wresults.clone());
+                                indirect_types.insert((wparams, wresults), type_idx);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
         // Emit all user IR functions
         for func in &ir.functions {
             let widx = ir_to_wasm_fn[&func.id];
-            let body =
-                compile_function(ir, func, &rt, &ir_to_wasm_fn, &ext_to_wasm_fn, &ir_strings)?;
+            let body = compile_function(
+                ir,
+                func,
+                &rt,
+                &ir_to_wasm_fn,
+                &ext_to_wasm_fn,
+                &fn_table_slots,
+                &indirect_types,
+                &ir_strings,
+            )?;
             wasm.set_func_body(widx, body);
         }
 
@@ -133,6 +177,17 @@ impl CodegenBackend for WasmWasiBackend {
     }
 }
 
+fn peel_fn_sig(ty: &IrType) -> Option<(&[IrType], &IrType)> {
+    match ty {
+        IrType::Fn {
+            params,
+            return_type,
+        } => Some((params.as_slice(), return_type.as_ref())),
+        IrType::Ref { inner, .. } => peel_fn_sig(inner),
+        _ => None,
+    }
+}
+
 fn ir_to_valtype(ty: &IrType) -> ValType {
     match ty {
         IrType::Unit
@@ -148,10 +203,11 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::Result(_, _)
         | IrType::Option(_)
         | IrType::Vec(_)
+        | IrType::OpaquePtr
         | IrType::Struct(_)
         | IrType::Enum(_)
         | IrType::Tuple(_) => ValType::I32,
-        IrType::I64 | IrType::String => ValType::I64,
+        IrType::I64 | IrType::String | IrType::Slice(_) | IrType::Fn { .. } => ValType::I64,
         IrType::F64 => ValType::F64,
         IrType::Ref { inner, .. } => ir_to_valtype(inner),
     }
@@ -178,9 +234,10 @@ fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
         | IrType::DecimalError
         | IrType::Error
         | IrType::Result(_, _)
-        | IrType::Vec(_) => (4, 4),
+        | IrType::Vec(_)
+        | IrType::OpaquePtr => (4, 4),
         IrType::DynamicMoney => (16, 8),
-        IrType::I64 | IrType::F64 | IrType::String => (8, 8),
+        IrType::I64 | IrType::F64 | IrType::String | IrType::Slice(_) | IrType::Fn { .. } => (8, 8),
         IrType::Ref { inner, .. } => {
             if inner.is_aggregate() {
                 (4, 4)
@@ -316,12 +373,15 @@ fn wasm_path_offset(module: &IrModule, root_ty: &IrType, path: &[u32]) -> (u32, 
     (total_off, cur_ty)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_function(
     module: &IrModule,
     func: &IrFunction,
     rt: &RuntimeFuncs,
     fn_map: &HashMap<FuncId, u32>,
     ext_map: &HashMap<ExternFuncId, u32>,
+    fn_table_slots: &HashMap<FuncId, u32>,
+    indirect_types: &HashMap<(Vec<ValType>, Vec<ValType>), u32>,
     strings: &[(i32, i32)],
 ) -> Result<FuncBody, Diagnostic> {
     let mut b = FuncBody::new();
@@ -359,6 +419,8 @@ fn compile_function(
         rt,
         fn_map,
         ext_map,
+        fn_table_slots,
+        indirect_types,
         strings,
         local_slots: &local_slots,
         val_slots: &val_slots,
@@ -465,6 +527,8 @@ struct EmitCtx<'a> {
     rt: &'a RuntimeFuncs,
     fn_map: &'a HashMap<FuncId, u32>,
     ext_map: &'a HashMap<ExternFuncId, u32>,
+    fn_table_slots: &'a HashMap<FuncId, u32>,
+    indirect_types: &'a HashMap<(Vec<ValType>, Vec<ValType>), u32>,
     strings: &'a [(i32, i32)],
     local_slots: &'a [u32],
     val_slots: &'a HashMap<ValueId, (u32, IrType)>,
@@ -1112,6 +1176,202 @@ fn emit_inst(
             }
             b.end();
             b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+
+        // Safe immutable slices `&[T]` (packed i64: low 32 = data_ptr, high 32 = len)
+        InstKind::SliceFromVec { vec, start, end } => {
+            let elem_ty = match &inst.ty {
+                IrType::Slice(e) => e.as_ref().clone(),
+                _ => IrType::Unit,
+            };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, &elem_ty);
+            b.local_get(get(*vec));
+            b.i32_load(2, 4);
+            b.i64_extend_i32_s();
+            b.local_get(get(*start));
+            b.local_get(get(*end));
+            b.call(rt.slice_check_bounds);
+
+            b.local_get(get(*vec));
+            b.i32_load(2, 0);
+            b.local_get(get(*start));
+            b.i32_wrap_i64();
+            b.i32_const(elem_sz as i32);
+            b.i32_mul();
+            b.i32_add();
+            b.local_set(ctx.tmp_ptr);
+
+            b.local_get(get(*end));
+            b.local_get(get(*start));
+            b.i64_sub();
+            b.i64_const(32);
+            b.i64_shl();
+            b.local_get(ctx.tmp_ptr);
+            b.i64_extend_i32_u();
+            b.i64_or();
+            b.local_set(dst);
+        }
+        InstKind::SliceSub { slice, start, end } => {
+            let elem_ty = match &inst.ty {
+                IrType::Slice(e) => e.as_ref().clone(),
+                _ => IrType::Unit,
+            };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, &elem_ty);
+            b.local_get(get(*slice));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.local_get(get(*start));
+            b.local_get(get(*end));
+            b.call(rt.slice_check_bounds);
+
+            b.local_get(get(*slice));
+            b.i32_wrap_i64();
+            b.local_get(get(*start));
+            b.i32_wrap_i64();
+            b.i32_const(elem_sz as i32);
+            b.i32_mul();
+            b.i32_add();
+            b.local_set(ctx.tmp_ptr);
+
+            b.local_get(get(*end));
+            b.local_get(get(*start));
+            b.i64_sub();
+            b.i64_const(32);
+            b.i64_shl();
+            b.local_get(ctx.tmp_ptr);
+            b.i64_extend_i32_u();
+            b.i64_or();
+            b.local_set(dst);
+        }
+        InstKind::SliceLen(slice) => {
+            b.local_get(get(*slice));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.local_set(dst);
+        }
+        InstKind::SliceGet { slice, index } => {
+            let (elem_sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+            b.local_get(get(*slice));
+            b.i32_wrap_i64();
+            b.local_get(get(*slice));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.i32_const(elem_sz as i32);
+            b.local_get(get(*index));
+            b.call(rt.slice_elem_ptr);
+            if inst.ty.is_aggregate() {
+                b.i32_const(elem_sz as i32);
+                b.call(rt.mem_clone);
+            } else {
+                match ir_to_valtype(&inst.ty) {
+                    ValType::I32 => b.i32_load(2, 0),
+                    ValType::I64 => b.i64_load(3, 0),
+                    ValType::F64 => b.f64_load(3, 0),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            b.local_set(dst);
+        }
+
+        // First-class functions & closures (packed i64: low 32 = env_ptr, high 32 = table_slot)
+        InstKind::ClosureEnvNew { struct_id, fields } => {
+            let env_ty = IrType::Struct(*struct_id);
+            let (total_sz, _) = wasm_type_layout(ctx.module, &env_ty);
+            b.i32_const(total_sz as i32);
+            b.call(rt.alloc);
+            b.local_set(ctx.tmp_ptr);
+            for (idx, fv) in fields.iter().enumerate() {
+                let (off, fty) = wasm_field_offset(ctx.module, &env_ty, idx as u32);
+                if fty.is_aggregate() {
+                    let (fsz, _) = wasm_type_layout(ctx.module, &fty);
+                    b.local_get(ctx.tmp_ptr);
+                    if off > 0 {
+                        b.i32_const(off as i32);
+                        b.i32_add();
+                    }
+                    b.local_get(get(*fv));
+                    b.i32_const(fsz as i32);
+                    b.call(rt.mem_copy);
+                } else {
+                    b.local_get(ctx.tmp_ptr);
+                    b.local_get(get(*fv));
+                    match ir_to_valtype(&fty) {
+                        ValType::I32 => b.i32_store(2, off),
+                        ValType::I64 => b.i64_store(3, off),
+                        ValType::F64 => b.f64_store(3, off),
+                        ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                    }
+                }
+            }
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::ClosureEnvGet {
+            env,
+            struct_id,
+            field_index,
+        } => {
+            let env_ty = IrType::Struct(*struct_id);
+            let (off, fty) = wasm_field_offset(ctx.module, &env_ty, *field_index);
+            if fty.is_aggregate() {
+                let (fsz, _) = wasm_type_layout(ctx.module, &fty);
+                b.local_get(get(*env));
+                if off > 0 {
+                    b.i32_const(off as i32);
+                    b.i32_add();
+                }
+                b.i32_const(fsz as i32);
+                b.call(rt.mem_clone);
+            } else {
+                b.local_get(get(*env));
+                match ir_to_valtype(&fty) {
+                    ValType::I32 => b.i32_load(2, off),
+                    ValType::I64 => b.i64_load(3, off),
+                    ValType::F64 => b.f64_load(3, off),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            b.local_set(dst);
+        }
+        InstKind::MakeClosure { func, env } => {
+            let slot = ctx.fn_table_slots[func];
+            b.i64_const(((slot as u64) << 32) as i64);
+            if let Some(ev) = env {
+                b.local_get(get(*ev));
+                b.i64_extend_i32_u();
+                b.i64_or();
+            }
+            b.local_set(dst);
+        }
+        InstKind::CallIndirect { callee, args } => {
+            let (callee_slot, callee_ty) = &val_slots[callee];
+            let Some((params, ret_ty)) = peel_fn_sig(callee_ty) else {
+                return Err(Diagnostic::error(
+                    "E0902",
+                    format!("call_indirect target has non-function type `{callee_ty}`"),
+                    inst.span,
+                ));
+            };
+            let mut wparams = Vec::with_capacity(1 + params.len());
+            wparams.push(ValType::I32);
+            wparams.extend(params.iter().map(ir_to_valtype));
+            let wresults = vec![ir_to_valtype(ret_ty)];
+            let type_idx = ctx.indirect_types[&(wparams, wresults)];
+
+            // Arg 0: closure environment pointer (low 32 bits)
+            b.local_get(*callee_slot);
+            b.i32_wrap_i64();
+            // Explicit call arguments
+            for a in args {
+                b.local_get(get(*a));
+            }
+            // Indirect table slot index (high 32 bits)
+            b.local_get(*callee_slot);
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.i32_wrap_i64();
+            b.call_indirect(type_idx);
             b.local_set(dst);
         }
 

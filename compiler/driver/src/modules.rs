@@ -707,6 +707,19 @@ impl<'a> ModuleRewriter<'a> {
                 mutable,
                 inner: Box::new(self.rewrite_type_expr(*inner)),
             },
+            ast::TypeExprKind::Slice(elem) => {
+                ast::TypeExprKind::Slice(Box::new(self.rewrite_type_expr(*elem)))
+            }
+            ast::TypeExprKind::Fn {
+                params,
+                return_type,
+            } => ast::TypeExprKind::Fn {
+                params: params
+                    .into_iter()
+                    .map(|p| self.rewrite_type_expr(p))
+                    .collect(),
+                return_type: Box::new(self.rewrite_type_expr(*return_type)),
+            },
             ast::TypeExprKind::Tuple(elems) => ast::TypeExprKind::Tuple(
                 elems
                     .into_iter()
@@ -955,6 +968,34 @@ impl<'a> ModuleRewriter<'a> {
                 receiver: Box::new(self.rewrite_expr(*receiver)),
                 index: Box::new(self.rewrite_expr(*index)),
             },
+            ast::ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => ast::ExprKind::Slice {
+                receiver: Box::new(self.rewrite_expr(*receiver)),
+                start: Box::new(self.rewrite_expr(*start)),
+                end: Box::new(self.rewrite_expr(*end)),
+            },
+            ast::ExprKind::Closure {
+                mut params,
+                return_type,
+                body,
+            } => {
+                self.shadows.push(HashSet::new());
+                for p in &mut params {
+                    p.ty = p.ty.take().map(|t| self.rewrite_type_expr(t));
+                    self.shadows.last_mut().unwrap().insert(p.name.name.clone());
+                }
+                let return_type = return_type.map(|t| self.rewrite_type_expr(t));
+                let body = Box::new(self.rewrite_expr(*body));
+                self.shadows.pop();
+                ast::ExprKind::Closure {
+                    params,
+                    return_type,
+                    body,
+                }
+            }
             ast::ExprKind::Cast { expr: inner, target } => ast::ExprKind::Cast {
                 expr: Box::new(self.rewrite_expr(*inner)),
                 target: self.rewrite_type_expr(target),

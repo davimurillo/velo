@@ -901,6 +901,16 @@ impl<'a> Parser<'a> {
         match self.peek_kind().clone() {
             TokenKind::Amp => {
                 let start = self.bump().span;
+                if *self.peek_kind() == TokenKind::LBracket {
+                    self.bump(); // '['
+                    let elem = self.parse_type_expr()?;
+                    let end = self.expect(TokenKind::RBracket, "`]`")?;
+                    return Some(TypeExpr {
+                        id: self.alloc_id(),
+                        kind: TypeExprKind::Slice(Box::new(elem)),
+                        span: start.merge(end),
+                    });
+                }
                 let mutable = if *self.peek_kind() == TokenKind::KwMut {
                     self.bump();
                     true
@@ -916,6 +926,47 @@ impl<'a> Parser<'a> {
                         inner: Box::new(inner),
                     },
                     span,
+                })
+            }
+            TokenKind::KwFn => {
+                let start = self.bump().span;
+                self.expect(TokenKind::LParen, "`(` after `fn`")?;
+                let mut params = Vec::new();
+                while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                    params.push(self.parse_type_expr()?);
+                    if *self.peek_kind() == TokenKind::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                let rparen = self.expect(TokenKind::RParen, "`)`")?;
+                let (return_type, end) = if *self.peek_kind() == TokenKind::Arrow {
+                    self.bump();
+                    let rt = self.parse_type_expr()?;
+                    let sp = rt.span;
+                    (rt, sp)
+                } else {
+                    let unit_te = TypeExpr {
+                        id: self.alloc_id(),
+                        kind: TypeExprKind::Named {
+                            path: vec![Ident {
+                                name: "Unit".to_string(),
+                                span: rparen,
+                            }],
+                            args: Vec::new(),
+                        },
+                        span: rparen,
+                    };
+                    (unit_te, rparen)
+                };
+                Some(TypeExpr {
+                    id: self.alloc_id(),
+                    kind: TypeExprKind::Fn {
+                        params,
+                        return_type: Box::new(return_type),
+                    },
+                    span: start.merge(end),
                 })
             }
             TokenKind::LParen => {
@@ -1415,20 +1466,38 @@ impl<'a> Parser<'a> {
                     self.skip_newlines();
                     let prev_allow = self.allow_struct_lit;
                     self.allow_struct_lit = true;
-                    let index = self.parse_expr(0);
+                    let first = self.parse_expr(0);
+                    let is_slice = if *self.peek_kind() == TokenKind::DotDot {
+                        self.bump();
+                        Some(self.parse_expr(0))
+                    } else {
+                        None
+                    };
                     self.allow_struct_lit = prev_allow;
                     self.skip_newlines();
                     let end = self
                         .expect(TokenKind::RBracket, "`]`")
-                        .unwrap_or(index.span);
+                        .unwrap_or(first.span);
                     let span = lhs.span.merge(end);
-                    lhs = Expr {
-                        id: self.alloc_id(),
-                        kind: ExprKind::Index {
-                            receiver: Box::new(lhs),
-                            index: Box::new(index),
-                        },
-                        span,
+                    lhs = if let Some(slice_end) = is_slice {
+                        Expr {
+                            id: self.alloc_id(),
+                            kind: ExprKind::Slice {
+                                receiver: Box::new(lhs),
+                                start: Box::new(first),
+                                end: Box::new(slice_end),
+                            },
+                            span,
+                        }
+                    } else {
+                        Expr {
+                            id: self.alloc_id(),
+                            kind: ExprKind::Index {
+                                receiver: Box::new(lhs),
+                                index: Box::new(first),
+                            },
+                            span,
+                        }
                     };
                     continue;
                 }
@@ -1541,6 +1610,67 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Unary {
                         op,
                         operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
+            TokenKind::Pipe | TokenKind::PipePipe => {
+                let start = self.current().span;
+                let mut params = Vec::new();
+                if *self.peek_kind() == TokenKind::PipePipe {
+                    self.bump();
+                } else {
+                    self.bump(); // '|'
+                    self.skip_newlines();
+                    while !matches!(self.peek_kind(), TokenKind::Pipe | TokenKind::Eof) {
+                        let Some(p_name) = self.parse_ident("closure parameter name") else {
+                            break;
+                        };
+                        let (p_ty, p_end) = if *self.peek_kind() == TokenKind::Colon {
+                            self.bump();
+                            if let Some(te) = self.parse_type_expr() {
+                                let sp = te.span;
+                                (Some(te), sp)
+                            } else {
+                                (None, p_name.span)
+                            }
+                        } else {
+                            (None, p_name.span)
+                        };
+                        let p_span = p_name.span.merge(p_end);
+                        params.push(ClosureParam {
+                            id: self.alloc_id(),
+                            name: p_name,
+                            ty: p_ty,
+                            span: p_span,
+                        });
+                        self.skip_newlines();
+                        if *self.peek_kind() == TokenKind::Comma {
+                            self.bump();
+                            self.skip_newlines();
+                        } else {
+                            break;
+                        }
+                    }
+                    let _ = self.expect(TokenKind::Pipe, "`|`");
+                }
+                let return_type = if *self.peek_kind() == TokenKind::Arrow {
+                    self.bump();
+                    self.parse_type_expr()
+                } else {
+                    None
+                };
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = true;
+                let body = self.parse_expr(0);
+                self.allow_struct_lit = prev_allow;
+                let span = start.merge(body.span);
+                Expr {
+                    id: self.alloc_id(),
+                    kind: ExprKind::Closure {
+                        params,
+                        return_type,
+                        body: Box::new(body),
                     },
                     span,
                 }

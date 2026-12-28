@@ -238,7 +238,21 @@ pub enum TypeExprKind {
         mutable: bool,
         inner: Box<TypeExpr>,
     },
+    Slice(Box<TypeExpr>),
+    Fn {
+        params: Vec<TypeExpr>,
+        return_type: Box<TypeExpr>,
+    },
     Tuple(Vec<TypeExpr>),
+}
+
+/// Closure parameter with optional explicit type annotation (`|x|` or `|x: Decimal|`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosureParam {
+    pub id: NodeId,
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+    pub span: Span,
 }
 
 /// Generic argument supporting both types (`Money<USD>`) and integer parameters (`Decimal<18, 2>`).
@@ -491,6 +505,16 @@ pub enum ExprKind {
     Index {
         receiver: Box<Expr>,
         index: Box<Expr>,
+    },
+    Slice {
+        receiver: Box<Expr>,
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
+    Closure {
+        params: Vec<ClosureParam>,
+        return_type: Option<TypeExpr>,
+        body: Box<Expr>,
     },
     Cast {
         expr: Box<Expr>,

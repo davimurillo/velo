@@ -1,0 +1,78 @@
+// M13 Reference Example (VELO-SPEC-016):
+// First-class functions (`fn(...) -> ...`), capturing closures (`|x| ...`),
+// functional combinators (`.filter`, `.map`, `.fold`), and safe immutable slices (`&[T]`).
+
+struct OrderLine {
+    sku: String,
+    qty: Int64,
+    unit_price: Decimal,
+}
+
+impl OrderLine {
+    fn subtotal(&self) -> Decimal {
+        return self.unit_price * Decimal::from_i64(self.qty)
+    }
+}
+
+fn apply_discount_10(amount: Decimal) -> Decimal {
+    return amount * 0.90
+}
+
+fn make_tax_multiplier(rate: Decimal) -> fn(Decimal) -> Decimal {
+    return |net: Decimal| -> Decimal {
+        return net * (1.00 + rate)
+    }
+}
+
+fn sum_slice(values: &[Decimal]) -> Decimal {
+    let mut total = 0.00
+    for v in values {
+        total = total + v
+    }
+    return total
+}
+
+fn apply_transform(values: &[Decimal], f: fn(Decimal) -> Decimal) -> Vec<Decimal> {
+    return values.map(f)
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Named function and capturing closure returned from a higher-order function
+    let add_vat = make_tax_multiplier(0.18)
+    let net_prices = [100.00, 50.00, 200.00, 25.00]
+
+    // Safe slices & sub-slices backed by `Vec<Decimal>` (zero copy, bounds-checked)
+    let window = net_prices[1..4]
+    let inner = window[0..2]
+    assert(window.len() == 3)
+    assert(inner.len() == 2)
+    assert(!inner.is_empty())
+    assert(sum_slice(inner) == 250.00)
+
+    // First-class named function passed to a higher-order helper
+    let discounted = apply_transform(inner, apply_discount_10)
+    let taxed = discounted.map(add_vat)
+    let taxed_total = taxed.fold(0.00, |acc, x| acc + x)
+    assert(taxed_total == 265.5000)
+
+    // 2. Chained functional pipeline on structs with exact base-10 arithmetic
+    let l1 = OrderLine { sku: "PEN", qty: 1, unit_price: 2.50 }
+    let l2 = OrderLine { sku: "BOOK", qty: 3, unit_price: 19.99 }
+    let l3 = OrderLine { sku: "DESK", qty: 2, unit_price: 120.00 }
+    let lines = [l1, l2, l3]
+    let min_qty = 2
+    let bulk_subtotals = lines.filter(|line| line.qty >= min_qty).map(|line| line.subtotal())
+    let bulk_total = bulk_subtotals.fold(0.00, |acc, amt| acc + amt)
+    assert(bulk_total == 299.97)
+
+    // Safe Option-returning slice lookup
+    let maybe_first = window.get(0)
+    let maybe_oob = window.get(99)
+    assert(maybe_first.is_some())
+    assert(maybe_oob.is_none())
+    assert(maybe_first.unwrap() == 50.00)
+
+    print(taxed_total)
+    print(bulk_total)
+    return Ok(())
+}

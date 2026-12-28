@@ -98,7 +98,9 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
                     | InstKind::MakeSome(v)
                     | InstKind::ResultUnwrap(v)
                     | InstKind::ResultUnwrapErr(v)
-                    | InstKind::OptionUnwrap(v) => {
+                    | InstKind::OptionUnwrap(v)
+                    | InstKind::SliceFromVec { vec: v, .. }
+                    | InstKind::SliceSub { slice: v, .. } => {
                         if let Some(src) = val_borrows.get(v).cloned() {
                             let dst = val_borrows.entry(inst.result).or_default();
                             let before = dst.len();
@@ -638,6 +640,8 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::PrintDec(v)
         | InstKind::PrintBool(v)
         | InstKind::Deref(v)
+        | InstKind::SliceLen(v)
+        | InstKind::ClosureEnvGet { env: v, .. }
         | InstKind::Assert { cond: v, .. } => vec![*v],
 
         InstKind::IntAdd(a, b)
@@ -663,12 +667,24 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::StrContains(a, b)
         | InstKind::VecPush { vec: a, value: b }
         | InstKind::VecGet { vec: a, index: b }
+        | InstKind::SliceGet { slice: a, index: b }
         | InstKind::MakeDynamicMoney {
             currency: a,
             amount: b,
         } => vec![*a, *b],
 
         InstKind::VecSet { vec, index, value } => vec![*vec, *index, *value],
+        InstKind::SliceFromVec { vec: a, start: b, end: c }
+        | InstKind::SliceSub { slice: a, start: b, end: c } => vec![*a, *b, *c],
+
+        InstKind::MakeClosure { env, .. } => env.iter().copied().collect(),
+        InstKind::CallIndirect { callee, args } => {
+            let mut out = Vec::with_capacity(1 + args.len());
+            out.push(*callee);
+            out.extend(args.iter().copied());
+            out
+        }
+        InstKind::ClosureEnvNew { fields, .. } => fields.clone(),
 
         InstKind::DecRound { val, scale, mode } => vec![*val, *scale, *mode],
         InstKind::DecDivRound {

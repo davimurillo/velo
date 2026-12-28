@@ -4,7 +4,7 @@
 
 /// WebAssembly value types.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ValType {
     I32 = 0x7F,
     I64 = 0x7E,
@@ -110,6 +110,12 @@ impl FuncBody {
     pub fn call(&mut self, func_idx: u32) {
         self.code.push(0x10);
         encode_u32(func_idx, &mut self.code);
+    }
+
+    pub fn call_indirect(&mut self, type_idx: u32) {
+        self.code.push(0x11);
+        encode_u32(type_idx, &mut self.code);
+        self.code.push(0x00); // table 0
     }
 
     pub fn drop_(&mut self) {
@@ -328,6 +334,7 @@ pub struct WasmModule {
     imports: Vec<(String, String, u32)>,
     func_type_indices: Vec<u32>,
     func_bodies: Vec<FuncBody>,
+    table_funcs: Vec<u32>,
     memory_min_pages: u32,
     globals: Vec<(ValType, bool, i32)>,
     exports: Vec<(String, u8, u32)>,
@@ -377,6 +384,16 @@ impl WasmModule {
     pub fn set_func_body(&mut self, func_idx: u32, body: FuncBody) {
         let def_idx = (func_idx as usize) - self.imports.len();
         self.func_bodies[def_idx] = body;
+    }
+
+    /// Registers a function in table 0 for `call_indirect`, returning its slot index.
+    pub fn add_table_func(&mut self, func_idx: u32) -> u32 {
+        if let Some(pos) = self.table_funcs.iter().position(|&f| f == func_idx) {
+            return pos as u32;
+        }
+        let slot = self.table_funcs.len() as u32;
+        self.table_funcs.push(func_idx);
+        slot
     }
 
     pub fn add_global_i32(&mut self, mutable: bool, init: i32) -> u32 {
@@ -444,6 +461,18 @@ impl WasmModule {
             emit_section(3, &sec, &mut out);
         }
 
+        // Section 4: Table (funcref table 0 for first-class functions & closures)
+        if !self.table_funcs.is_empty() {
+            let mut sec = Vec::new();
+            encode_u32(1, &mut sec);
+            sec.push(0x70); // funcref
+            sec.push(0x01); // min and max limits
+            let len = self.table_funcs.len() as u32;
+            encode_u32(len, &mut sec);
+            encode_u32(len, &mut sec);
+            emit_section(4, &sec, &mut out);
+        }
+
         // Section 5: Memory
         {
             let mut sec = Vec::new();
@@ -477,6 +506,21 @@ impl WasmModule {
                 encode_u32(*idx, &mut sec);
             }
             emit_section(7, &sec, &mut out);
+        }
+
+        // Section 9: Element (populates funcref table 0 from offset 0)
+        if !self.table_funcs.is_empty() {
+            let mut sec = Vec::new();
+            encode_u32(1, &mut sec);
+            sec.push(0x00); // active segment, table 0
+            sec.push(0x41); // i32.const 0
+            encode_i32(0, &mut sec);
+            sec.push(0x0B); // end
+            encode_u32(self.table_funcs.len() as u32, &mut sec);
+            for &fidx in &self.table_funcs {
+                encode_u32(fidx, &mut sec);
+            }
+            emit_section(9, &sec, &mut out);
         }
 
         // Section 10: Code

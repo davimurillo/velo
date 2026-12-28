@@ -40,6 +40,8 @@ pub struct Resolution {
     pub node_symbols: HashMap<NodeId, SymbolId>,
     /// Top-level items by name.
     pub top_level: HashMap<String, SymbolId>,
+    /// Ordered, deduplicated outer local/param `SymbolId`s captured by each `ExprKind::Closure`.
+    pub closure_captures: HashMap<NodeId, Vec<SymbolId>>,
 }
 
 impl Resolution {
@@ -57,6 +59,7 @@ pub fn resolve_program(program: &Program, diags: &mut DiagnosticBag) -> Resoluti
     let mut resolver = Resolver {
         res: Resolution::default(),
         scopes: Vec::new(),
+        closure_stack: Vec::new(),
         diags,
     };
     resolver.resolve(program);
@@ -66,6 +69,8 @@ pub fn resolve_program(program: &Program, diags: &mut DiagnosticBag) -> Resoluti
 struct Resolver<'a> {
     res: Resolution,
     scopes: Vec<HashMap<String, SymbolId>>,
+    /// Active enclosing closures: `(scope_depth_at_entry, captured_symbol_ids)`.
+    closure_stack: Vec<(usize, Vec<SymbolId>)>,
     diags: &'a mut DiagnosticBag,
 }
 
@@ -156,12 +161,28 @@ impl<'a> Resolver<'a> {
     }
 
     fn lookup(&self, name: &str) -> Option<SymbolId> {
-        for scope in self.scopes.iter().rev() {
+        self.lookup_with_depth(name).map(|(id, _)| id)
+    }
+
+    fn lookup_with_depth(&self, name: &str) -> Option<(SymbolId, usize)> {
+        for (depth, scope) in self.scopes.iter().enumerate().rev() {
             if let Some(&id) = scope.get(name) {
-                return Some(id);
+                return Some((id, depth));
             }
         }
         None
+    }
+
+    fn record_capture(&mut self, sym_id: SymbolId, def_depth: usize) {
+        let kind = self.res.symbol(sym_id).kind;
+        if !matches!(kind, SymbolKind::Local { .. } | SymbolKind::Param) {
+            return;
+        }
+        for (entry_depth, captures) in &mut self.closure_stack {
+            if def_depth < *entry_depth && !captures.contains(&sym_id) {
+                captures.push(sym_id);
+            }
+        }
     }
 
     fn resolve(&mut self, program: &Program) {
@@ -402,8 +423,9 @@ impl<'a> Resolver<'a> {
             ExprKind::Literal(_) | ExprKind::Error => {}
             ExprKind::Path { segments, .. } => {
                 if let Some(first) = segments.first() {
-                    if let Some(id) = self.lookup(&first.name) {
+                    if let Some((id, depth)) = self.lookup_with_depth(&first.name) {
                         self.res.node_symbols.insert(expr.id, id);
+                        self.record_capture(id, depth);
                     } else {
                         self.diags.push(Diagnostic::error(
                             "E0201",
@@ -455,6 +477,33 @@ impl<'a> Resolver<'a> {
             ExprKind::Index { receiver, index } => {
                 self.resolve_expr(receiver);
                 self.resolve_expr(index);
+            }
+            ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => {
+                self.resolve_expr(receiver);
+                self.resolve_expr(start);
+                self.resolve_expr(end);
+            }
+            ExprKind::Closure { params, body, .. } => {
+                let entry_depth = self.scopes.len();
+                self.closure_stack.push((entry_depth, Vec::new()));
+                self.push_scope();
+                for p in params {
+                    let id = self.define_in_current_scope(
+                        p.name.name.clone(),
+                        SymbolKind::Param,
+                        p.name.span,
+                        true,
+                    );
+                    self.res.node_symbols.insert(p.id, id);
+                }
+                self.resolve_expr(body);
+                self.pop_scope();
+                let (_, captures) = self.closure_stack.pop().unwrap();
+                self.res.closure_captures.insert(expr.id, captures);
             }
             ExprKind::Cast { expr: inner, .. } | ExprKind::Try(inner) => self.resolve_expr(inner),
             ExprKind::If {

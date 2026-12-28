@@ -83,6 +83,7 @@ pub enum TokenKind {
     GtEq,
     AmpAmp,
     PipePipe,
+    Pipe,
     Bang,
     Eq,
     Arrow,
@@ -611,9 +612,13 @@ impl<'a> Lexer<'a> {
                     TokenKind::Amp
                 }
             }
-            b'|' if self.peek() == Some(b'|') => {
-                self.pos += 1;
-                TokenKind::PipePipe
+            b'|' => {
+                if self.peek() == Some(b'|') {
+                    self.pos += 1;
+                    TokenKind::PipePipe
+                } else {
+                    TokenKind::Pipe
+                }
             }
             b':' => {
                 if self.peek() == Some(b':') {

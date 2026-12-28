@@ -327,6 +327,19 @@ impl<'a> Monomorphizer<'a> {
                 mutable,
                 inner: Box::new(self.rewrite_type_expr(*inner, depth)),
             },
+            ast::TypeExprKind::Slice(elem) => {
+                ast::TypeExprKind::Slice(Box::new(self.rewrite_type_expr(*elem, depth)))
+            }
+            ast::TypeExprKind::Fn {
+                params,
+                return_type,
+            } => ast::TypeExprKind::Fn {
+                params: params
+                    .into_iter()
+                    .map(|p| self.rewrite_type_expr(p, depth))
+                    .collect(),
+                return_type: Box::new(self.rewrite_type_expr(*return_type, depth)),
+            },
             ast::TypeExprKind::Tuple(elems) => ast::TypeExprKind::Tuple(
                 elems
                     .into_iter()
@@ -870,6 +883,42 @@ impl<'a> Monomorphizer<'a> {
                 receiver: Box::new(self.rewrite_expr(*receiver, None, env, self_type_name, depth)),
                 index: Box::new(self.rewrite_expr(*index, None, env, self_type_name, depth)),
             },
+            ast::ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => ast::ExprKind::Slice {
+                receiver: Box::new(self.rewrite_expr(*receiver, None, env, self_type_name, depth)),
+                start: Box::new(self.rewrite_expr(*start, None, env, self_type_name, depth)),
+                end: Box::new(self.rewrite_expr(*end, None, env, self_type_name, depth)),
+            },
+            ast::ExprKind::Closure {
+                mut params,
+                return_type,
+                body,
+            } => {
+                let saved = env.clone();
+                for p in &mut params {
+                    p.ty = p.ty.take().map(|t| self.rewrite_type_expr(t, depth));
+                    if let Some(pt) = &p.ty {
+                        env.insert(p.name.name.clone(), pt.clone());
+                    }
+                }
+                let return_type = return_type.map(|t| self.rewrite_type_expr(t, depth));
+                let body = Box::new(self.rewrite_expr(
+                    *body,
+                    return_type.as_ref(),
+                    env,
+                    self_type_name,
+                    depth,
+                ));
+                *env = saved;
+                ast::ExprKind::Closure {
+                    params,
+                    return_type,
+                    body,
+                }
+            }
             ast::ExprKind::Cast { expr: inner, target } => ast::ExprKind::Cast {
                 expr: Box::new(self.rewrite_expr(*inner, None, env, self_type_name, depth)),
                 target: self.rewrite_type_expr(target, depth),
@@ -1439,6 +1488,15 @@ impl<'a> Monomorphizer<'a> {
                 let rt = self.infer_expr_type(receiver, env, self_type_name)?;
                 extract_vec_elem_type(&rt)
             }
+            ast::ExprKind::Slice { receiver, .. } => {
+                let rt = self.infer_expr_type(receiver, env, self_type_name)?;
+                let et = extract_vec_elem_type(&rt)?;
+                Some(ast::TypeExpr {
+                    id: ast::NodeId(0),
+                    kind: ast::TypeExprKind::Slice(Box::new(et)),
+                    span: expr.span,
+                })
+            }
             ast::ExprKind::Field { receiver, field } => {
                 let rt = self.infer_expr_type(receiver, env, self_type_name)?;
                 let base_name = nominal_type_name(deref_type_expr(&rt))?;
@@ -1636,6 +1694,9 @@ fn extract_type_args(args: &[ast::TypeArg]) -> Vec<ast::TypeExpr> {
 }
 
 fn extract_vec_elem_type(te: &ast::TypeExpr) -> Option<ast::TypeExpr> {
+    if let ast::TypeExprKind::Slice(elem) = &te.kind {
+        return Some(elem.as_ref().clone());
+    }
     extract_generic_single_arg(deref_type_expr(te), "Vec")
 }
 
@@ -1671,6 +1732,14 @@ fn mangle_type_expr(te: &ast::TypeExpr) -> String {
             let parts: Vec<String> = elems.iter().map(mangle_type_expr).collect();
             format!("Tup_{}", parts.join("_"))
         }
+        ast::TypeExprKind::Slice(elem) => format!("Slice_{}", mangle_type_expr(elem)),
+        ast::TypeExprKind::Fn {
+            params,
+            return_type,
+        } => {
+            let ps: Vec<String> = params.iter().map(mangle_type_expr).collect();
+            format!("Fn_{}_To_{}", ps.join("_"), mangle_type_expr(return_type))
+        }
         ast::TypeExprKind::Named { path, args } => {
             let base = path
                 .iter()
@@ -1705,6 +1774,14 @@ fn display_type_expr(te: &ast::TypeExpr) -> String {
         ast::TypeExprKind::Tuple(elems) => {
             let parts: Vec<String> = elems.iter().map(display_type_expr).collect();
             format!("({})", parts.join(", "))
+        }
+        ast::TypeExprKind::Slice(elem) => format!("&[{}]", display_type_expr(elem)),
+        ast::TypeExprKind::Fn {
+            params,
+            return_type,
+        } => {
+            let ps: Vec<String> = params.iter().map(display_type_expr).collect();
+            format!("fn({}) -> {}", ps.join(", "), display_type_expr(return_type))
         }
         ast::TypeExprKind::Named { path, args } => {
             let base = path
@@ -1835,6 +1912,19 @@ fn replace_self_in_type_expr(te: &ast::TypeExpr, target_name: &str) -> ast::Type
                 .map(|e| replace_self_in_type_expr(e, target_name))
                 .collect(),
         ),
+        ast::TypeExprKind::Slice(elem) => {
+            ast::TypeExprKind::Slice(Box::new(replace_self_in_type_expr(elem, target_name)))
+        }
+        ast::TypeExprKind::Fn {
+            params,
+            return_type,
+        } => ast::TypeExprKind::Fn {
+            params: params
+                .iter()
+                .map(|p| replace_self_in_type_expr(p, target_name))
+                .collect(),
+            return_type: Box::new(replace_self_in_type_expr(return_type, target_name)),
+        },
         ast::TypeExprKind::Named { path, args } => {
             let mut new_path = path.clone();
             if new_path.len() == 1 && new_path[0].name == "Self" {
@@ -1907,6 +1997,25 @@ fn substitute_type_expr(
             ),
             span,
         },
+        ast::TypeExprKind::Slice(elem) => ast::TypeExpr {
+            id: alloc(),
+            kind: ast::TypeExprKind::Slice(Box::new(substitute_type_expr(*elem, subst, alloc))),
+            span,
+        },
+        ast::TypeExprKind::Fn {
+            params,
+            return_type,
+        } => ast::TypeExpr {
+            id: alloc(),
+            kind: ast::TypeExprKind::Fn {
+                params: params
+                    .into_iter()
+                    .map(|p| substitute_type_expr(p, subst, alloc))
+                    .collect(),
+                return_type: Box::new(substitute_type_expr(*return_type, subst, alloc)),
+            },
+            span,
+        },
     }
 }
 
@@ -1918,6 +2027,16 @@ fn reassign_type_expr_ids(te: &mut ast::TypeExpr, alloc: &mut impl FnMut() -> as
             for e in elems {
                 reassign_type_expr_ids(e, alloc);
             }
+        }
+        ast::TypeExprKind::Slice(elem) => reassign_type_expr_ids(elem, alloc),
+        ast::TypeExprKind::Fn {
+            params,
+            return_type,
+        } => {
+            for p in params {
+                reassign_type_expr_ids(p, alloc);
+            }
+            reassign_type_expr_ids(return_type, alloc);
         }
         ast::TypeExprKind::Named { args, .. } => {
             for a in args {
@@ -2275,6 +2394,54 @@ fn substitute_expr(
                 alloc,
             )),
         },
+        ast::ExprKind::Slice {
+            receiver,
+            start,
+            end,
+        } => ast::ExprKind::Slice {
+            receiver: Box::new(substitute_expr(
+                *receiver,
+                subst,
+                owner_base,
+                owner_mangled,
+                alloc,
+            )),
+            start: Box::new(substitute_expr(
+                *start,
+                subst,
+                owner_base,
+                owner_mangled,
+                alloc,
+            )),
+            end: Box::new(substitute_expr(
+                *end,
+                subst,
+                owner_base,
+                owner_mangled,
+                alloc,
+            )),
+        },
+        ast::ExprKind::Closure {
+            mut params,
+            return_type,
+            body,
+        } => {
+            for p in &mut params {
+                p.id = alloc();
+                p.ty = p.ty.take().map(|t| substitute_type_expr(t, subst, alloc));
+            }
+            ast::ExprKind::Closure {
+                params,
+                return_type: return_type.map(|t| substitute_type_expr(t, subst, alloc)),
+                body: Box::new(substitute_expr(
+                    *body,
+                    subst,
+                    owner_base,
+                    owner_mangled,
+                    alloc,
+                )),
+            }
+        }
         ast::ExprKind::Cast {
             expr: inner,
             target,

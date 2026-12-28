@@ -174,6 +174,8 @@ fn format_code_line(code: &str) -> String {
     let mut angle_depth: usize = 0;
     let mut prev_closed_generic = false;
     let mut prev_was_unary_star = false;
+    let mut in_closure_params = false;
+    let mut prev_opened_closure = false;
 
     for (i, tok) in tokens.iter().enumerate() {
         let prev = if i > 0 { Some(&tokens[i - 1]) } else { None };
@@ -197,9 +199,12 @@ fn format_code_line(code: &str) -> String {
         let starts_generic = is_generic_lt || is_generic_lt_turbo;
         let cur_is_unary_star =
             matches!(tok, FmtTok::Op(s) if s == "*") && is_unary_context(prev);
+        let cur_is_pipe = matches!(tok, FmtTok::Op(s) if s == "|");
+        let cur_closes_closure = cur_is_pipe && in_closure_params;
+        let cur_opens_closure = cur_is_pipe && !in_closure_params;
 
         if i > 0 {
-            let need_space = if prev_was_unary_star {
+            let need_space = if prev_was_unary_star || prev_opened_closure || cur_closes_closure {
                 false
             } else {
                 needs_space_between(
@@ -225,6 +230,15 @@ fn format_code_line(code: &str) -> String {
         }
         prev_closed_generic = closed_generic_now;
         prev_was_unary_star = cur_is_unary_star;
+        if cur_opens_closure {
+            in_closure_params = true;
+            prev_opened_closure = true;
+        } else if cur_closes_closure {
+            in_closure_params = false;
+            prev_opened_closure = false;
+        } else {
+            prev_opened_closure = false;
+        }
 
         match tok {
             FmtTok::Word(s) | FmtTok::Number(s) | FmtTok::Str(s) | FmtTok::Op(s) => out.push_str(s),
@@ -239,7 +253,7 @@ fn is_unary_context(prev: Option<&FmtTok>) -> bool {
         Some(FmtTok::Op(op)) => matches!(
             op.as_str(),
             "(" | "[" | "{" | "," | "=" | "==" | "!=" | "<" | "<=" | ">" | ">="
-                | "+" | "-" | "*" | "/" | "%" | "&&" | "||" | "!" | "->" | ":" | ";" | ".."
+                | "+" | "-" | "*" | "/" | "%" | "&&" | "||" | "|" | "!" | "->" | ":" | ";" | ".."
         ),
         Some(FmtTok::Word(w)) => matches!(w.as_str(), "return" | "if" | "while" | "discard" | "in"),
         _ => false,
@@ -462,6 +476,22 @@ impl<T: Summary> Summary for Boxed<T> {
 }
 fn total<T: Summary>(a: &T, b: &T) -> Decimal {
     return a.weight() + b.weight()
+}
+";
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted), formatted);
+    }
+
+    #[test]
+    fn formats_closures_fn_types_and_slices_canonically() {
+        let messy = "fn apply(xs:&[Decimal],f:fn(Decimal)->Decimal)->Decimal{\nlet sub=xs[0..2]\nlet doubled=sub.map(|x|x*2.00).filter(|x|x>1.00)\nlet z=||42\nreturn doubled.fold(0.00,|acc,v|acc+v)\n}\n";
+        let formatted = format_source(messy);
+        let expected = "\
+fn apply(xs: &[Decimal], f: fn(Decimal) -> Decimal) -> Decimal {
+    let sub = xs[0..2]
+    let doubled = sub.map(|x| x * 2.00).filter(|x| x > 1.00)
+    let z = || 42
+    return doubled.fold(0.00, |acc, v| acc + v)
 }
 ";
         assert_eq!(formatted, expected);

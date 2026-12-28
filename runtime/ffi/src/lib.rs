@@ -441,3 +441,45 @@ pub unsafe extern "C" fn velo_abi_v0_2_vec_pop_ptr(v: *mut AbiVec) -> *const u8 
     vec_ref.len -= 1;
     unsafe { vec_ref.data.add((vec_ref.len as usize) * (vec_ref.elem_size as usize)) }
 }
+
+/// VELO_ABI_V0_3: Allocates a zeroed heap buffer for closure capture environments.
+#[unsafe(no_mangle)]
+pub extern "C" fn velo_abi_v0_3_alloc(size: u64, align: u64) -> *mut u8 {
+    let sz = (size as usize).max(1);
+    let al = (align as usize).max(1).next_power_of_two();
+    let layout = std::alloc::Layout::from_size_align(sz, al)
+        .unwrap_or_else(|_| trap_status(AbiStatus::Overflow));
+    let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+    if ptr.is_null() {
+        trap_status(AbiStatus::Overflow);
+    }
+    ptr
+}
+
+/// VELO_ABI_V0_3: Returns the backing contiguous data pointer of an `AbiVec`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_vec_data_ptr(v: *const AbiVec) -> *const u8 {
+    unsafe { (*v).data as *const u8 }
+}
+
+/// VELO_ABI_V0_3: Validates `[start..end]` bounds against `len`, trapping `IndexOutOfBounds` (9).
+#[unsafe(no_mangle)]
+pub extern "C" fn velo_abi_v0_3_slice_check_bounds(len: i64, start: i64, end: i64) {
+    if start < 0 || end < start || end > len {
+        trap_status(AbiStatus::IndexOutOfBounds);
+    }
+}
+
+/// VELO_ABI_V0_3: Bounds-checked element pointer for immutable slices `&[T]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_slice_elem_ptr(
+    data: *const u8,
+    len: i64,
+    elem_size: i64,
+    idx: i64,
+) -> *const u8 {
+    if idx < 0 || idx >= len {
+        trap_status(AbiStatus::IndexOutOfBounds);
+    }
+    unsafe { data.add((idx as usize) * (elem_size as usize)) }
+}

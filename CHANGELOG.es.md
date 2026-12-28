@@ -6,6 +6,14 @@
 
 ## `v0.3.0-dev` (En progreso en `feature/VELO-03`)
 
+### M13 — Funciones de Primera Clase, Closures, Combinadores y Slices Seguros `&[T]` (`VELO-SPEC-016`)
+- Se añadieron `TokenKind::Pipe` (`|`), tipos slice inmutables `&[T]`, tipos de función `fn(P1, ...) -> R`, sub-rangos `v[a..b]` / `s[a..b]` y literales *closure* (`|x| ...`, `|a: T, b: U| -> R { ... }`, `|| ...`) en lexer, parser, enlazador de módulos, monomorfizador, resolver (con captura libre incluyendo closures anidados) y verificador semántico.
+- Se implementaron slices inmutables seguros (`&[T]`, `v.as_slice()`, `.len()`, `.is_empty()`, `.get()`, `s[i]`, `s[a..b]`, `for x in s`) con verificación obligatoria de límites que detiene determinísticamente con `AbiStatus::IndexOutOfBounds (9)` en ambos backends y procedencia de préstamos CFG/NLL (`E0403` ante mutación en conflicto, `E0404` ante retorno colgante).
+- Se implementaron valores funcionales uniformes (`fn_ref + env_ptr`) tanto para funciones nombradas (vía thunks en caché) como para *closures* con captura por valor, garantizando Ownership Move (`E0402`), prohibición de capturar referencias/slices (`E0312`) y pureza *Default Deny* (`E0501`).
+- Se implementaron los combinadores funcionales `.map()`, `.filter()` y `.fold()` sobre `Vec<T>` y `&[T]` (preservando seguridad Move y evaluación estricta izquierda-a-derecha).
+- Se amplió el codificador binario WebAssembly (`wasm_bin.rs`) con secciones Table (4), Element (9) y `call_indirect`; se amplió el backend LLVM con `%VeloSlice`, `%VeloFn` y las primitivas aditivas `VELO_ABI_V0_3` (`velo_abi_v0_3_alloc`, `velo_abi_v0_3_vec_data_ptr`, `velo_abi_v0_3_slice_check_bounds`, `velo_abi_v0_3_slice_elem_ptr`); se actualizó `velo-fmt` para closures y slices.
+- Verificado con `AT-20a..d`, `examples/closures_and_slices.velo` y paridad bit-a-bit WASM vs LLVM Nativo en `O0` y `O1` (**97/97** pruebas del workspace en verde, 0 advertencias de Clippy).
+
 ### M12 — Generics Monomorfizados, `trait` / `impl Trait for Type`, Trait Bounds y `VELO_ABI_V0_3` (`VELO-ADR-007`, `VELO-SPEC-015`)
 - Se evolucionó aditivamente la ABI a **`VELO_ABI_V0_3` (`0x0000_0300`)** y `VELO IR v0.3.0`, reservando `AbiStatus::TaskCancelled = 11` y `AbiStatus::TaskFailed = 12` sin romper `0..=10`.
 - Se implementaron declaraciones `trait` e `impl Trait for Type` (para structs, enums, tipos núcleo como `Decimal` e implementaciones genéricas condicionales `impl<T: Trait> Trait for Wrapper<T>`), con verificación estática: método faltante (`E0320`), firma/receptor/efecto incompatible o método inexistente (`E0321`) e implementación duplicada (`E0322`).
