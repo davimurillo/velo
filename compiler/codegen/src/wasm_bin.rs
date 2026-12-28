@@ -235,6 +235,7 @@ impl FuncBody {
     pub fn i64_le_s(&mut self) { self.code.push(0x57); }
     pub fn i64_le_u(&mut self) { self.code.push(0x58); }
     pub fn i64_ge_s(&mut self) { self.code.push(0x59); }
+    pub fn i64_ge_u(&mut self) { self.code.push(0x5A); }
 
     // f64 comparisons
     pub fn f64_eq(&mut self) { self.code.push(0x61); }
@@ -245,6 +246,7 @@ impl FuncBody {
     pub fn f64_ge(&mut self) { self.code.push(0x66); }
 
     // i32 arithmetic
+    pub fn i32_clz(&mut self) { self.code.push(0x67); }
     pub fn i32_add(&mut self) { self.code.push(0x6A); }
     pub fn i32_sub(&mut self) { self.code.push(0x6B); }
     pub fn i32_mul(&mut self) { self.code.push(0x6C); }

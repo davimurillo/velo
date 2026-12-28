@@ -1,0 +1,22 @@
+// Benchmark 2: Exact base-10 financial ledger (50,000 transactions, zero Float64)
+
+fn run_ledger(n: Int64) -> Decimal {
+    let mut balance = 0.0000
+    let mut unit = 0.10
+    let tax_rate = 0.18
+    let step = 0.01
+    let mut i = 1
+    while i <= n {
+        let gross = unit + unit * tax_rate
+        balance = balance + gross
+        unit = unit + step
+        i = i + 1
+    }
+    return balance
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let total = run_ledger(50000)
+    print(total)
+    return Ok(())
+}

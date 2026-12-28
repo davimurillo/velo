@@ -346,7 +346,7 @@ impl Decimal {
         self.checked_add(rhs.neg())
     }
 
-    /// Exact multiplication using 256-bit intermediate product (zero truncation).
+    /// Exact multiplication using fast `i128` path with 256-bit fallback (zero truncation).
     pub fn checked_mul(self, rhs: Self) -> Result<Self, DecimalError> {
         if self.mantissa == 0 || rhs.mantissa == 0 {
             let s = self.scale.saturating_add(rhs.scale).min(MAX_PRECISION);
@@ -356,9 +356,21 @@ impl Decimal {
             });
         }
 
+        // Fast path: fits directly in i128 within MAX_PRECISION & MAX_MANTISSA
+        let fast_scale = (self.scale as u16) + (rhs.scale as u16);
+        if fast_scale <= MAX_PRECISION as u16
+            && let Some(prod) = self.mantissa.checked_mul(rhs.mantissa)
+            && prod.unsigned_abs() <= MAX_MANTISSA_U128
+        {
+            return Ok(Self {
+                mantissa: prod,
+                scale: fast_scale as u8,
+            });
+        }
+
         let neg = (self.mantissa < 0) ^ (rhs.mantissa < 0);
         let mut prod = BigU512::mul_u128(self.mantissa.unsigned_abs(), rhs.mantissa.unsigned_abs());
-        let mut scale = (self.scale as u16) + (rhs.scale as u16);
+        let mut scale = fast_scale;
 
         while scale > MAX_PRECISION as u16 || prod.to_u128().is_none_or(|v| v > MAX_MANTISSA_U128) {
             if scale > 0 {
@@ -504,12 +516,51 @@ impl Decimal {
         }
 
         let neg = (self.mantissa < 0) ^ (rhs.mantissa < 0);
-        let mut num = BigU512::from_u128(self.mantissa.unsigned_abs());
-        let mut den = BigU512::from_u128(rhs.mantissa.unsigned_abs());
+        let a_mag = self.mantissa.unsigned_abs();
+        let b_mag = rhs.mantissa.unsigned_abs();
+        let shift: i32 = (target_scale as i32) + (rhs.scale as i32) - (self.scale as i32);
+
+        // Exact u128 fast path (avoids BigU512 binary division when shifted operands fit in u128)
+        let fast_pair: Option<(u128, u128)> = if (0..=38).contains(&shift) {
+            a_mag
+                .checked_mul(POW10_U128[shift as usize])
+                .map(|n| (n, b_mag))
+        } else if (-38..0).contains(&shift) {
+            b_mag
+                .checked_mul(POW10_U128[(-shift) as usize])
+                .filter(|&d| d <= (u128::MAX / 2))
+                .map(|d| (a_mag, d))
+        } else {
+            None
+        };
+
+        if let Some((num_u, den_u)) = fast_pair {
+            let mut q = num_u / den_u;
+            let rem = num_u % den_u;
+            if rem != 0 && should_round_up_u128(q, rem, den_u, neg, mode) {
+                q = q.checked_add(1).ok_or(DecimalError::Overflow)?;
+            }
+            if q > MAX_MANTISSA_U128 {
+                return Err(DecimalError::Overflow);
+            }
+            let mantissa = if q == 0 {
+                0
+            } else if neg {
+                -(q as i128)
+            } else {
+                q as i128
+            };
+            return Ok(Self {
+                mantissa,
+                scale: target_scale,
+            });
+        }
+
+        let mut num = BigU512::from_u128(a_mag);
+        let mut den = BigU512::from_u128(b_mag);
 
         // Effective value we want scaled to integer units of 10^(-target_scale):
         // (a_mag / b_mag) * 10^(target_scale + rhs.scale - self.scale)
-        let shift: i32 = (target_scale as i32) + (rhs.scale as i32) - (self.scale as i32);
         if shift > 0 {
             for _ in 0..shift {
                 num = num.checked_mul_u64(10).ok_or(DecimalError::Overflow)?;
@@ -796,6 +847,22 @@ impl DynamicMoney {
             amount: rounded,
             currency: target_currency,
         })
+    }
+}
+
+/// Exact `u128` rounding predicate (requires `den <= u128::MAX / 2`).
+fn should_round_up_u128(q: u128, rem: u128, den: u128, neg: bool, mode: RoundingMode) -> bool {
+    match mode {
+        RoundingMode::Down => false,
+        RoundingMode::Up => true,
+        RoundingMode::Floor => neg,
+        RoundingMode::Ceiling => !neg,
+        RoundingMode::HalfUp => (rem << 1) >= den,
+        RoundingMode::HalfEven => match (rem << 1).cmp(&den) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => (q & 1) == 1,
+        },
     }
 }
 

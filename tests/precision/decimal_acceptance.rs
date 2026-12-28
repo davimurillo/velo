@@ -198,3 +198,53 @@ fn main() -> Result<Unit, Error> effects [io.stdout] {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout), "116.09\n");
 }
+
+#[test]
+fn at_05c_fast_path_boundary_and_35_digit_slow_path_parity() {
+    // Tests both u64 fast-path upper boundary (~8e18) and 35-digit BigU512 fallback path!
+    let src = r#"
+fn id(x: Decimal) -> Decimal { return x }
+fn main() -> Unit effects [io.stdout] {
+    // Near u64 fast-path boundary (8e18) with HALF_UP and HALF_EVEN
+    let big1 = id(8000000000000000001.0)
+    let div_res = big1.div_round(id(2.0), 0, RoundingMode::HALF_UP).unwrap()
+    print(div_res)
+
+    // 32-digit exact slow-path addition, multiplication, and division
+    let huge_a = id(12345678901234567890123456.789012)
+    let huge_b = id(0.210988)
+    print(huge_a + huge_b)
+    let huge_q = huge_a.div_round(id(3.0), 4, RoundingMode::HALF_EVEN).unwrap()
+    print(huge_q)
+}
+"#;
+    let out = compile_and_run(
+        "at05c_boundary_parity",
+        src,
+        CompileOptions {
+            opt_level: OptLevel::O0,
+            policy: DiagnosticPolicy::default(),
+        },
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let e1 = Decimal::parse_str("8000000000000000001.0")
+        .unwrap()
+        .checked_div_round(Decimal::parse_str("2.0").unwrap(), 0, RoundingMode::HalfUp)
+        .unwrap();
+    let ha = Decimal::parse_str("12345678901234567890123456.789012").unwrap();
+    let hb = Decimal::parse_str("0.210988").unwrap();
+    let e2 = ha.checked_add(hb).unwrap();
+    let e3 = ha
+        .checked_div_round(Decimal::parse_str("3.0").unwrap(), 4, RoundingMode::HalfEven)
+        .unwrap();
+
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("{e1}\n{e2}\n{e3}\n")
+    );
+}

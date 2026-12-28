@@ -11,7 +11,8 @@ use velo_rt_decimal::MAX_MANTISSA_U128;
 /// - `0x0000..0x000F`: WASI `iovec` (ptr: u32, len: u32) and `nwritten` (u32)
 /// - `0x0010`: newline byte `b'\n'`
 /// - `0x0020..0x00BF`: number/decimal ASCII formatting buffer (160 bytes)
-/// - `0x0100..0x03BF`: 11 × 64-byte `BigU512` scratch registers (`S0..S10`)
+/// - `0x0100..0x031F`: 8 × 64-byte `BigU512` scratch registers (`S0..S7`)
+/// - `0x0320..0x03BF`: precomputed `POW10_U64` table (`10^0 ..= 10^18`, 19 × 8 bytes)
 const IO_IOVEC: i32 = 0x0000;
 const IO_NWRITTEN: i32 = 0x0008;
 const IO_NL_BYTE: i32 = 0x0010;
@@ -25,6 +26,11 @@ const S4: i32 = 0x0200;
 const S5: i32 = 0x0240;
 const S6: i32 = 0x0280;
 const S7: i32 = 0x02C0;
+const POW10_TABLE: i32 = 0x0320;
+
+const FAST_LIM_ADD: i64 = 9_000_000_000;
+const FAST_LIM_MUL: i64 = 3_000_000_000;
+const FAST_LIM_HALF: i64 = 9_000_000_000_000_000_000;
 
 const MAX_LO: i64 = MAX_MANTISSA_U128 as u64 as i64;
 const MAX_HI: i64 = (MAX_MANTISSA_U128 >> 64) as u64 as i64;
@@ -88,6 +94,16 @@ impl StaticData {
     pub fn new(module: &mut WasmModule) -> Self {
         // Put '\n' at IO_NL_BYTE
         module.add_data(IO_NL_BYTE as u32, vec![b'\n']);
+        // Precompute exact POW10_U64 table (10^0 ..= 10^18) at POW10_TABLE
+        let mut pow10_bytes = Vec::with_capacity(19 * 8);
+        let mut p: u64 = 1;
+        for i in 0..19 {
+            pow10_bytes.extend_from_slice(&p.to_le_bytes());
+            if i < 18 {
+                p *= 10;
+            }
+        }
+        module.add_data(POW10_TABLE as u32, pow10_bytes);
         let mut s = Self {
             next_offset: 0x0400,
             true_lit: (0, 0),
@@ -227,11 +243,13 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
 // ============================================================================
 
 fn build_alloc(m: &mut WasmModule, rt: &RuntimeFuncs) {
-    // param 0: size (i32) -> i32
+    // param 0: size (i32) -> i32 (with geometric memory growth to avoid page-by-page churn)
     let mut b = FuncBody::new();
     let ptr = 1 + b.add_local(ValType::I32);
     let next = 1 + b.add_local(ValType::I32);
+    let cur_pages = 1 + b.add_local(ValType::I32);
     let cap = 1 + b.add_local(ValType::I32);
+    let needed = 1 + b.add_local(ValType::I32);
 
     b.global_get(rt.heap_global);
     b.local_set(ptr);
@@ -246,8 +264,9 @@ fn build_alloc(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_and();
     b.local_set(next);
 
-    // Grow memory if next > memory.size * 65536
+    // Geometric growth: grow by max(needed_pages, cur_pages)
     b.memory_size();
+    b.local_tee(cur_pages);
     b.i32_const(16);
     b.i32_shl();
     b.local_set(cap);
@@ -263,6 +282,15 @@ fn build_alloc(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_add();
     b.i32_const(16);
     b.i32_shr_u();
+    b.local_set(needed);
+
+    // grow by max(needed, cur_pages)
+    b.local_get(needed);
+    b.local_get(cur_pages);
+    b.local_get(needed);
+    b.local_get(cur_pages);
+    b.i32_gt_u();
+    b.select();
     b.memory_grow();
     b.i32_const(-1);
     b.i32_eq();
@@ -1103,19 +1131,62 @@ fn build_big_mul_u128(m: &mut WasmModule, rt: &RuntimeFuncs) {
 
 fn build_big_div_rem(m: &mut WasmModule, rt: &RuntimeFuncs) {
     // params: 0=q_dst, 1=r_dst, 2=num, 3=den
-    // Restoring binary long division over 512 bits.
+    // Restoring binary long division starting from the actual highest non-zero bit of `num`.
     let mut b = FuncBody::new();
     let bit = 4 + b.add_local(ValType::I32);
     let word_off = 4 + b.add_local(ValType::I32);
     let bit_in_word = 4 + b.add_local(ValType::I32);
+    let w = 4 + b.add_local(ValType::I32);
 
     b.local_get(0);
     b.call(rt.big_zero);
     b.local_get(1);
     b.call(rt.big_zero);
 
-    b.i32_const(511);
+    // Find highest non-zero u32 word in num (word_off = 60 down to 0)
+    b.i32_const(60);
+    b.local_set(word_off);
+    b.i32_const(-1);
     b.local_set(bit);
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(2);
+    b.local_get(word_off);
+    b.i32_add();
+    b.i32_load(2, 0);
+    b.local_tee(w);
+    b.if_(BlockType::Empty);
+    // bit = (word_off << 3) + (31 - clz(w))
+    b.local_get(word_off);
+    b.i32_const(3);
+    b.i32_shl();
+    b.i32_const(31);
+    b.local_get(w);
+    b.i32_clz();
+    b.i32_sub();
+    b.i32_add();
+    b.local_set(bit);
+    b.br(2);
+    b.end();
+    b.local_get(word_off);
+    b.i32_eqz();
+    b.br_if(1);
+    b.local_get(word_off);
+    b.i32_const(4);
+    b.i32_sub();
+    b.local_set(word_off);
+    b.br(0);
+    b.end();
+    b.end();
+
+    // If num == 0, return immediately (q=0, r=0)
+    b.local_get(bit);
+    b.i32_const(0);
+    b.i32_lt_s();
+    b.if_(BlockType::Empty);
+    b.return_();
+    b.end();
+
     b.loop_(BlockType::Empty);
 
     // r <<= 1
@@ -1303,6 +1374,16 @@ fn emit_scale_up(b: &mut FuncBody, rt: &RuntimeFuncs, reg: i32, count_local: u32
     b.end();
 }
 
+fn emit_pow10_u64(b: &mut FuncBody, exp_local: u32) {
+    // Loads POW10_U64[exp_local] (requires 0 <= exp_local <= 18)
+    b.i32_const(POW10_TABLE);
+    b.local_get(exp_local);
+    b.i32_const(3);
+    b.i32_shl();
+    b.i32_add();
+    b.i64_load(3, 0);
+}
+
 fn build_dec_add_sub(m: &mut WasmModule, rt: &RuntimeFuncs) {
     // params: 0=a_ptr, 1=b_ptr, 2=flip_b (0 for add, 1 for sub) -> dec_ptr
     let mut b = FuncBody::new();
@@ -1314,35 +1395,39 @@ fn build_dec_add_sub(m: &mut WasmModule, rt: &RuntimeFuncs) {
     let nb = 3 + b.add_local(ValType::I32);
     let res_neg = 3 + b.add_local(ValType::I32);
     let cmp = 3 + b.add_local(ValType::I32);
+    let alo = 3 + b.add_local(ValType::I64);
+    let blo = 3 + b.add_local(ValType::I64);
+    let ahi = 3 + b.add_local(ValType::I64);
+    let bhi = 3 + b.add_local(ValType::I64);
+    let fast_ok = 3 + b.add_local(ValType::I32);
 
-    b.i32_const(S0);
     b.local_get(0);
     b.i64_load(3, 0);
+    b.local_set(alo);
     b.local_get(0);
     b.i64_load(3, 8);
-    b.call(rt.big_from_u128);
-
-    b.i32_const(S1);
+    b.local_set(ahi);
     b.local_get(1);
     b.i64_load(3, 0);
+    b.local_set(blo);
     b.local_get(1);
     b.i64_load(3, 8);
-    b.call(rt.big_from_u128);
-
+    b.local_set(bhi);
     b.local_get(0);
     b.i32_load(2, 16);
     b.local_set(sa);
     b.local_get(1);
     b.i32_load(2, 16);
     b.local_set(sb);
-
     b.local_get(0);
     b.i32_load(2, 20);
     b.local_set(na);
 
-    // Effective sign of b (if b is zero, nb = 0)
-    b.i32_const(S1);
-    b.call(rt.big_is_zero);
+    // Effective sign of b (0 if b == 0)
+    b.local_get(blo);
+    b.local_get(bhi);
+    b.i64_or();
+    b.i64_eqz();
     b.if_(BlockType::Val(ValType::I32));
     b.i32_const(0);
     b.else_();
@@ -1352,6 +1437,146 @@ fn build_dec_add_sub(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_xor();
     b.end();
     b.local_set(nb);
+
+    // Exact u64 hardware fast-path (zero BigU512 loops when ahi == 0 && bhi == 0)
+    b.local_get(ahi);
+    b.local_get(bhi);
+    b.i64_or();
+    b.i64_eqz();
+    b.if_(BlockType::Empty);
+    b.i32_const(0);
+    b.local_set(fast_ok);
+
+    b.local_get(sa);
+    b.local_get(sb);
+    b.i32_eq();
+    b.if_(BlockType::Empty);
+    // Same scale: fits if both < 9e18
+    b.local_get(alo);
+    b.i64_const(FAST_LIM_HALF);
+    b.i64_le_u();
+    b.local_get(blo);
+    b.i64_const(FAST_LIM_HALF);
+    b.i64_le_u();
+    b.i32_and();
+    b.if_(BlockType::Empty);
+    b.local_get(sa);
+    b.local_set(scale);
+    b.i32_const(1);
+    b.local_set(fast_ok);
+    b.end();
+    b.else_();
+    b.local_get(sa);
+    b.local_get(sb);
+    b.i32_lt_s();
+    b.if_(BlockType::Empty);
+    // Scale up alo by 10^(sb - sa) if diff <= 9 && alo <= 9e9 && blo <= 9e18
+    b.local_get(sb);
+    b.local_get(sa);
+    b.i32_sub();
+    b.local_set(diff);
+    b.local_get(diff);
+    b.i32_const(9);
+    b.i32_le_s();
+    b.local_get(alo);
+    b.i64_const(FAST_LIM_ADD);
+    b.i64_le_u();
+    b.i32_and();
+    b.local_get(blo);
+    b.i64_const(FAST_LIM_HALF);
+    b.i64_le_u();
+    b.i32_and();
+    b.if_(BlockType::Empty);
+    b.local_get(alo);
+    emit_pow10_u64(&mut b, diff);
+    b.i64_mul();
+    b.local_set(alo);
+    b.local_get(sb);
+    b.local_set(scale);
+    b.i32_const(1);
+    b.local_set(fast_ok);
+    b.end();
+    b.else_();
+    // Scale up blo by 10^(sa - sb) if diff <= 9 && blo <= 9e9 && alo <= 9e18
+    b.local_get(sa);
+    b.local_get(sb);
+    b.i32_sub();
+    b.local_set(diff);
+    b.local_get(diff);
+    b.i32_const(9);
+    b.i32_le_s();
+    b.local_get(blo);
+    b.i64_const(FAST_LIM_ADD);
+    b.i64_le_u();
+    b.i32_and();
+    b.local_get(alo);
+    b.i64_const(FAST_LIM_HALF);
+    b.i64_le_u();
+    b.i32_and();
+    b.if_(BlockType::Empty);
+    b.local_get(blo);
+    emit_pow10_u64(&mut b, diff);
+    b.i64_mul();
+    b.local_set(blo);
+    b.local_get(sa);
+    b.local_set(scale);
+    b.i32_const(1);
+    b.local_set(fast_ok);
+    b.end();
+    b.end();
+    b.end();
+
+    b.local_get(fast_ok);
+    b.if_(BlockType::Empty);
+    b.local_get(na);
+    b.local_get(nb);
+    b.i32_eq();
+    b.if_(BlockType::Empty);
+    b.local_get(alo);
+    b.local_get(blo);
+    b.i64_add();
+    b.i64_const(0);
+    b.local_get(scale);
+    b.local_get(na);
+    b.call(rt.dec_new);
+    b.return_();
+    b.else_();
+    b.local_get(alo);
+    b.local_get(blo);
+    b.i64_ge_u();
+    b.if_(BlockType::Empty);
+    b.local_get(alo);
+    b.local_get(blo);
+    b.i64_sub();
+    b.i64_const(0);
+    b.local_get(scale);
+    b.local_get(na);
+    b.call(rt.dec_new);
+    b.return_();
+    b.else_();
+    b.local_get(blo);
+    b.local_get(alo);
+    b.i64_sub();
+    b.i64_const(0);
+    b.local_get(scale);
+    b.local_get(nb);
+    b.call(rt.dec_new);
+    b.return_();
+    b.end();
+    b.end();
+    b.end();
+    b.end();
+
+    // Slow exact 512-bit path (full 38-digit precision & overflow verification)
+    b.i32_const(S0);
+    b.local_get(alo);
+    b.local_get(ahi);
+    b.call(rt.big_from_u128);
+
+    b.i32_const(S1);
+    b.local_get(blo);
+    b.local_get(bhi);
+    b.call(rt.big_from_u128);
 
     // Align scales in BigU512 (zero intermediate overflow!)
     b.local_get(sa);
@@ -1460,6 +1685,23 @@ fn build_dec_mul(m: &mut WasmModule, rt: &RuntimeFuncs) {
     let mut b = FuncBody::new();
     let scale = 2 + b.add_local(ValType::I32);
     let res_neg = 2 + b.add_local(ValType::I32);
+    let alo = 2 + b.add_local(ValType::I64);
+    let ahi = 2 + b.add_local(ValType::I64);
+    let blo = 2 + b.add_local(ValType::I64);
+    let bhi = 2 + b.add_local(ValType::I64);
+
+    b.local_get(0);
+    b.i64_load(3, 0);
+    b.local_set(alo);
+    b.local_get(0);
+    b.i64_load(3, 8);
+    b.local_set(ahi);
+    b.local_get(1);
+    b.i64_load(3, 0);
+    b.local_set(blo);
+    b.local_get(1);
+    b.i64_load(3, 8);
+    b.local_set(bhi);
 
     b.local_get(0);
     b.i32_load(2, 16);
@@ -1475,15 +1717,39 @@ fn build_dec_mul(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_xor();
     b.local_set(res_neg);
 
+    // Exact u64 hardware fast-path: ahi==0 && bhi==0 && alo<=3e9 && blo<=3e9 && scale<=38
+    b.local_get(ahi);
+    b.local_get(bhi);
+    b.i64_or();
+    b.i64_eqz();
+    b.local_get(scale);
+    b.i32_const(38);
+    b.i32_le_s();
+    b.i32_and();
+    b.local_get(alo);
+    b.i64_const(FAST_LIM_MUL);
+    b.i64_le_u();
+    b.i32_and();
+    b.local_get(blo);
+    b.i64_const(FAST_LIM_MUL);
+    b.i64_le_u();
+    b.i32_and();
+    b.if_(BlockType::Empty);
+    b.local_get(alo);
+    b.local_get(blo);
+    b.i64_mul();
+    b.i64_const(0);
+    b.local_get(scale);
+    b.local_get(res_neg);
+    b.call(rt.dec_new);
+    b.return_();
+    b.end();
+
     b.i32_const(S0);
-    b.local_get(0);
-    b.i64_load(3, 0);
-    b.local_get(0);
-    b.i64_load(3, 8);
-    b.local_get(1);
-    b.i64_load(3, 0);
-    b.local_get(1);
-    b.i64_load(3, 8);
+    b.local_get(alo);
+    b.local_get(ahi);
+    b.local_get(blo);
+    b.local_get(bhi);
     b.call(rt.big_mul_u128);
 
     // If product is zero, clamp scale to 38
@@ -1890,6 +2156,17 @@ fn build_dec_div_round(m: &mut WasmModule, rt: &RuntimeFuncs) {
     let shift = 4 + b.add_local(ValType::I32);
     let round_up = 4 + b.add_local(ValType::I32);
     let cmp = 4 + b.add_local(ValType::I32);
+    let alo = 4 + b.add_local(ValType::I64);
+    let ahi = 4 + b.add_local(ValType::I64);
+    let blo = 4 + b.add_local(ValType::I64);
+    let bhi = 4 + b.add_local(ValType::I64);
+    let fnum = 4 + b.add_local(ValType::I64);
+    let fden = 4 + b.add_local(ValType::I64);
+    let fq = 4 + b.add_local(ValType::I64);
+    let frem = 4 + b.add_local(ValType::I64);
+    let f2rem = 4 + b.add_local(ValType::I64);
+    let fast_ok = 4 + b.add_local(ValType::I32);
+    let neg_shift = 4 + b.add_local(ValType::I32);
 
     // Validate 0 <= target_scale <= 38
     b.local_get(2);
@@ -1905,30 +2182,35 @@ fn build_dec_div_round(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.return_();
     b.end();
 
-    b.i32_const(S0);
     b.local_get(0);
     b.i64_load(3, 0);
+    b.local_set(alo);
     b.local_get(0);
     b.i64_load(3, 8);
-    b.call(rt.big_from_u128);
-
-    b.i32_const(S1);
+    b.local_set(ahi);
     b.local_get(1);
     b.i64_load(3, 0);
+    b.local_set(blo);
     b.local_get(1);
     b.i64_load(3, 8);
-    b.call(rt.big_from_u128);
+    b.local_set(bhi);
 
-    b.i32_const(S1);
-    b.call(rt.big_is_zero);
+    // b == 0 -> DivisionByZero
+    b.local_get(blo);
+    b.local_get(bhi);
+    b.i64_or();
+    b.i64_eqz();
     b.if_(BlockType::Empty);
     b.i32_const(AbiStatus::DivisionByZero as i32);
     b.call(rt.res_err);
     b.return_();
     b.end();
 
-    b.i32_const(S0);
-    b.call(rt.big_is_zero);
+    // a == 0 -> Ok(0)
+    b.local_get(alo);
+    b.local_get(ahi);
+    b.i64_or();
+    b.i64_eqz();
     b.if_(BlockType::Empty);
     b.i64_const(0);
     b.i64_const(0);
@@ -1956,6 +2238,172 @@ fn build_dec_div_round(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_load(2, 16);
     b.i32_sub();
     b.local_set(shift);
+
+    // Exact u64 hardware division + exact 6-mode rounding fast path
+    b.local_get(ahi);
+    b.local_get(bhi);
+    b.i64_or();
+    b.i64_eqz();
+    b.if_(BlockType::Empty);
+    b.i32_const(0);
+    b.local_set(fast_ok);
+
+    b.local_get(shift);
+    b.i32_const(0);
+    b.i32_ge_s();
+    b.if_(BlockType::Empty);
+    b.local_get(shift);
+    b.i32_const(9);
+    b.i32_le_s();
+    b.local_get(alo);
+    b.i64_const(FAST_LIM_ADD);
+    b.i64_le_u();
+    b.i32_and();
+    b.local_get(blo);
+    b.i64_const(FAST_LIM_HALF);
+    b.i64_le_u();
+    b.i32_and();
+    b.if_(BlockType::Empty);
+    b.local_get(alo);
+    emit_pow10_u64(&mut b, shift);
+    b.i64_mul();
+    b.local_set(fnum);
+    b.local_get(blo);
+    b.local_set(fden);
+    b.i32_const(1);
+    b.local_set(fast_ok);
+    b.end();
+    b.else_();
+    b.i32_const(0);
+    b.local_get(shift);
+    b.i32_sub();
+    b.local_set(neg_shift);
+    b.local_get(neg_shift);
+    b.i32_const(9);
+    b.i32_le_s();
+    b.local_get(blo);
+    b.i64_const(FAST_LIM_ADD);
+    b.i64_le_u();
+    b.i32_and();
+    b.local_get(alo);
+    b.i64_const(FAST_LIM_HALF);
+    b.i64_le_u();
+    b.i32_and();
+    b.if_(BlockType::Empty);
+    b.local_get(alo);
+    b.local_set(fnum);
+    b.local_get(blo);
+    emit_pow10_u64(&mut b, neg_shift);
+    b.i64_mul();
+    b.local_set(fden);
+    b.i32_const(1);
+    b.local_set(fast_ok);
+    b.end();
+    b.end();
+
+    b.local_get(fast_ok);
+    b.if_(BlockType::Empty);
+    b.local_get(fnum);
+    b.local_get(fden);
+    b.i64_div_u();
+    b.local_set(fq);
+    b.local_get(fnum);
+    b.local_get(fden);
+    b.i64_rem_u();
+    b.local_set(frem);
+
+    b.i32_const(0);
+    b.local_set(round_up);
+
+    b.local_get(frem);
+    b.i64_const(0);
+    b.i64_ne();
+    b.if_(BlockType::Empty);
+    b.local_get(frem);
+    b.i64_const(1);
+    b.i64_shl();
+    b.local_set(f2rem);
+
+    // 0: HalfUp
+    b.local_get(3);
+    b.i32_const(0);
+    b.i32_eq();
+    b.if_(BlockType::Empty);
+    b.local_get(f2rem);
+    b.local_get(fden);
+    b.i64_ge_u();
+    b.local_set(round_up);
+    b.end();
+    // 1: HalfEven
+    b.local_get(3);
+    b.i32_const(1);
+    b.i32_eq();
+    b.if_(BlockType::Empty);
+    b.local_get(f2rem);
+    b.local_get(fden);
+    b.i64_gt_u();
+    b.local_get(f2rem);
+    b.local_get(fden);
+    b.i64_eq();
+    b.local_get(fq);
+    b.i64_const(1);
+    b.i64_and();
+    b.i32_wrap_i64();
+    b.i32_and();
+    b.i32_or();
+    b.local_set(round_up);
+    b.end();
+    // 3: Up
+    b.local_get(3);
+    b.i32_const(3);
+    b.i32_eq();
+    b.if_(BlockType::Empty);
+    b.i32_const(1);
+    b.local_set(round_up);
+    b.end();
+    // 4: Floor
+    b.local_get(3);
+    b.i32_const(4);
+    b.i32_eq();
+    b.if_(BlockType::Empty);
+    b.local_get(res_neg);
+    b.local_set(round_up);
+    b.end();
+    // 5: Ceiling
+    b.local_get(3);
+    b.i32_const(5);
+    b.i32_eq();
+    b.if_(BlockType::Empty);
+    b.local_get(res_neg);
+    b.i32_eqz();
+    b.local_set(round_up);
+    b.end();
+    b.end();
+
+    b.local_get(fq);
+    b.local_get(round_up);
+    b.i64_extend_i32_u();
+    b.i64_add();
+    b.i64_const(0);
+    b.local_get(2);
+    b.local_get(res_neg);
+    b.call(rt.dec_new);
+    b.i64_extend_i32_u();
+    b.call(rt.res_ok);
+    b.return_();
+    b.end();
+    b.end();
+
+    // Slow exact 512-bit path (full 38-digit arbitrary scale domain)
+    b.i32_const(S0);
+    b.local_get(alo);
+    b.local_get(ahi);
+    b.call(rt.big_from_u128);
+
+    b.i32_const(S1);
+    b.local_get(blo);
+    b.local_get(bhi);
+    b.call(rt.big_from_u128);
 
     b.local_get(shift);
     b.i32_const(0);
