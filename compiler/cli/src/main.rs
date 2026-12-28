@@ -74,8 +74,8 @@ fn cmd_doctor() -> ExitCode {
     println!("  decimal engine: native 128-bit base-10 exact (38 digits, 6 rounding modes, zero f64)");
     println!("  active backend: wasm32-wasi (WebAssembly Core + WASI Preview 1, Default-Deny sandbox)");
     println!("  planned backend: llvm-native (scheduled M5)");
-    println!("  active checks:  lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, ir-verifier");
-    println!("  planned checks: ownership/borrowing CFG (M4), transitive effects checker (M5)");
+    println!("  active checks:  lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, ir-verifier, ownership-cfg");
+    println!("  planned checks: transitive effects checker (M5)");
 
     match find_wasmtime() {
         Some(bin) => {

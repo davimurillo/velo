@@ -55,6 +55,6 @@
 | `velo-codegen` (WASM/WASI) | `VELO-SPEC-005`, `VELO-SPEC-007` | `VERIFIED` | `AT-03`, `AT-04`, `AT-05`, `AT-05b`, `AT-06`, `AT-08`, `AT-10` ejecutados en Wasmtime |
 | `velo-rt-abi`, `velo-rt-core`, `velo-rt-io` | `VELO-SPEC-007` | `VERIFIED` | Unitarias (`velo-rt-abi`) + `AT-01`, `AT-03` |
 | `velo-driver` & `velo` CLI | `VELO-SPEC-006`, `VELO-SPEC-007` | `VERIFIED` | `AT-01` (`velo doctor`), `AT-03` (`velo run`), `AT-09` (`--deny`), `AT-02` (`--format json`) |
-| `velo-ownership` (CFG borrow checker) | `VELO-SPEC-008` | `SPECIFIED` | Planificado para **M4** (no simulado) |
+| `velo-ownership` (CFG borrow checker + NLL) | `VELO-SPEC-008` | `VERIFIED` | Unitarias (`velo-ownership`) + `AT-11a..d` (`E0402–E0404`, loops, ramas, NLL, `?`) |
 | `velo-effects` (verificador transitivo) | `VELO-SPEC-008` | `SPECIFIED` | Planificado para **M5** (cláusulas `effects [...]` parseadas y preservadas en IR) |
 | Backend LLVM Nativo | `VELO-SPEC-005`, `VELO-SPEC-007` | `SPECIFIED` | Planificado para **M5** |

@@ -1,0 +1,33 @@
+// VELO Reference Example 4 — Ownership, Borrowing (NLL) & `?` Error Propagation (M4)
+
+fn show_borrowed(label: &String) -> Unit effects [io.stdout] {
+    print(label)
+}
+
+fn exact_half_of_quotient(a: Decimal, b: Decimal) -> Result<Decimal, DecimalError> {
+    // `?` unwraps Ok or returns Err(DecimalError) immediately
+    let q = a.div_exact(b)?
+    let half = q.div_exact(2.0)?
+    return Ok(half)
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // Multiple simultaneous immutable borrows are safe
+    let title = "VELO Memory & Result Safety"
+    let r1 = &title
+    let r2 = &title
+    show_borrowed(r1)
+    show_borrowed(r2)
+
+    // `?` propagation succeeds on exact terminating divisions
+    let ok = exact_half_of_quotient(1.0, 4.0)
+    assert(ok.is_ok())
+    print(ok.unwrap())
+
+    // `?` early-returns Err on non-terminating 1 / 3
+    let err = exact_half_of_quotient(1.0, 3.0)
+    assert(err.is_err())
+    print("1/3 rejected cleanly via ?")
+
+    return Ok(())
+}

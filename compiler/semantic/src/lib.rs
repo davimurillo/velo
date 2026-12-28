@@ -501,14 +501,47 @@ impl<'a> Checker<'a> {
                         self.require_same_type(&Type::Bool, &inner, operand.span, "logical negation");
                         Type::Bool
                     }
-                    UnaryOp::Ref => Type::Ref {
-                        mutable: false,
-                        inner: Box::new(inner),
-                    },
-                    UnaryOp::RefMut => Type::Ref {
-                        mutable: true,
-                        inner: Box::new(inner),
-                    },
+                    UnaryOp::Ref => {
+                        if !matches!(operand.kind, ExprKind::Path { ref segments, .. } if segments.len() == 1) {
+                            self.diags.push(Diagnostic::error(
+                                "E0401",
+                                "borrow `&` requires a variable identifier",
+                                operand.span,
+                            ));
+                            return Type::Poison;
+                        }
+                        Type::Ref {
+                            mutable: false,
+                            inner: Box::new(inner),
+                        }
+                    }
+                    UnaryOp::RefMut => {
+                        if let Some(&sym_id) = self.res.node_symbols.get(&operand.id) {
+                            let sym = self.res.symbol(sym_id);
+                            if !matches!(sym.kind, SymbolKind::Local { mutable: true }) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0401",
+                                        format!("cannot borrow immutable variable `{}` as mutable", sym.name),
+                                        expr.span,
+                                    )
+                                    .with_label(sym.span, "declared as immutable here")
+                                    .with_help(format!("declare as `let mut {}` to allow mutable borrows", sym.name)),
+                                );
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0401",
+                                "mutable borrow `&mut` requires a mutable variable identifier",
+                                operand.span,
+                            ));
+                            return Type::Poison;
+                        }
+                        Type::Ref {
+                            mutable: true,
+                            inner: Box::new(inner),
+                        }
+                    }
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => self.check_binary(*op, lhs, rhs, expected, expr.span),
@@ -874,9 +907,13 @@ impl<'a> Checker<'a> {
                             ));
                         } else {
                             let arg_ty = self.check_expr(&args[0], None);
-                            if !arg_ty.is_poison()
+                            let printable = match &arg_ty {
+                                Type::Ref { inner, .. } => inner.as_ref(),
+                                other => other,
+                            };
+                            if !printable.is_poison()
                                 && !matches!(
-                                    arg_ty,
+                                    printable,
                                     Type::String
                                         | Type::Int(_)
                                         | Type::Decimal

@@ -114,6 +114,7 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::Result(_, _) => ValType::I32,
         IrType::I64 | IrType::String => ValType::I64,
         IrType::F64 => ValType::F64,
+        IrType::Ref { inner, .. } => ir_to_valtype(inner),
     }
 }
 
@@ -315,6 +316,10 @@ fn emit_inst(
         }
         InstKind::LocalGet(lid) => {
             b.local_get(local_slots[lid.0 as usize]);
+            b.local_set(dst);
+        }
+        InstKind::Borrow { local, .. } => {
+            b.local_get(local_slots[local.0 as usize]);
             b.local_set(dst);
         }
         InstKind::LocalSet(lid, val) => {
@@ -566,6 +571,14 @@ fn emit_inst(
             b.call(rt.res_unwrap);
             if ir_to_valtype(&inst.ty) == ValType::I32 {
                 b.i32_wrap_i64();
+            }
+            b.local_set(dst);
+        }
+        InstKind::ResultUnwrapErr(res) => {
+            b.local_get(get(*res));
+            b.i32_load(2, 4);
+            if ir_to_valtype(&inst.ty) == ValType::I64 {
+                b.i64_extend_i32_s();
             }
             b.local_set(dst);
         }

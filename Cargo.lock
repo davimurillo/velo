@@ -59,6 +59,7 @@ dependencies = [
  "velo-ir",
  "velo-lexer",
  "velo-optimizer",
+ "velo-ownership",
  "velo-parser",
  "velo-resolve",
  "velo-semantic",
@@ -105,6 +106,15 @@ dependencies = [
 [[package]]
 name = "velo-ownership"
 version = "0.1.0"
+dependencies = [
+ "velo-diagnostics",
+ "velo-ir",
+ "velo-lexer",
+ "velo-parser",
+ "velo-resolve",
+ "velo-semantic",
+ "velo-span",
+]
 
 [[package]]
 name = "velo-parser"
