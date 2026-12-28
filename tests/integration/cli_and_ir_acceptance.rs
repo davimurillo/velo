@@ -68,6 +68,46 @@ fn at_03_hello_decimal_and_money_examples_run_end_to_end() {
         .expect("run money_safety.velo");
     assert!(money.status.success());
     assert_eq!(String::from_utf8_lossy(&money.stdout), "21.70\n");
+
+    let web_src = root.join("examples/web/invoice.velo");
+    let web_run = Command::new(velo_bin())
+        .args(["run", web_src.to_str().unwrap()])
+        .output()
+        .expect("run examples/web/invoice.velo");
+    assert!(
+        web_run.status.success(),
+        "invoice.velo failed: {}",
+        String::from_utf8_lossy(&web_run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&web_run.stdout),
+        "59.97\n10.79\n70.76\n23.59\n265.35\n65.10\n0.3\n"
+    );
+
+    let tmp_wasm = std::env::temp_dir().join("velo_web_invoice_export_test.wasm");
+    let web_build = Command::new(velo_bin())
+        .args([
+            "build",
+            web_src.to_str().unwrap(),
+            "-o",
+            tmp_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build examples/web/invoice.velo");
+    assert!(
+        web_build.status.success(),
+        "build invoice.velo failed: {}",
+        String::from_utf8_lossy(&web_build.stderr)
+    );
+    let wasm_bytes = std::fs::read(&tmp_wasm).expect("read compiled invoice wasm");
+    assert!(wasm_bytes.starts_with(b"\0asm"), "invalid wasm header");
+    assert!(
+        wasm_bytes
+            .windows(b"calculate_invoice".len())
+            .any(|w| w == b"calculate_invoice"),
+        "pub fn calculate_invoice must be exported in WASM binary"
+    );
+    let _ = std::fs::remove_file(&tmp_wasm);
 }
 
 #[test]
@@ -86,6 +126,7 @@ fn at_13_velo_ir_verifier_rejects_corrupted_ir() {
     bad_ver.ir_version = VELO_IR_VERSION;
     bad_ver.functions.push(IrFunction {
         id: FuncId(0),
+        is_pub: false,
         name: "corrupt".into(),
         params: vec![],
         return_type: IrType::Decimal,

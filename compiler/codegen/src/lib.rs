@@ -100,6 +100,11 @@ impl CodegenBackend for WasmWasiBackend {
 
         wasm.export_memory("memory", 0);
         wasm.export_func("_start", start_fn);
+        for func in &ir.functions {
+            if func.is_pub && func.name != "_start" {
+                wasm.export_func(&func.name, ir_to_wasm_fn[&func.id]);
+            }
+        }
         Ok(wasm.finish())
     }
 }

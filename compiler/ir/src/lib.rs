@@ -179,6 +179,7 @@ pub struct IrLocal {
 #[derive(Debug, Clone)]
 pub struct IrFunction {
     pub id: FuncId,
+    pub is_pub: bool,
     pub name: String,
     pub params: Vec<(String, IrType)>,
     pub return_type: IrType,
@@ -385,6 +386,7 @@ pub fn lower_program(
             let blocks = builder.blocks;
             module.functions.push(IrFunction {
                 id: func_id,
+                is_pub: f.is_pub,
                 name: f.name.name.clone(),
                 params,
                 return_type: ret_ty,
@@ -1400,6 +1402,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout] {
             entry: Some(FuncId(0)),
             functions: vec![IrFunction {
                 id: FuncId(0),
+                is_pub: false,
                 name: "main".into(),
                 params: vec![],
                 return_type: IrType::Unit,

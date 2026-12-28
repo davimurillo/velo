@@ -1,0 +1,60 @@
+// VELO WebAssembly Financial Engine — callable directly from HTML/JS
+// Build: ./target/debug/velo build examples/web/invoice.velo -o examples/web/invoice.wasm
+
+fn select_mode(mode_code: Int64) -> RoundingMode {
+    if mode_code == 0 {
+        return RoundingMode::HALF_UP
+    }
+    if mode_code == 1 {
+        return RoundingMode::HALF_EVEN
+    }
+    if mode_code == 2 {
+        return RoundingMode::DOWN
+    }
+    if mode_code == 3 {
+        return RoundingMode::UP
+    }
+    if mode_code == 4 {
+        return RoundingMode::FLOOR
+    }
+    return RoundingMode::CEILING
+}
+
+pub fn calculate_invoice(unit_cents: Int64, qty: Int64, tax_bps: Int64, months: Int64, mode_code: Int64) -> Unit effects [io.stdout] {
+    let mode = select_mode(mode_code)
+
+    // Exact base-10 conversion from integer cents and basis points (zero Float64)
+    let unit_price = Decimal::from_i64(unit_cents).div_exact(100.0).unwrap()
+    let quantity = Decimal::from_i64(qty)
+    let tax_rate = Decimal::from_i64(tax_bps).div_exact(10000.0).unwrap()
+    let n_months = Decimal::from_i64(months)
+
+    let subtotal = (unit_price * quantity).round(2, mode).unwrap()
+    let tax = (subtotal * tax_rate).round(2, mode).unwrap()
+    let total = subtotal + tax
+    let installment = total.div_round(n_months, 2, mode).unwrap()
+
+    // Currency-typed conversions using Money<USD> and explicit Rate
+    let total_usd = Money::<USD>::new(total)
+    let rate_pen = Rate::<USD, PEN>::new(3.75)
+    let rate_eur = Rate::<USD, EUR>::new(0.92)
+    let total_pen = total_usd.convert(rate_pen, 2, mode).unwrap()
+    let total_eur = total_usd.convert(rate_eur, 2, mode).unwrap()
+
+    // Exact base-10 identity check (0.1 + 0.2 == 0.3)
+    let exact_sum = 0.1 + 0.2
+
+    // Output lines read by the HTML WebAssembly WASI bridge
+    print(subtotal)
+    print(tax)
+    print(total)
+    print(installment)
+    print(total_pen)
+    print(total_eur)
+    print(exact_sum)
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    calculate_invoice(1999, 3, 1800, 3, 1)
+    return Ok(())
+}
