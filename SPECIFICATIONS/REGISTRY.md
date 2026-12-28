@@ -40,6 +40,7 @@
 | `VELO-SPEC-008` | 0.1.0 | Ownership, Borrowing, Efectos y Perfiles del Lenguaje | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-008-memory-effects-profiles.md` |
 | `VELO-SPEC-009` | 0.1.0 | Toolchain `velo`, `velo test`, `velo fmt` y Manifiesto VPM (`velo.toml`) | `VERIFIED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-009-toolchain-and-vpm.md` |
 | `VELO-SPEC-010` | 0.2.0 | Structs Nominales, Bloques `impl` y Tuplas (Hito M7) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-010-structs-impl-tuples.md` |
+| `VELO-SPEC-011` | 0.2.0 | Enums con Datos (ADTs), `Option<T>` y `match` Exhaustivo (Hito M8) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-011-enums-option-match.md` |
 
 ---
 
@@ -65,9 +66,10 @@
 
 ---
 
-## 4. Matriz de Funcionalidades (`VELO v0.2.0` — En progreso: M7 Completado)
+## 4. Matriz de Funcionalidades (`VELO v0.2.0` — En progreso: M7–M8 Completados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
 | Licencia dual `MIT OR Apache-2.0` & `VELO_ABI_V0_2` (`0x0000_0200`) | `VELO-ADR-006` | `VERIFIED` | `velo-rt-abi` + `AT-01` (`velo doctor`) |
 | `struct` nominales, `impl` (`self`/`&self`/`&mut self`) y Tuplas (`.0`, `.0.1`) | `VELO-SPEC-010` | `VERIFIED` | `AT-14a..d` (paridad bit-a-bit WASM vs LLVM nativo + `E0309`, `E0311`, `E0312`, `E0401–E0403`, `E0501`) + `examples/structs_and_impl.velo` |
+| `enum` (ADT), `Option<T>`, `match` exhaustivo y `String ==` | `VELO-SPEC-011` | `VERIFIED` | `AT-15a..d` (paridad bit-a-bit WASM vs LLVM, `AbiStatus::UnwrapNone`, `E0310`, `W0102`, `E0311`, `E0312`, `E0402`) + `examples/enums_and_match.velo` |

@@ -13,7 +13,10 @@ use velo_diagnostics::{Diagnostic, DiagnosticBag};
 use velo_resolve::{Resolution, SymbolId, SymbolKind};
 use velo_rt_decimal::{Decimal, RoundingMode};
 use velo_span::Span;
-use velo_types::{CurrencySym, FnSignature, IntType, MethodReceiver, MethodSignature, StructInfo, Type};
+use velo_types::{
+    CurrencySym, EnumInfo, EnumVariantInfo, FnSignature, IntType, MethodReceiver, MethodSignature,
+    StructInfo, Type,
+};
 
 /// Output of semantic analysis and type checking, consumed by VELO IR lowering.
 #[derive(Debug, Default, Clone)]
@@ -23,11 +26,15 @@ pub struct CheckedProgram {
     pub fn_signatures: HashMap<String, FnSignature>,
     pub structs: HashMap<String, StructInfo>,
     pub struct_order: Vec<String>,
+    pub enums: HashMap<String, EnumInfo>,
+    pub enum_order: Vec<String>,
     pub methods: HashMap<(String, String), MethodSignature>,
     /// Maps a `MethodCall` or associated `Call` `Expr::id` to `(canonical_fn_name, receiver)`.
     pub resolved_methods: HashMap<NodeId, (String, MethodReceiver)>,
     /// Maps a `StructLiteral` `Expr::id` to its resolved nominal struct name (resolves `Self`).
     pub resolved_structs: HashMap<NodeId, String>,
+    /// Maps enum variant constructors (`Path`/`Call`) and `PatternKind::Variant` nodes to `(enum_name, variant_idx)`.
+    pub resolved_enum_variants: HashMap<NodeId, (String, u32)>,
 }
 
 /// Type-checks and semantically validates a parsed and resolved [`Program`].
@@ -59,19 +66,30 @@ struct Checker<'a> {
 
 impl<'a> Checker<'a> {
     fn check(&mut self, program: &Program) {
-        // Pass 1a: register all nominal struct names so structs can reference each other in any order
+        // Pass 1a: register all nominal struct & enum names so they can reference each other
         for item in &program.items {
-            if let Item::Struct(s) = item
-                && !self.out.structs.contains_key(&s.name.name)
-            {
-                self.out.struct_order.push(s.name.name.clone());
-                self.out.structs.insert(
-                    s.name.name.clone(),
-                    StructInfo {
-                        name: s.name.name.clone(),
-                        fields: Vec::new(),
-                    },
-                );
+            match item {
+                Item::Struct(s) if !self.out.structs.contains_key(&s.name.name) => {
+                    self.out.struct_order.push(s.name.name.clone());
+                    self.out.structs.insert(
+                        s.name.name.clone(),
+                        StructInfo {
+                            name: s.name.name.clone(),
+                            fields: Vec::new(),
+                        },
+                    );
+                }
+                Item::Enum(e) if !self.out.enums.contains_key(&e.name.name) => {
+                    self.out.enum_order.push(e.name.name.clone());
+                    self.out.enums.insert(
+                        e.name.name.clone(),
+                        EnumInfo {
+                            name: e.name.name.clone(),
+                            variants: Vec::new(),
+                        },
+                    );
+                }
+                _ => {}
             }
         }
 
@@ -114,6 +132,49 @@ impl<'a> Checker<'a> {
                         },
                     );
                 }
+                Item::Enum(e) => {
+                    let mut seen_variants = HashSet::new();
+                    let mut variants = Vec::with_capacity(e.variants.len());
+                    for v in &e.variants {
+                        if !seen_variants.insert(v.name.name.clone()) {
+                            self.diags.push(Diagnostic::error(
+                                "E0202",
+                                format!("duplicate variant `{}` in enum `{}`", v.name.name, e.name.name),
+                                v.name.span,
+                            ));
+                            continue;
+                        }
+                        let mut v_fields = Vec::with_capacity(v.fields.len());
+                        for ft in &v.fields {
+                            let f_ty = self.resolve_type_expr(ft);
+                            if contains_ref_type(&f_ty) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0312",
+                                        format!(
+                                            "enum `{}` variant `{}` cannot store a reference type `{f_ty}` in VELO v0.2",
+                                            e.name.name, v.name.name
+                                        ),
+                                        ft.span,
+                                    )
+                                    .with_help("store an owned value inside the enum variant instead of `&T`/`&mut T`"),
+                                );
+                            }
+                            v_fields.push(f_ty);
+                        }
+                        variants.push(EnumVariantInfo {
+                            name: v.name.name.clone(),
+                            fields: v_fields,
+                        });
+                    }
+                    self.out.enums.insert(
+                        e.name.name.clone(),
+                        EnumInfo {
+                            name: e.name.name.clone(),
+                            variants,
+                        },
+                    );
+                }
                 Item::Function(f) => {
                     let params: Vec<Type> = f
                         .params
@@ -146,11 +207,11 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Check for infinite-size recursive struct definitions (E0311)
+        // Check for infinite-size recursive struct/enum definitions (E0311)
         let struct_names = self.out.struct_order.clone();
         for sname in &struct_names {
             let mut visiting = HashSet::new();
-            if self.struct_has_cycle(sname, &mut visiting) {
+            if self.nominal_has_cycle(sname, &mut visiting) {
                 let span = program
                     .items
                     .iter()
@@ -166,17 +227,37 @@ impl<'a> Checker<'a> {
                 ));
             }
         }
+        let enum_names = self.out.enum_order.clone();
+        for ename in &enum_names {
+            let mut visiting = HashSet::new();
+            if self.nominal_has_cycle(ename, &mut visiting) {
+                let span = program
+                    .items
+                    .iter()
+                    .find_map(|it| match it {
+                        Item::Enum(e) if e.name.name == *ename => Some(e.name.span),
+                        _ => None,
+                    })
+                    .unwrap_or(Span::DUMMY);
+                self.diags.push(Diagnostic::error(
+                    "E0311",
+                    format!("recursive enum `{ename}` has infinite size"),
+                    span,
+                ));
+            }
+        }
 
-        // Pass 1c: register `impl` method signatures (after all structs exist)
+        // Pass 1c: register `impl` method signatures (valid on both structs and enums)
         for item in &program.items {
             if let Item::Impl(imp) = item {
                 let target_name = imp.target.name.clone();
-                if !self.out.structs.contains_key(&target_name) {
-                    // Only emit if resolver didn't already report undefined type
+                if !self.out.structs.contains_key(&target_name)
+                    && !self.out.enums.contains_key(&target_name)
+                {
                     if self.res.node_symbols.contains_key(&imp.id) {
                         self.diags.push(Diagnostic::error(
                             "E0301",
-                            format!("`impl` target `{target_name}` is not a struct type"),
+                            format!("`impl` target `{target_name}` is not a struct or enum type"),
                             imp.target.span,
                         ));
                     }
@@ -254,7 +335,9 @@ impl<'a> Checker<'a> {
                 Item::Function(f) => self.check_function(f, &f.name.name),
                 Item::Impl(imp) => {
                     let target_name = imp.target.name.clone();
-                    if !self.out.structs.contains_key(&target_name) {
+                    if !self.out.structs.contains_key(&target_name)
+                        && !self.out.enums.contains_key(&target_name)
+                    {
                         continue;
                     }
                     let prev_self = self.current_self.replace(target_name.clone());
@@ -274,14 +357,23 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn struct_has_cycle(&self, name: &str, visiting: &mut HashSet<String>) -> bool {
+    fn nominal_has_cycle(&self, name: &str, visiting: &mut HashSet<String>) -> bool {
         if !visiting.insert(name.to_string()) {
             return true;
         }
         if let Some(info) = self.out.structs.get(name) {
             for (_, fty) in &info.fields {
-                if self.type_reaches_struct_cycle(fty, visiting) {
+                if self.type_reaches_nominal_cycle(fty, visiting) {
                     return true;
+                }
+            }
+        }
+        if let Some(info) = self.out.enums.get(name) {
+            for v in &info.variants {
+                for fty in &v.fields {
+                    if self.type_reaches_nominal_cycle(fty, visiting) {
+                        return true;
+                    }
                 }
             }
         }
@@ -289,15 +381,17 @@ impl<'a> Checker<'a> {
         false
     }
 
-    fn type_reaches_struct_cycle(&self, ty: &Type, visiting: &mut HashSet<String>) -> bool {
+    fn type_reaches_nominal_cycle(&self, ty: &Type, visiting: &mut HashSet<String>) -> bool {
         match ty {
-            Type::Struct(s) => self.struct_has_cycle(s, visiting),
-            Type::Tuple(elems) => elems.iter().any(|e| self.type_reaches_struct_cycle(e, visiting)),
+            Type::Struct(s) | Type::Enum(s) => self.nominal_has_cycle(s, visiting),
+            Type::Tuple(elems) => elems
+                .iter()
+                .any(|e| self.type_reaches_nominal_cycle(e, visiting)),
             Type::Result(ok, err) => {
-                self.type_reaches_struct_cycle(ok, visiting)
-                    || self.type_reaches_struct_cycle(err, visiting)
+                self.type_reaches_nominal_cycle(ok, visiting)
+                    || self.type_reaches_nominal_cycle(err, visiting)
             }
-            Type::Option(inner) => self.type_reaches_struct_cycle(inner, visiting),
+            Type::Option(inner) => self.type_reaches_nominal_cycle(inner, visiting),
             _ => false,
         }
     }
@@ -454,7 +548,11 @@ impl<'a> Checker<'a> {
                     }
                     "Self" => {
                         if let Some(sname) = &self.current_self {
-                            Type::Struct(sname.clone())
+                            if self.out.enums.contains_key(sname) {
+                                Type::Enum(sname.clone())
+                            } else {
+                                Type::Struct(sname.clone())
+                            }
                         } else {
                             self.diags.push(Diagnostic::error(
                                 "E0203",
@@ -467,6 +565,8 @@ impl<'a> Checker<'a> {
                     other => {
                         if self.out.structs.contains_key(other) {
                             Type::Struct(other.to_string())
+                        } else if self.out.enums.contains_key(other) {
+                            Type::Enum(other.to_string())
                         } else if self.res.top_level.contains_key(other) {
                             Type::Named(other.to_string())
                         } else {
@@ -721,7 +821,9 @@ impl<'a> Checker<'a> {
         match &expr.kind {
             ExprKind::Error => Type::Poison,
             ExprKind::Literal(lit) => self.check_literal(lit, expected, expr.span),
-            ExprKind::Path { segments, type_args } => self.check_path(expr.id, segments, type_args, expr.span),
+            ExprKind::Path { segments, type_args } => {
+                self.check_path(expr.id, segments, type_args, expected, expr.span)
+            }
             ExprKind::Unary { op, operand } => {
                 let inner = self.check_expr(operand, expected);
                 if inner.is_poison() {
@@ -903,6 +1005,9 @@ impl<'a> Checker<'a> {
                     Type::Unit
                 }
             }
+            ExprKind::Match { scrutinee, arms } => {
+                self.check_match(scrutinee, arms, expected, expr.span)
+            }
             ExprKind::Block(b) => self.check_block(b, expected),
         }
     }
@@ -1000,6 +1105,7 @@ impl<'a> Checker<'a> {
         node_id: NodeId,
         segments: &[Ident],
         _type_args: &[TypeArg],
+        expected: Option<&Type>,
         span: Span,
     ) -> Type {
         if segments.len() == 2 && segments[0].name == "RoundingMode" {
@@ -1016,7 +1122,62 @@ impl<'a> Checker<'a> {
         if segments.len() == 2 && segments[0].name == "DecimalError" {
             return Type::DecimalError;
         }
+        // Unit enum variant constructor (`EnumName::Variant` or `Self::Variant`)
+        if segments.len() == 2 {
+            let resolved_enum = if segments[0].name == "Self" {
+                self.current_self.clone()
+            } else {
+                Some(segments[0].name.clone())
+            };
+            if let Some(ename) = resolved_enum
+                && let Some(einfo) = self.out.enums.get(&ename).cloned()
+            {
+                if let Some((v_idx, vinfo)) = einfo
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.name == segments[1].name)
+                {
+                    if !vinfo.fields.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!(
+                                "enum variant `{ename}::{}` expects {} argument(s)",
+                                vinfo.name,
+                                vinfo.fields.len()
+                            ),
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    self.out
+                        .resolved_enum_variants
+                        .insert(node_id, (ename.clone(), v_idx as u32));
+                    return Type::Enum(ename);
+                }
+                self.diags.push(Diagnostic::error(
+                    "E0309",
+                    format!("enum `{ename}` has no variant named `{}`", segments[1].name),
+                    segments[1].span,
+                ));
+                return Type::Poison;
+            }
+        }
         if segments.len() == 1 {
+            if segments[0].name == "None" {
+                if let Some(Type::Option(inner)) = expected {
+                    return Type::Option(inner.clone());
+                }
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0301",
+                        "cannot infer type for `None`; provide an explicit `Option<T>` annotation",
+                        span,
+                    )
+                    .with_help("annotate the variable or return type, e.g. `let x: Option<Decimal> = None`"),
+                );
+                return Type::Poison;
+            }
             if let Some(&sym_id) = self.res.node_symbols.get(&node_id) {
                 if let Some(ty) = self.out.symbol_types.get(&sym_id) {
                     return ty.clone();
@@ -1245,6 +1406,22 @@ impl<'a> Checker<'a> {
                         };
                         return Type::Result(Box::new(ok_ty), Box::new(err_ty));
                     }
+                    "Some" => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`Some` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let inner_hint = match expected {
+                            Some(Type::Option(inner)) => Some(inner.as_ref()),
+                            _ => None,
+                        };
+                        let inner_ty = self.check_expr(&args[0], inner_hint);
+                        return Type::Option(Box::new(inner_ty));
+                    }
                     "Error" => {
                         for a in args {
                             let _ = self.check_expr(a, None);
@@ -1356,6 +1533,36 @@ impl<'a> Checker<'a> {
                         } else {
                             Some(segments[0].name.clone())
                         };
+                        // Payload enum variant constructor (`EnumName::Variant(a, b)`)
+                        if let Some(ename) = &resolved_type
+                            && let Some(einfo) = self.out.enums.get(ename).cloned()
+                            && let Some((v_idx, vinfo)) = einfo
+                                .variants
+                                .iter()
+                                .enumerate()
+                                .find(|(_, v)| v.name == segments[1].name)
+                        {
+                            if args.len() != vinfo.fields.len() {
+                                self.diags.push(Diagnostic::error(
+                                    "E0303",
+                                    format!(
+                                        "enum variant `{ename}::{}` expects {} argument(s), found {}",
+                                        vinfo.name,
+                                        vinfo.fields.len(),
+                                        args.len()
+                                    ),
+                                    span,
+                                ));
+                            }
+                            for (arg, fty) in args.iter().zip(vinfo.fields.iter()) {
+                                let actual = self.check_expr(arg, Some(fty));
+                                self.require_same_type(fty, &actual, arg.span, "enum variant field");
+                            }
+                            self.out
+                                .resolved_enum_variants
+                                .insert(call_id, (ename.clone(), v_idx as u32));
+                            return Type::Enum(ename.clone());
+                        }
                         if let Some(tname) = resolved_type
                             && let Some(msig) = self
                                 .out
@@ -1436,16 +1643,16 @@ impl<'a> Checker<'a> {
             return Type::Poison;
         }
 
-        // Inherent methods defined in `impl StructName { ... }` (VELO-SPEC-010)
-        let deref_struct = match &recv_ty {
-            Type::Struct(s) => Some((s.clone(), None)),
+        // Inherent methods defined in `impl StructOrEnum { ... }` (VELO-SPEC-010, VELO-SPEC-011)
+        let deref_nominal = match &recv_ty {
+            Type::Struct(s) | Type::Enum(s) => Some((s.clone(), None)),
             Type::Ref { mutable, inner } => match inner.as_ref() {
-                Type::Struct(s) => Some((s.clone(), Some(*mutable))),
+                Type::Struct(s) | Type::Enum(s) => Some((s.clone(), Some(*mutable))),
                 _ => None,
             },
             _ => None,
         };
-        if let Some((sname, recv_ref_mut)) = deref_struct
+        if let Some((sname, recv_ref_mut)) = deref_nominal
             && let Some(msig) = self
                 .out
                 .methods
@@ -1572,6 +1779,40 @@ impl<'a> Checker<'a> {
                     ));
                 }
                 ok.as_ref().clone()
+            }
+            // First-class Option<T> methods (VELO-SPEC-011)
+            (Type::Option(_), "is_some" | "is_none") => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        format!("`.{}()` takes 0 arguments", method.name),
+                        span,
+                    ));
+                }
+                Type::Bool
+            }
+            (Type::Option(inner), "unwrap") => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        "`.unwrap()` takes 0 arguments",
+                        span,
+                    ));
+                }
+                inner.as_ref().clone()
+            }
+            (Type::Option(inner), "unwrap_or") => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        "`.unwrap_or(default)` expects 1 argument",
+                        span,
+                    ));
+                    return Type::Poison;
+                }
+                let def_ty = self.check_expr(&args[0], Some(inner));
+                self.require_same_type(inner, &def_ty, args[0].span, "unwrap_or default");
+                inner.as_ref().clone()
             }
             // Exact decimal methods (VELO-SPEC-004)
             (Type::Decimal, "div_exact") => {
@@ -1880,6 +2121,388 @@ impl<'a> Checker<'a> {
         }
 
         Type::Struct(resolved_name)
+    }
+
+    fn check_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Type {
+        let raw_scrut_ty = self.check_expr(scrutinee, None);
+        let scrut_ty = match &raw_scrut_ty {
+            Type::Ref { inner, .. } => inner.as_ref().clone(),
+            other => other.clone(),
+        };
+
+        if arms.is_empty() {
+            self.diags.push(Diagnostic::error(
+                "E0310",
+                format!("non-exhaustive `match` on `{scrut_ty}`: no match arms provided"),
+                span,
+            ));
+            return Type::Poison;
+        }
+
+        let mut has_catch_all = false;
+        let mut covered_variants: HashSet<u32> = HashSet::new();
+        let mut covered_bools = [false; 2]; // [false, true]
+        let mut covered_opt = [false; 2]; // [None, Some]
+        let mut covered_res = [false; 2]; // [Ok, Err]
+        let mut covered_ints: HashSet<i64> = HashSet::new();
+        let mut covered_strs: HashSet<String> = HashSet::new();
+
+        let mut unified_ty: Option<Type> = None;
+
+        for arm in arms {
+            if has_catch_all {
+                self.diags.push(Diagnostic::warning(
+                    "W0102",
+                    "unreachable match arm: previous pattern already covers all remaining cases",
+                    arm.pattern.span,
+                ));
+            }
+
+            if !scrut_ty.is_poison() {
+                match &arm.pattern.kind {
+                    PatternKind::Wildcard => {
+                        has_catch_all = true;
+                    }
+                    PatternKind::Binding(b) => {
+                        if let Some(&sym_id) = self.res.node_symbols.get(&b.id) {
+                            self.out.symbol_types.insert(sym_id, raw_scrut_ty.clone());
+                        }
+                        has_catch_all = true;
+                    }
+                    PatternKind::Bool(val) => {
+                        if scrut_ty != Type::Bool {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("mismatched pattern: expected `{scrut_ty}`, found `Bool`"),
+                                arm.pattern.span,
+                            ));
+                        } else {
+                            let idx = usize::from(*val);
+                            if covered_bools[idx] && !has_catch_all {
+                                self.diags.push(Diagnostic::warning(
+                                    "W0102",
+                                    format!("unreachable match arm: `{val}` already covered"),
+                                    arm.pattern.span,
+                                ));
+                            }
+                            covered_bools[idx] = true;
+                        }
+                    }
+                    PatternKind::Int(val) => {
+                        if !scrut_ty.is_int() {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("mismatched pattern: expected `{scrut_ty}`, found integer literal"),
+                                arm.pattern.span,
+                            ));
+                        } else if !covered_ints.insert(*val) && !has_catch_all {
+                            self.diags.push(Diagnostic::warning(
+                                "W0102",
+                                format!("unreachable match arm: `{val}` already covered"),
+                                arm.pattern.span,
+                            ));
+                        }
+                    }
+                    PatternKind::String(s) => {
+                        if scrut_ty != Type::String {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("mismatched pattern: expected `{scrut_ty}`, found `String`"),
+                                arm.pattern.span,
+                            ));
+                        } else if !covered_strs.insert(s.clone()) && !has_catch_all {
+                            self.diags.push(Diagnostic::warning(
+                                "W0102",
+                                format!("unreachable match arm: {s:?} already covered"),
+                                arm.pattern.span,
+                            ));
+                        }
+                    }
+                    PatternKind::None => {
+                        if !matches!(scrut_ty, Type::Option(_)) {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("mismatched pattern: `None` requires `Option<T>`, found `{scrut_ty}`"),
+                                arm.pattern.span,
+                            ));
+                        } else {
+                            if covered_opt[0] && !has_catch_all {
+                                self.diags.push(Diagnostic::warning(
+                                    "W0102",
+                                    "unreachable match arm: `None` already covered",
+                                    arm.pattern.span,
+                                ));
+                            }
+                            covered_opt[0] = true;
+                        }
+                    }
+                    PatternKind::Some(b) => {
+                        if let Type::Option(inner) = &scrut_ty {
+                            if let Some(&sym_id) = self.res.node_symbols.get(&b.id) {
+                                self.out.symbol_types.insert(sym_id, inner.as_ref().clone());
+                            }
+                            if covered_opt[1] && !has_catch_all {
+                                self.diags.push(Diagnostic::warning(
+                                    "W0102",
+                                    "unreachable match arm: `Some(...)` already covered",
+                                    arm.pattern.span,
+                                ));
+                            }
+                            covered_opt[1] = true;
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("mismatched pattern: `Some(...)` requires `Option<T>`, found `{scrut_ty}`"),
+                                arm.pattern.span,
+                            ));
+                        }
+                    }
+                    PatternKind::Ok(b) => {
+                        if let Type::Result(ok, _) = &scrut_ty {
+                            if let Some(&sym_id) = self.res.node_symbols.get(&b.id) {
+                                self.out.symbol_types.insert(sym_id, ok.as_ref().clone());
+                            }
+                            if covered_res[0] && !has_catch_all {
+                                self.diags.push(Diagnostic::warning(
+                                    "W0102",
+                                    "unreachable match arm: `Ok(...)` already covered",
+                                    arm.pattern.span,
+                                ));
+                            }
+                            covered_res[0] = true;
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("mismatched pattern: `Ok(...)` requires `Result<T, E>`, found `{scrut_ty}`"),
+                                arm.pattern.span,
+                            ));
+                        }
+                    }
+                    PatternKind::Err(b) => {
+                        if let Type::Result(_, err) = &scrut_ty {
+                            if let Some(&sym_id) = self.res.node_symbols.get(&b.id) {
+                                self.out.symbol_types.insert(sym_id, err.as_ref().clone());
+                            }
+                            if covered_res[1] && !has_catch_all {
+                                self.diags.push(Diagnostic::warning(
+                                    "W0102",
+                                    "unreachable match arm: `Err(...)` already covered",
+                                    arm.pattern.span,
+                                ));
+                            }
+                            covered_res[1] = true;
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("mismatched pattern: `Err(...)` requires `Result<T, E>`, found `{scrut_ty}`"),
+                                arm.pattern.span,
+                            ));
+                        }
+                    }
+                    PatternKind::Variant {
+                        enum_name,
+                        variant,
+                        bindings,
+                    } => {
+                        let resolved_ename = if enum_name.name == "Self" {
+                            self.current_self.clone().unwrap_or_else(|| enum_name.name.clone())
+                        } else {
+                            enum_name.name.clone()
+                        };
+                        match &scrut_ty {
+                            Type::Enum(expected_enum) => {
+                                if expected_enum != &resolved_ename {
+                                    self.diags.push(Diagnostic::error(
+                                        "E0301",
+                                        format!(
+                                            "mismatched pattern: expected enum `{expected_enum}`, found `{resolved_ename}`"
+                                        ),
+                                        enum_name.span,
+                                    ));
+                                } else if let Some(einfo) = self.out.enums.get(expected_enum).cloned() {
+                                    if let Some((v_idx, vinfo)) = einfo
+                                        .variants
+                                        .iter()
+                                        .enumerate()
+                                        .find(|(_, v)| v.name == variant.name)
+                                    {
+                                        if bindings.len() != vinfo.fields.len() {
+                                            self.diags.push(Diagnostic::error(
+                                                "E0303",
+                                                format!(
+                                                    "pattern `{resolved_ename}::{}` expects {} binding(s), found {}",
+                                                    vinfo.name,
+                                                    vinfo.fields.len(),
+                                                    bindings.len()
+                                                ),
+                                                arm.pattern.span,
+                                            ));
+                                        }
+                                        for (b, fty) in bindings.iter().zip(vinfo.fields.iter()) {
+                                            if let Some(&sym_id) = self.res.node_symbols.get(&b.id) {
+                                                self.out.symbol_types.insert(sym_id, fty.clone());
+                                            }
+                                        }
+                                        self.out.resolved_enum_variants.insert(
+                                            arm.pattern.id,
+                                            (resolved_ename.clone(), v_idx as u32),
+                                        );
+                                        if !covered_variants.insert(v_idx as u32) && !has_catch_all {
+                                            self.diags.push(Diagnostic::warning(
+                                                "W0102",
+                                                format!(
+                                                    "unreachable match arm: `{resolved_ename}::{}` already covered",
+                                                    vinfo.name
+                                                ),
+                                                arm.pattern.span,
+                                            ));
+                                        }
+                                    } else {
+                                        self.diags.push(Diagnostic::error(
+                                            "E0309",
+                                            format!(
+                                                "enum `{expected_enum}` has no variant named `{}`",
+                                                variant.name
+                                            ),
+                                            variant.span,
+                                        ));
+                                    }
+                                }
+                            }
+                            other => {
+                                self.diags.push(Diagnostic::error(
+                                    "E0301",
+                                    format!(
+                                        "mismatched pattern: variant `{resolved_ename}::{}` cannot match `{other}`",
+                                        variant.name
+                                    ),
+                                    arm.pattern.span,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let arm_hint = expected.or(unified_ty.as_ref());
+            let body_ty = self.check_expr(&arm.body, arm_hint);
+            if body_ty != Type::Never && !body_ty.is_poison() {
+                if let Some(prev) = &unified_ty {
+                    self.require_same_type(prev, &body_ty, arm.body.span, "match arm");
+                } else {
+                    unified_ty = Some(body_ty);
+                }
+            }
+        }
+
+        // Exhaustiveness check (E0310)
+        if !scrut_ty.is_poison() && !has_catch_all {
+            match &scrut_ty {
+                Type::Enum(ename) => {
+                    if let Some(einfo) = self.out.enums.get(ename) {
+                        let missing: Vec<&str> = einfo
+                            .variants
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| !covered_variants.contains(&(*i as u32)))
+                            .map(|(_, v)| v.name.as_str())
+                            .collect();
+                        if !missing.is_empty() {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0310",
+                                    format!(
+                                        "non-exhaustive `match` on enum `{ename}`: missing variant(s) {}",
+                                        missing
+                                            .iter()
+                                            .map(|v| format!("`{ename}::{v}`"))
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    ),
+                                    span,
+                                )
+                                .with_help("cover every variant explicitly or add a wildcard `_ => ...` arm"),
+                            );
+                        }
+                    }
+                }
+                Type::Option(_) => {
+                    let mut missing = Vec::new();
+                    if !covered_opt[0] {
+                        missing.push("`None`");
+                    }
+                    if !covered_opt[1] {
+                        missing.push("`Some(_)`");
+                    }
+                    if !missing.is_empty() {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0310",
+                                format!(
+                                    "non-exhaustive `match` on `{scrut_ty}`: missing {}",
+                                    missing.join(", ")
+                                ),
+                                span,
+                            )
+                            .with_help("handle both `Some(...)` and `None`, or add `_ => ...`"),
+                        );
+                    }
+                }
+                Type::Result(_, _) => {
+                    let mut missing = Vec::new();
+                    if !covered_res[0] {
+                        missing.push("`Ok(_)`");
+                    }
+                    if !covered_res[1] {
+                        missing.push("`Err(_)`");
+                    }
+                    if !missing.is_empty() {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0310",
+                                format!(
+                                    "non-exhaustive `match` on `{scrut_ty}`: missing {}",
+                                    missing.join(", ")
+                                ),
+                                span,
+                            )
+                            .with_help("handle both `Ok(...)` and `Err(...)`, or add `_ => ...`"),
+                        );
+                    }
+                }
+                Type::Bool => {
+                    if !(covered_bools[0] && covered_bools[1]) {
+                        let miss = if !covered_bools[0] { "`false`" } else { "`true`" };
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0310",
+                                format!("non-exhaustive `match` on `Bool`: missing {miss}"),
+                                span,
+                            )
+                            .with_help("cover both `true` and `false` or add `_ => ...`"),
+                        );
+                    }
+                }
+                _ => {
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0310",
+                            format!("non-exhaustive `match` on `{scrut_ty}`: open domain requires a wildcard `_` arm"),
+                            span,
+                        )
+                        .with_help("add a catch-all `_ => ...` arm"),
+                    );
+                }
+            }
+        }
+
+        unified_ty.unwrap_or(Type::Never)
     }
 
     fn require_same_type(&mut self, expected: &Type, actual: &Type, span: Span, context: &str) {

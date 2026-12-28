@@ -95,8 +95,10 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
                     }
                     InstKind::MakeOk(v)
                     | InstKind::MakeErr(v)
+                    | InstKind::MakeSome(v)
                     | InstKind::ResultUnwrap(v)
-                    | InstKind::ResultUnwrapErr(v) => {
+                    | InstKind::ResultUnwrapErr(v)
+                    | InstKind::OptionUnwrap(v) => {
                         if let Some(src) = val_borrows.get(v).cloned() {
                             let dst = val_borrows.entry(inst.result).or_default();
                             let before = dst.len();
@@ -601,11 +603,17 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::ParamGet(_)
         | InstKind::LocalGet(_)
         | InstKind::Borrow { .. }
-        | InstKind::BorrowField { .. } => Vec::new(),
+        | InstKind::BorrowField { .. }
+        | InstKind::MakeNone => Vec::new(),
 
         InstKind::LocalSet(_, v)
         | InstKind::FieldGet { base: v, .. }
         | InstKind::FieldSet { value: v, .. }
+        | InstKind::MakeSome(v)
+        | InstKind::OptionIsSome(v)
+        | InstKind::OptionUnwrap(v)
+        | InstKind::EnumTag(v)
+        | InstKind::EnumField { base: v, .. }
         | InstKind::IntNeg(v)
         | InstKind::DecNeg(v)
         | InstKind::DecFromI64(v)
@@ -643,7 +651,8 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::FloatDiv(a, b)
         | InstKind::FloatCmp(_, a, b)
         | InstKind::BoolEq(a, b)
-        | InstKind::BoolNe(a, b) => vec![*a, *b],
+        | InstKind::BoolNe(a, b)
+        | InstKind::StrEq(a, b) => vec![*a, *b],
 
         InstKind::DecRound { val, scale, mode } => vec![*val, *scale, *mode],
         InstKind::DecDivRound {
@@ -659,7 +668,7 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
             mode,
         } => vec![*money, *rate, *scale, *mode],
         InstKind::Call { args, .. } => args.clone(),
-        InstKind::StructNew { fields, .. } => fields.clone(),
+        InstKind::StructNew { fields, .. } | InstKind::EnumNew { fields, .. } => fields.clone(),
         InstKind::TupleNew(elems) => elems.clone(),
     }
 }

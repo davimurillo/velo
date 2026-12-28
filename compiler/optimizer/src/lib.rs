@@ -137,6 +137,7 @@ mod tests {
             name: "fold".into(),
             strings: vec![],
             structs: vec![],
+            enums: vec![],
             entry: Some(FuncId(0)),
             functions: vec![IrFunction {
                 id: FuncId(0),

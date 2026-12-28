@@ -20,6 +20,9 @@ pub struct FuncId(pub u32);
 pub struct StructId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EnumId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BlockId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -47,7 +50,9 @@ pub enum IrType {
     DecimalError,
     Error,
     Result(Box<IrType>, Box<IrType>),
+    Option(Box<IrType>),
     Struct(StructId),
+    Enum(EnumId),
     Tuple(Vec<IrType>),
     Ref {
         mutable: bool,
@@ -63,8 +68,27 @@ pub struct IrStructDef {
     pub fields: Vec<(String, IrType)>,
 }
 
+/// Variant definition inside an [`IrEnumDef`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrEnumVariant {
+    pub name: String,
+    pub fields: Vec<IrType>,
+}
+
+/// Nominal algebraic enum definition registered in [`IrModule`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrEnumDef {
+    pub id: EnumId,
+    pub name: String,
+    pub variants: Vec<IrEnumVariant>,
+}
+
 impl IrType {
-    pub fn from_velo_type(ty: &Type, struct_ids: &HashMap<String, StructId>) -> Self {
+    pub fn from_velo_type(
+        ty: &Type,
+        struct_ids: &HashMap<String, StructId>,
+        enum_ids: &HashMap<String, EnumId>,
+    ) -> Self {
         match ty {
             Type::Unit | Type::Never | Type::Poison => Self::Unit,
             Type::Bool => Self::Bool,
@@ -86,16 +110,15 @@ impl IrType {
             Type::DecimalError => Self::DecimalError,
             Type::Error => Self::Error,
             Type::Result(ok, err) => Self::Result(
-                Box::new(Self::from_velo_type(ok, struct_ids)),
-                Box::new(Self::from_velo_type(err, struct_ids)),
+                Box::new(Self::from_velo_type(ok, struct_ids, enum_ids)),
+                Box::new(Self::from_velo_type(err, struct_ids, enum_ids)),
             ),
-            Type::Option(inner) => Self::Result(
-                Box::new(Self::from_velo_type(inner, struct_ids)),
-                Box::new(Self::Unit),
-            ),
+            Type::Option(inner) => {
+                Self::Option(Box::new(Self::from_velo_type(inner, struct_ids, enum_ids)))
+            }
             Type::Ref { mutable, inner } => Self::Ref {
                 mutable: *mutable,
-                inner: Box::new(Self::from_velo_type(inner, struct_ids)),
+                inner: Box::new(Self::from_velo_type(inner, struct_ids, enum_ids)),
             },
             Type::Tuple(elems) => {
                 if elems.is_empty() {
@@ -104,7 +127,7 @@ impl IrType {
                     Self::Tuple(
                         elems
                             .iter()
-                            .map(|e| Self::from_velo_type(e, struct_ids))
+                            .map(|e| Self::from_velo_type(e, struct_ids, enum_ids))
                             .collect(),
                     )
                 }
@@ -114,10 +137,16 @@ impl IrType {
                 .copied()
                 .map(Self::Struct)
                 .unwrap_or(Self::Unit),
+            Type::Enum(name) => enum_ids
+                .get(name)
+                .copied()
+                .map(Self::Enum)
+                .unwrap_or(Self::Unit),
             Type::Named(name) => struct_ids
                 .get(name)
                 .copied()
                 .map(Self::Struct)
+                .or_else(|| enum_ids.get(name).copied().map(Self::Enum))
                 .unwrap_or(Self::Unit),
         }
     }
@@ -127,11 +156,14 @@ impl IrType {
     }
 
     pub fn is_aggregate(&self) -> bool {
-        matches!(self, Self::Struct(_) | Self::Tuple(_))
+        matches!(
+            self,
+            Self::Struct(_) | Self::Enum(_) | Self::Tuple(_) | Self::Option(_)
+        )
     }
 
     /// Returns `true` for primitive Copy types. For full structural Copy checks
-    /// including user `Struct` definitions, use [`IrModule::is_type_copy`].
+    /// including user `Struct`/`Enum` definitions, use [`IrModule::is_type_copy`].
     pub fn is_copy(&self) -> bool {
         match self {
             Self::Unit
@@ -146,7 +178,8 @@ impl IrType {
             | Self::DecimalError
             | Self::Error => true,
             Self::Ref { mutable, .. } => !mutable,
-            Self::String | Self::Struct(_) => false,
+            Self::String | Self::Struct(_) | Self::Enum(_) => false,
+            Self::Option(inner) => inner.is_copy(),
             Self::Tuple(elems) => elems.iter().all(Self::is_copy),
             Self::Result(ok, err) => ok.is_copy() && err.is_copy(),
         }
@@ -169,7 +202,9 @@ impl fmt::Display for IrType {
             Self::DecimalError => f.write_str("dec_err"),
             Self::Error => f.write_str("err"),
             Self::Result(ok, err) => write!(f, "result<{ok}, {err}>"),
+            Self::Option(inner) => write!(f, "option<{inner}>"),
             Self::Struct(sid) => write!(f, "struct#{}", sid.0),
+            Self::Enum(eid) => write!(f, "enum#{}", eid.0),
             Self::Tuple(elems) => {
                 f.write_str("(")?;
                 for (i, e) in elems.iter().enumerate() {
@@ -202,6 +237,7 @@ pub struct IrModule {
     pub name: String,
     pub strings: Vec<String>,
     pub structs: Vec<IrStructDef>,
+    pub enums: Vec<IrEnumDef>,
     pub functions: Vec<IrFunction>,
     pub entry: Option<FuncId>,
 }
@@ -216,7 +252,7 @@ impl IrModule {
         id
     }
 
-    /// Structural Copy predicate over `IrModule` structs and tuples (VELO-SPEC-010 §4).
+    /// Structural Copy predicate over `IrModule` structs, enums, options, and tuples (VELO-SPEC-010/011).
     pub fn is_type_copy(&self, ty: &IrType) -> bool {
         match ty {
             IrType::Unit
@@ -232,11 +268,17 @@ impl IrModule {
             | IrType::Error => true,
             IrType::Ref { mutable, .. } => !mutable,
             IrType::String => false,
+            IrType::Option(inner) => self.is_type_copy(inner),
             IrType::Tuple(elems) => elems.iter().all(|e| self.is_type_copy(e)),
             IrType::Struct(sid) => self
                 .structs
                 .get(sid.0 as usize)
                 .is_some_and(|s| s.fields.iter().all(|(_, fty)| self.is_type_copy(fty))),
+            IrType::Enum(eid) => self.enums.get(eid.0 as usize).is_some_and(|e| {
+                e.variants
+                    .iter()
+                    .all(|v| v.fields.iter().all(|fty| self.is_type_copy(fty)))
+            }),
             IrType::Result(ok, err) => self.is_type_copy(ok) && self.is_type_copy(err),
         }
     }
@@ -372,6 +414,7 @@ pub enum InstKind {
     BoolNot(ValueId),
     BoolEq(ValueId, ValueId),
     BoolNe(ValueId, ValueId),
+    StrEq(ValueId, ValueId),
 
     MakeOk(ValueId),
     MakeErr(ValueId),
@@ -379,6 +422,23 @@ pub enum InstKind {
     ResultIsErr(ValueId),
     ResultUnwrap(ValueId),
     ResultUnwrapErr(ValueId),
+
+    MakeSome(ValueId),
+    MakeNone,
+    OptionIsSome(ValueId),
+    OptionUnwrap(ValueId),
+
+    EnumNew {
+        enum_id: EnumId,
+        variant: u32,
+        fields: Vec<ValueId>,
+    },
+    EnumTag(ValueId),
+    EnumField {
+        base: ValueId,
+        variant: u32,
+        field_index: u32,
+    },
 
     MakeMoney {
         currency: String,
@@ -435,6 +495,11 @@ pub fn lower_program(
         struct_ids.insert(name.clone(), StructId(idx as u32));
     }
 
+    let mut enum_ids: HashMap<String, EnumId> = HashMap::new();
+    for (idx, name) in checked.enum_order.iter().enumerate() {
+        enum_ids.insert(name.clone(), EnumId(idx as u32));
+    }
+
     let mut structs = Vec::with_capacity(checked.struct_order.len());
     for name in &checked.struct_order {
         let sid = struct_ids[name];
@@ -442,7 +507,12 @@ pub fn lower_program(
         let fields = info
             .fields
             .iter()
-            .map(|(fname, fty)| (fname.clone(), IrType::from_velo_type(fty, &struct_ids)))
+            .map(|(fname, fty)| {
+                (
+                    fname.clone(),
+                    IrType::from_velo_type(fty, &struct_ids, &enum_ids),
+                )
+            })
             .collect();
         structs.push(IrStructDef {
             id: sid,
@@ -451,11 +521,35 @@ pub fn lower_program(
         });
     }
 
+    let mut enums = Vec::with_capacity(checked.enum_order.len());
+    for name in &checked.enum_order {
+        let eid = enum_ids[name];
+        let info = &checked.enums[name];
+        let variants = info
+            .variants
+            .iter()
+            .map(|v| IrEnumVariant {
+                name: v.name.clone(),
+                fields: v
+                    .fields
+                    .iter()
+                    .map(|fty| IrType::from_velo_type(fty, &struct_ids, &enum_ids))
+                    .collect(),
+            })
+            .collect();
+        enums.push(IrEnumDef {
+            id: eid,
+            name: name.clone(),
+            variants,
+        });
+    }
+
     let mut module = IrModule {
         ir_version: VELO_IR_VERSION,
         name: module_name.into(),
         strings: Vec::new(),
         structs,
+        enums,
         functions: Vec::new(),
         entry: None,
     };
@@ -496,6 +590,7 @@ pub fn lower_program(
                     resolution,
                     checked,
                     &struct_ids,
+                    &enum_ids,
                     &fn_ids,
                 );
             }
@@ -511,6 +606,7 @@ pub fn lower_program(
                             resolution,
                             checked,
                             &struct_ids,
+                            &enum_ids,
                             &fn_ids,
                         );
                     }
@@ -532,15 +628,17 @@ fn lower_one_function(
     resolution: &Resolution,
     checked: &CheckedProgram,
     struct_ids: &HashMap<String, StructId>,
+    enum_ids: &HashMap<String, EnumId>,
     fn_ids: &HashMap<String, FuncId>,
 ) {
     let sig = &checked.fn_signatures[canonical_name];
-    let ret_ty = IrType::from_velo_type(&sig.return_type, struct_ids);
+    let ret_ty = IrType::from_velo_type(&sig.return_type, struct_ids, enum_ids);
     let mut builder = FnLowerer {
         module,
         resolution,
         checked,
         struct_ids,
+        enum_ids,
         fn_ids,
         fn_return_ty: ret_ty.clone(),
         locals: Vec::new(),
@@ -557,7 +655,7 @@ fn lower_one_function(
         .zip(sig.params.iter())
         .enumerate()
         .map(|(idx, (p, ty))| {
-            let ir_ty = IrType::from_velo_type(ty, struct_ids);
+            let ir_ty = IrType::from_velo_type(ty, struct_ids, enum_ids);
             let local_id =
                 builder.alloc_local(p.name.name.clone(), ir_ty.clone(), false, true, p.span);
             if let Some(&sym_id) = resolution.node_symbols.get(&p.id) {
@@ -598,6 +696,7 @@ struct FnLowerer<'a> {
     resolution: &'a Resolution,
     checked: &'a CheckedProgram,
     struct_ids: &'a HashMap<String, StructId>,
+    enum_ids: &'a HashMap<String, EnumId>,
     fn_ids: &'a HashMap<String, FuncId>,
     fn_return_ty: IrType,
     locals: Vec<IrLocal>,
@@ -672,7 +771,7 @@ impl<'a> FnLowerer<'a> {
         self.checked
             .expr_types
             .get(&id)
-            .map(|t| IrType::from_velo_type(t, self.struct_ids))
+            .map(|t| IrType::from_velo_type(t, self.struct_ids, self.enum_ids))
             .unwrap_or(IrType::Unit)
     }
 
@@ -766,7 +865,7 @@ impl<'a> FnLowerer<'a> {
                         .checked
                         .symbol_types
                         .get(&sym_id)
-                        .map(|t| IrType::from_velo_type(t, self.struct_ids))
+                        .map(|t| IrType::from_velo_type(t, self.struct_ids, self.enum_ids))
                         .unwrap_or_else(|| self.expr_ir_type(init.id));
                     let local_id = self.alloc_local(ident.name.clone(), ty, *mutable, false, ident.span);
                     self.sym_to_local.insert(sym_id, local_id);
@@ -896,6 +995,21 @@ impl<'a> FnLowerer<'a> {
                         expr.span,
                     );
                 }
+                if let Some((ename, v_idx)) = self.checked.resolved_enum_variants.get(&expr.id) {
+                    let enum_id = self.enum_ids[ename];
+                    return self.emit(
+                        IrType::Enum(enum_id),
+                        InstKind::EnumNew {
+                            enum_id,
+                            variant: *v_idx,
+                            fields: Vec::new(),
+                        },
+                        expr.span,
+                    );
+                }
+                if segments.len() == 1 && segments[0].name == "None" {
+                    return self.emit(ir_ty, InstKind::MakeNone, expr.span);
+                }
                 if let Some(&sym_id) = self.resolution.node_symbols.get(&expr.id)
                     && let Some(&local_id) = self.sym_to_local.get(&sym_id)
                 {
@@ -974,10 +1088,25 @@ impl<'a> FnLowerer<'a> {
                     return self.emit(IrType::Bool, InstKind::LocalGet(res_local), expr.span);
                 }
 
+                // String equality borrows its operands (never moves owned Strings!)
+                let lhs_ir_ty = self.expr_ir_type(lhs.id);
+                if lhs_ir_ty == IrType::String && matches!(op, ast::BinaryOp::Eq | ast::BinaryOp::Ne) {
+                    let lv = self.lower_borrowed_base(lhs);
+                    let rv = self.lower_borrowed_base(rhs);
+                    return match op {
+                        ast::BinaryOp::Eq => self.emit(IrType::Bool, InstKind::StrEq(lv, rv), expr.span),
+                        ast::BinaryOp::Ne => {
+                            let eq = self.emit(IrType::Bool, InstKind::StrEq(lv, rv), expr.span);
+                            self.emit(IrType::Bool, InstKind::BoolNot(eq), expr.span)
+                        }
+                        _ => unreachable!(),
+                    };
+                }
+
                 // STRICT LEFT-TO-RIGHT EVALUATION (VELO-SPEC-003)
                 let lv = self.lower_expr(lhs);
                 let rv = self.lower_expr(rhs);
-                let op_ty = self.expr_ir_type(lhs.id);
+                let op_ty = lhs_ir_ty;
 
                 if let IrType::Money(cur) = &op_ty {
                     let la = self.emit(IrType::Decimal, InstKind::MoneyAmount(lv), lhs.span);
@@ -1045,6 +1174,17 @@ impl<'a> FnLowerer<'a> {
                     };
                 }
 
+                if op_ty == IrType::String {
+                    return match op {
+                        ast::BinaryOp::Eq => self.emit(IrType::Bool, InstKind::StrEq(lv, rv), expr.span),
+                        ast::BinaryOp::Ne => {
+                            let eq = self.emit(IrType::Bool, InstKind::StrEq(lv, rv), expr.span);
+                            self.emit(IrType::Bool, InstKind::BoolNot(eq), expr.span)
+                        }
+                        _ => self.emit(IrType::Bool, InstKind::ConstBool(false), expr.span),
+                    };
+                }
+
                 // Integers
                 match op {
                     ast::BinaryOp::Add => self.emit(IrType::I64, InstKind::IntAdd(lv, rv), expr.span),
@@ -1091,6 +1231,9 @@ impl<'a> FnLowerer<'a> {
                             }
                             "Err" => {
                                 return self.emit(ir_ty, InstKind::MakeErr(arg_vals[0]), expr.span);
+                            }
+                            "Some" => {
+                                return self.emit(ir_ty, InstKind::MakeSome(arg_vals[0]), expr.span);
                             }
                             "Error" => {
                                 return self.emit(IrType::Error, InstKind::ConstError(1), expr.span);
@@ -1150,6 +1293,20 @@ impl<'a> FnLowerer<'a> {
                                 );
                             }
                             _ => {
+                                if let Some((ename, v_idx)) =
+                                    self.checked.resolved_enum_variants.get(&expr.id)
+                                {
+                                    let enum_id = self.enum_ids[ename];
+                                    return self.emit(
+                                        IrType::Enum(enum_id),
+                                        InstKind::EnumNew {
+                                            enum_id,
+                                            variant: *v_idx,
+                                            fields: arg_vals,
+                                        },
+                                        expr.span,
+                                    );
+                                }
                                 if let Some((canonical, _)) =
                                     self.checked.resolved_methods.get(&expr.id)
                                     && let Some(&fid) = self.fn_ids.get(canonical)
@@ -1248,13 +1405,57 @@ impl<'a> FnLowerer<'a> {
                 }
 
                 // Builtin methods: strictly left-to-right (receiver first, then args)
+                let recv_ty = self.expr_ir_type(receiver.id);
                 let recv_v = self.lower_expr(receiver);
                 let arg_vals: Vec<ValueId> = args.iter().map(|a| self.lower_expr(a)).collect();
                 match method.name.as_str() {
                     "discard" => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                     "is_ok" => self.emit(IrType::Bool, InstKind::ResultIsOk(recv_v), expr.span),
                     "is_err" => self.emit(IrType::Bool, InstKind::ResultIsErr(recv_v), expr.span),
-                    "unwrap" => self.emit(ir_ty, InstKind::ResultUnwrap(recv_v), expr.span),
+                    "is_some" => self.emit(IrType::Bool, InstKind::OptionIsSome(recv_v), expr.span),
+                    "is_none" => {
+                        let s = self.emit(IrType::Bool, InstKind::OptionIsSome(recv_v), expr.span);
+                        self.emit(IrType::Bool, InstKind::BoolNot(s), expr.span)
+                    }
+                    "unwrap" => {
+                        if matches!(recv_ty, IrType::Option(_)) {
+                            self.emit(ir_ty, InstKind::OptionUnwrap(recv_v), expr.span)
+                        } else {
+                            self.emit(ir_ty, InstKind::ResultUnwrap(recv_v), expr.span)
+                        }
+                    }
+                    "unwrap_or" => {
+                        let res_local = self.alloc_local(
+                            "__opt_or".to_string(),
+                            ir_ty.clone(),
+                            true,
+                            false,
+                            expr.span,
+                        );
+                        let is_s =
+                            self.emit(IrType::Bool, InstKind::OptionIsSome(recv_v), expr.span);
+                        let some_bb = self.new_block();
+                        let none_bb = self.new_block();
+                        let join_bb = self.new_block();
+                        self.terminate(Terminator::Branch {
+                            cond: is_s,
+                            then_bb: some_bb,
+                            else_bb: none_bb,
+                        });
+                        self.switch_to(some_bb);
+                        let u = self.emit(ir_ty.clone(), InstKind::OptionUnwrap(recv_v), expr.span);
+                        self.emit(IrType::Unit, InstKind::LocalSet(res_local, u), expr.span);
+                        self.terminate(Terminator::Jump(join_bb));
+                        self.switch_to(none_bb);
+                        self.emit(
+                            IrType::Unit,
+                            InstKind::LocalSet(res_local, arg_vals[0]),
+                            expr.span,
+                        );
+                        self.terminate(Terminator::Jump(join_bb));
+                        self.switch_to(join_bb);
+                        self.emit(ir_ty, InstKind::LocalGet(res_local), expr.span)
+                    }
                     "div_exact" => self.emit(
                         ir_ty,
                         InstKind::DecDivExact(recv_v, arg_vals[0]),
@@ -1347,6 +1548,9 @@ impl<'a> FnLowerer<'a> {
                     self.emit(ir_ty, InstKind::LocalGet(res_local), expr.span)
                 }
             }
+            ast::ExprKind::Match { scrutinee, arms } => {
+                self.lower_match(scrutinee, arms, ir_ty, expr.span)
+            }
             ast::ExprKind::Block(b) => self.lower_block(b),
             ast::ExprKind::StructLiteral { name, fields } => {
                 let sname = self
@@ -1437,6 +1641,259 @@ impl<'a> FnLowerer<'a> {
                 self.switch_to(ok_bb);
                 self.emit(ir_ty, InstKind::ResultUnwrap(res_v), expr.span)
             }
+        }
+    }
+
+    /// Lowers a `match` expression into an explicit CFG decision chain.
+    fn lower_match(
+        &mut self,
+        scrutinee: &ast::Expr,
+        arms: &[ast::MatchArm],
+        ir_ty: IrType,
+        span: Span,
+    ) -> ValueId {
+        let scrut_val = self.lower_expr(scrutinee);
+        let raw_scrut_ty = self.expr_ir_type(scrutinee.id);
+        let deref_scrut_ty = match &raw_scrut_ty {
+            IrType::Ref { inner, .. } => inner.as_ref().clone(),
+            other => other.clone(),
+        };
+
+        let tag_val = if matches!(deref_scrut_ty, IrType::Enum(_)) {
+            Some(self.emit(IrType::I64, InstKind::EnumTag(scrut_val), scrutinee.span))
+        } else {
+            None
+        };
+
+        let res_local = if ir_ty != IrType::Unit {
+            Some(self.alloc_local("__match_res".to_string(), ir_ty.clone(), true, false, span))
+        } else {
+            None
+        };
+        let join_bb = self.new_block();
+        let mut any_fell_through = false;
+
+        for arm in arms {
+            let body_bb = self.new_block();
+            let is_catch_all = matches!(
+                arm.pattern.kind,
+                ast::PatternKind::Wildcard | ast::PatternKind::Binding(_)
+            );
+
+            let next_check_bb = if is_catch_all {
+                self.terminate(Terminator::Jump(body_bb));
+                None
+            } else {
+                let cond = match &arm.pattern.kind {
+                    ast::PatternKind::Bool(b) => {
+                        let cb = self.emit(IrType::Bool, InstKind::ConstBool(*b), arm.pattern.span);
+                        self.emit(IrType::Bool, InstKind::BoolEq(scrut_val, cb), arm.pattern.span)
+                    }
+                    ast::PatternKind::Int(n) => {
+                        let cn = self.emit(IrType::I64, InstKind::ConstInt(*n), arm.pattern.span);
+                        self.emit(
+                            IrType::Bool,
+                            InstKind::IntCmp(CmpOp::Eq, scrut_val, cn),
+                            arm.pattern.span,
+                        )
+                    }
+                    ast::PatternKind::String(s) => {
+                        let sid = self.module.intern_string(s.clone());
+                        let cs =
+                            self.emit(IrType::String, InstKind::ConstString(sid), arm.pattern.span);
+                        self.emit(IrType::Bool, InstKind::StrEq(scrut_val, cs), arm.pattern.span)
+                    }
+                    ast::PatternKind::None => {
+                        let is_s = self.emit(
+                            IrType::Bool,
+                            InstKind::OptionIsSome(scrut_val),
+                            arm.pattern.span,
+                        );
+                        self.emit(IrType::Bool, InstKind::BoolNot(is_s), arm.pattern.span)
+                    }
+                    ast::PatternKind::Some(_) => self.emit(
+                        IrType::Bool,
+                        InstKind::OptionIsSome(scrut_val),
+                        arm.pattern.span,
+                    ),
+                    ast::PatternKind::Ok(_) => self.emit(
+                        IrType::Bool,
+                        InstKind::ResultIsOk(scrut_val),
+                        arm.pattern.span,
+                    ),
+                    ast::PatternKind::Err(_) => self.emit(
+                        IrType::Bool,
+                        InstKind::ResultIsErr(scrut_val),
+                        arm.pattern.span,
+                    ),
+                    ast::PatternKind::Variant { .. } => {
+                        let v_idx = self
+                            .checked
+                            .resolved_enum_variants
+                            .get(&arm.pattern.id)
+                            .map(|(_, idx)| *idx)
+                            .unwrap_or(0);
+                        let tv = tag_val.unwrap_or_else(|| {
+                            self.emit(IrType::I64, InstKind::ConstInt(0), arm.pattern.span)
+                        });
+                        let cv = self.emit(
+                            IrType::I64,
+                            InstKind::ConstInt(v_idx as i64),
+                            arm.pattern.span,
+                        );
+                        self.emit(
+                            IrType::Bool,
+                            InstKind::IntCmp(CmpOp::Eq, tv, cv),
+                            arm.pattern.span,
+                        )
+                    }
+                    ast::PatternKind::Wildcard | ast::PatternKind::Binding(_) => unreachable!(),
+                };
+                let next_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond,
+                    then_bb: body_bb,
+                    else_bb: next_bb,
+                });
+                Some(next_bb)
+            };
+
+            // Emit arm body with pattern bindings
+            self.switch_to(body_bb);
+            match &arm.pattern.kind {
+                ast::PatternKind::Binding(b) => {
+                    if let Some(ident) = &b.name
+                        && let Some(&sym_id) = self.resolution.node_symbols.get(&b.id)
+                    {
+                        let lid = self.alloc_local(
+                            ident.name.clone(),
+                            raw_scrut_ty.clone(),
+                            false,
+                            false,
+                            ident.span,
+                        );
+                        self.sym_to_local.insert(sym_id, lid);
+                        self.emit(IrType::Unit, InstKind::LocalSet(lid, scrut_val), b.span);
+                    }
+                }
+                ast::PatternKind::Some(b) => {
+                    if let Some(ident) = &b.name
+                        && let Some(&sym_id) = self.resolution.node_symbols.get(&b.id)
+                    {
+                        let inner_ty = match &deref_scrut_ty {
+                            IrType::Option(inner) => inner.as_ref().clone(),
+                            _ => IrType::Unit,
+                        };
+                        let val =
+                            self.emit(inner_ty.clone(), InstKind::OptionUnwrap(scrut_val), b.span);
+                        let lid =
+                            self.alloc_local(ident.name.clone(), inner_ty, false, false, ident.span);
+                        self.sym_to_local.insert(sym_id, lid);
+                        self.emit(IrType::Unit, InstKind::LocalSet(lid, val), b.span);
+                    }
+                }
+                ast::PatternKind::Ok(b) => {
+                    if let Some(ident) = &b.name
+                        && let Some(&sym_id) = self.resolution.node_symbols.get(&b.id)
+                    {
+                        let ok_ty = match &deref_scrut_ty {
+                            IrType::Result(ok, _) => ok.as_ref().clone(),
+                            _ => IrType::Unit,
+                        };
+                        let val =
+                            self.emit(ok_ty.clone(), InstKind::ResultUnwrap(scrut_val), b.span);
+                        let lid =
+                            self.alloc_local(ident.name.clone(), ok_ty, false, false, ident.span);
+                        self.sym_to_local.insert(sym_id, lid);
+                        self.emit(IrType::Unit, InstKind::LocalSet(lid, val), b.span);
+                    }
+                }
+                ast::PatternKind::Err(b) => {
+                    if let Some(ident) = &b.name
+                        && let Some(&sym_id) = self.resolution.node_symbols.get(&b.id)
+                    {
+                        let err_ty = match &deref_scrut_ty {
+                            IrType::Result(_, err) => err.as_ref().clone(),
+                            _ => IrType::Error,
+                        };
+                        let val = self.emit(
+                            err_ty.clone(),
+                            InstKind::ResultUnwrapErr(scrut_val),
+                            b.span,
+                        );
+                        let lid =
+                            self.alloc_local(ident.name.clone(), err_ty, false, false, ident.span);
+                        self.sym_to_local.insert(sym_id, lid);
+                        self.emit(IrType::Unit, InstKind::LocalSet(lid, val), b.span);
+                    }
+                }
+                ast::PatternKind::Variant { bindings, .. } => {
+                    if let Some((ename, v_idx)) =
+                        self.checked.resolved_enum_variants.get(&arm.pattern.id)
+                    {
+                        let eid = self.enum_ids[ename];
+                        let field_tys = self.module.enums[eid.0 as usize].variants[*v_idx as usize]
+                            .fields
+                            .clone();
+                        for (f_idx, (b, fty)) in bindings.iter().zip(field_tys).enumerate() {
+                            if let Some(ident) = &b.name
+                                && let Some(&sym_id) = self.resolution.node_symbols.get(&b.id)
+                            {
+                                let val = self.emit(
+                                    fty.clone(),
+                                    InstKind::EnumField {
+                                        base: scrut_val,
+                                        variant: *v_idx,
+                                        field_index: f_idx as u32,
+                                    },
+                                    b.span,
+                                );
+                                let lid = self.alloc_local(
+                                    ident.name.clone(),
+                                    fty,
+                                    false,
+                                    false,
+                                    ident.span,
+                                );
+                                self.sym_to_local.insert(sym_id, lid);
+                                self.emit(IrType::Unit, InstKind::LocalSet(lid, val), b.span);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            let body_v = self.lower_expr(&arm.body);
+            if !self.is_current_terminated() {
+                any_fell_through = true;
+                if let Some(rl) = res_local {
+                    self.emit(IrType::Unit, InstKind::LocalSet(rl, body_v), arm.body.span);
+                }
+                self.terminate(Terminator::Jump(join_bb));
+            }
+
+            if let Some(next_bb) = next_check_bb {
+                self.switch_to(next_bb);
+            } else {
+                break;
+            }
+        }
+
+        // Unreachable fallback if no catch-all arm matched (exhaustiveness already checked statically)
+        if !self.is_current_terminated() {
+            self.terminate(Terminator::Trap(AbiStatus::AssertionFailed));
+        }
+
+        self.switch_to(join_bb);
+        if !any_fell_through {
+            self.terminate(Terminator::Trap(AbiStatus::AssertionFailed));
+            return self.emit(IrType::Unit, InstKind::ConstUnit, span);
+        }
+        if let Some(rl) = res_local {
+            self.emit(ir_ty, InstKind::LocalGet(rl), span)
+        } else {
+            self.emit(IrType::Unit, InstKind::ConstUnit, span)
         }
     }
 
@@ -1851,12 +2308,197 @@ fn verify_inst(
         }
         InstKind::ResultUnwrapErr(res) => {
             if let Some(rt) = require_val(func, *res, val_types, errors) {
-                match rt {
+                let deref = match rt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                match deref {
                     IrType::Result(_, err) if **err == inst.ty => {}
                     other => errors.push(IrVerifyError {
                         function: func.name.clone(),
                         message: format!("result_unwrap_err received `{other}`, expected `result<_, {}>`", inst.ty),
                     }),
+                }
+            }
+        }
+        InstKind::StrEq(a, b) => {
+            if let Some(ta) = require_val(func, *a, val_types, errors) {
+                let da = match ta {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if *da != IrType::String {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("str_eq lhs expected `str` or `&str`, found `{ta}`"),
+                    });
+                }
+            }
+            if let Some(tb) = require_val(func, *b, val_types, errors) {
+                let db = match tb {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if *db != IrType::String {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("str_eq rhs expected `str` or `&str`, found `{tb}`"),
+                    });
+                }
+            }
+        }
+        InstKind::MakeSome(v) => {
+            if let Some(vt) = require_val(func, *v, val_types, errors)
+                && inst.ty != IrType::Option(Box::new(vt.clone()))
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("make_some mismatch: value `{vt}`, result `{}`", inst.ty),
+                });
+            }
+        }
+        InstKind::MakeNone => {
+            if !matches!(inst.ty, IrType::Option(_)) {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("make_none result must be `option<_>`, found `{}`", inst.ty),
+                });
+            }
+        }
+        InstKind::OptionIsSome(v) => {
+            if let Some(ot) = require_val(func, *v, val_types, errors) {
+                let deref = match ot {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if !matches!(deref, IrType::Option(_)) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("option_is_some expected `option<_>`, found `{ot}`"),
+                    });
+                }
+            }
+        }
+        InstKind::OptionUnwrap(v) => {
+            if let Some(ot) = require_val(func, *v, val_types, errors) {
+                let deref = match ot {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                match deref {
+                    IrType::Option(inner) if **inner == inst.ty => {}
+                    other => errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "option_unwrap received `{other}`, expected `option<{}>`",
+                            inst.ty
+                        ),
+                    }),
+                }
+            }
+        }
+        InstKind::EnumNew {
+            enum_id,
+            variant,
+            fields,
+        } => {
+            if let Some(def) = module.enums.get(enum_id.0 as usize) {
+                if inst.ty != IrType::Enum(*enum_id) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "enum_new result mismatch: expected `enum#{}`, found `{}`",
+                            enum_id.0, inst.ty
+                        ),
+                    });
+                }
+                if let Some(vdef) = def.variants.get(*variant as usize) {
+                    if fields.len() != vdef.fields.len() {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "enum_new `{}::{}` arity mismatch: expected {}, found {}",
+                                def.name,
+                                vdef.name,
+                                vdef.fields.len(),
+                                fields.len()
+                            ),
+                        });
+                    }
+                    for (fv, fty) in fields.iter().zip(vdef.fields.iter()) {
+                        if let Some(vt) = require_val(func, *fv, val_types, errors)
+                            && vt != fty
+                        {
+                            errors.push(IrVerifyError {
+                                function: func.name.clone(),
+                                message: format!(
+                                    "enum_new `{}::{}` field type mismatch: expected `{fty}`, found `{vt}`",
+                                    def.name, vdef.name
+                                ),
+                            });
+                        }
+                    }
+                } else {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "enum_new variant index {variant} out of bounds for `{}`",
+                            def.name
+                        ),
+                    });
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("enum_new invalid EnumId({})", enum_id.0),
+                });
+            }
+        }
+        InstKind::EnumTag(v) => {
+            if let Some(et) = require_val(func, *v, val_types, errors) {
+                let deref = match et {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if !matches!(deref, IrType::Enum(_)) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("enum_tag expected `enum`, found `{et}`"),
+                    });
+                }
+            }
+        }
+        InstKind::EnumField {
+            base,
+            variant,
+            field_index,
+        } => {
+            if let Some(et) = require_val(func, *base, val_types, errors) {
+                let deref = match et {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if let IrType::Enum(eid) = deref
+                    && let Some(def) = module.enums.get(eid.0 as usize)
+                    && let Some(vdef) = def.variants.get(*variant as usize)
+                    && let Some(fty) = vdef.fields.get(*field_index as usize)
+                {
+                    if *fty != inst.ty {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "enum_field mismatch: expected `{fty}`, instruction produces `{}`",
+                                inst.ty
+                            ),
+                        });
+                    }
+                } else {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "enum_field invalid variant {variant} / field {field_index} on `{et}`"
+                        ),
+                    });
                 }
             }
         }
@@ -1987,6 +2629,26 @@ impl fmt::Display for IrModule {
             }
             writeln!(f, " }}")?;
         }
+        for e in &self.enums {
+            write!(f, "enum #{} {} {{ ", e.id.0, e.name)?;
+            for (i, v) in e.variants.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{}", v.name)?;
+                if !v.fields.is_empty() {
+                    write!(f, "(")?;
+                    for (j, ft) in v.fields.iter().enumerate() {
+                        if j > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{ft}")?;
+                    }
+                    write!(f, ")")?;
+                }
+            }
+            writeln!(f, " }}")?;
+        }
         for func in &self.functions {
             write!(f, "fn @{}(", func.name)?;
             for (i, (pn, pt)) in func.params.iter().enumerate() {
@@ -2053,6 +2715,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout] {
             name: "bad".into(),
             strings: vec![],
             structs: vec![],
+            enums: vec![],
             entry: Some(FuncId(0)),
             functions: vec![IrFunction {
                 id: FuncId(0),
