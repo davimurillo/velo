@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VELO + HTML | Motor Financiero en WebAssembly</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <span class="badge" aria-label="Versión">VELO v0.1</span>
+        <h1>VELO ejecutándose en HTML (WebAssembly)</h1>
+      </div>
+      <p class="subtitle">
+        Esta página carga <code>invoice.wasm</code> compilado directamente desde
+        <code>invoice.velo</code> y ejecuta aritmética financiera decimal exacta (128 bits base-10, cero <code>Float64</code>) dentro del navegador.
+      </p>
+      <p id="wasm-status" class="status-pill" role="status" aria-live="polite">
+        Cargando módulo WebAssembly de VELO…
+      </p>
+    </div>
+  </header>
+
+  <main class="container layout-grid">
+    <section class="card" aria-labelledby="calc-heading">
+      <h2 id="calc-heading">Calculadora Financiera en VELO</h2>
+
+      <form id="invoice-form" novalidate>
+        <fieldset class="field-group">
+          <legend>Parámetros de factura (USD)</legend>
+
+          <div class="field">
+            <label for="unit-price">Precio unitario (USD) <span aria-hidden="true">*</span></label>
+            <span id="unit-price-hint" class="hint">Ejemplo: 19.99 (hasta 2 decimales)</span>
+            <input
+              type="text"
+              id="unit-price"
+              name="unit_price"
+              value="19.99"
+              inputmode="decimal"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              required
+              pattern="\d{1,12}(\.\d{1,2})?"
+              aria-describedby="unit-price-hint"
+              data-error="unit-price-error"
+            >
+            <div id="unit-price-error" class="error-msg">
+              <span role="img" aria-label="Error">❌</span> Ingrese un monto positivo con hasta 2 decimales (ej. 19.99).
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="quantity">Cantidad <span aria-hidden="true">*</span></label>
+            <span id="quantity-hint" class="hint">Entero entre 1 y 100000</span>
+            <input
+              type="text"
+              id="quantity"
+              name="quantity"
+              value="3"
+              inputmode="numeric"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="next"
+              required
+              pattern="[1-9]\d{0,5}"
+              aria-describedby="quantity-hint"
+              data-error="quantity-error"
+            >
+            <div id="quantity-error" class="error-msg">
+              <span role="img" aria-label="Error">❌</span> Ingrese un número entero mayor o igual a 1.
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="tax-rate">Impuesto / IGV (%) <span aria-hidden="true">*</span></label>
+            <span id="tax-rate-hint" class="hint">Ejemplo: 18 o 18.50 (hasta 2 decimales)</span>
+            <input
+              type="text"
+              id="tax-rate"
+              name="tax_rate"
+              value="18.00"
+              inputmode="decimal"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="next"
+              required
+              pattern="\d{1,2}(\.\d{1,2})?"
+              aria-describedby="tax-rate-hint"
+              data-error="tax-rate-error"
+            >
+            <div id="tax-rate-error" class="error-msg">
+              <span role="img" aria-label="Error">❌</span> Ingrese un porcentaje válido entre 0 y 99.99.
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="months">Cuotas (división exacta con redondeo) <span aria-hidden="true">*</span></label>
+            <span id="months-hint" class="hint">Ejemplo: 3 (prueba división no terminante / 3)</span>
+            <input
+              type="text"
+              id="months"
+              name="months"
+              value="3"
+              inputmode="numeric"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="done"
+              required
+              pattern="[1-9]\d{0,2}"
+              aria-describedby="months-hint"
+              data-error="months-error"
+            >
+            <div id="months-error" class="error-msg">
+              <span role="img" aria-label="Error">❌</span> Ingrese entre 1 y 999 cuotas.
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="rounding-mode">Modo de redondeo financiero (<code>RoundingMode</code>)</label>
+            <select id="rounding-mode" name="rounding_mode">
+              <option value="1" selected>HALF_EVEN (Redondeo bancario)</option>
+              <option value="0">HALF_UP (Empates hacia arriba)</option>
+              <option value="2">DOWN (Truncamiento hacia cero)</option>
+              <option value="3">UP (Alejando del cero)</option>
+              <option value="4">FLOOR (Hacia −∞)</option>
+              <option value="5">CEILING (Hacia +∞)</option>
+            </select>
+          </div>
+        </fieldset>
+
+        <div class="actions">
+          <button type="submit" class="btn-primary">Calcular con VELO (WASM)</button>
+          <button type="button" id="preset-btn" class="btn-secondary">Caso clásico 0.10 + 0.20</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="results-heading">
+      <h2 id="results-heading">Resultado devuelto por VELO</h2>
+
+      <dl class="metrics" aria-live="polite">
+        <div class="metric">
+          <dt>Subtotal (USD)</dt>
+          <dd id="out-subtotal">—</dd>
+        </div>
+        <div class="metric">
+          <dt>Impuesto redondeado (USD)</dt>
+          <dd id="out-tax">—</dd>
+        </div>
+        <div class="metric metric-highlight">
+          <dt>Total factura (<code>Money&lt;USD&gt;</code>)</dt>
+          <dd id="out-total">—</dd>
+        </div>
+        <div class="metric">
+          <dt>Cuota mensual (<code>div_round</code>)</dt>
+          <dd id="out-installment">—</dd>
+        </div>
+        <div class="metric">
+          <dt>Conversión explícita (<code>Money&lt;PEN&gt;</code> @ 3.75)</dt>
+          <dd id="out-pen">—</dd>
+        </div>
+        <div class="metric">
+          <dt>Conversión explícita (<code>Money&lt;EUR&gt;</code> @ 0.92)</dt>
+          <dd id="out-eur">—</dd>
+        </div>
+      </dl>
+
+      <div class="compare-box">
+        <h3>Exactitud decimal: VELO vs JavaScript (<code>Float64</code>)</h3>
+        <ul class="compare-list">
+          <li>
+            <strong>VELO (<code>0.1 + 0.2</code> en WASM):</strong>
+            <output id="out-velo-sum" class="ok-val">—</output>
+          </li>
+          <li>
+            <strong>JavaScript (<code>0.1 + 0.2</code> en IEEE-754):</strong>
+            <output id="out-js-sum" class="warn-val">—</output>
+          </li>
+          <li>
+            <strong>Tiempo de ejecución WASM en navegador:</strong>
+            <output id="out-timing">—</output>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="card full-span" aria-labelledby="code-heading">
+      <h2 id="code-heading">Código fuente real en VELO (<code>examples/web/invoice.velo</code>)</h2>
+      <figure>
+        <figcaption id="velo-code-caption">
+          Compilado con <code>velo build examples/web/invoice.velo -o examples/web/invoice.wasm</code>
+        </figcaption>
+        <pre role="region" aria-labelledby="velo-code-caption" tabindex="0"><code id="velo-source">Cargando invoice.velo…</code></pre>
+      </figure>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <p>
+      VELO Universal Programming Language v0.1.0 · Ejecución aislada en WebAssembly/WASI (<em>Default Deny</em>).
+    </p>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

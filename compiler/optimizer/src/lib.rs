@@ -139,6 +139,7 @@ mod tests {
             entry: Some(FuncId(0)),
             functions: vec![IrFunction {
                 id: FuncId(0),
+                is_pub: false,
                 name: "main".into(),
                 params: vec![],
                 return_type: IrType::Decimal,
