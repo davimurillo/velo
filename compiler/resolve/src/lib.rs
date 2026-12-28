@@ -83,6 +83,7 @@ const PRELUDE_VALUES: &[&str] = &[
     "RoundingMode",
     "DecimalError",
     "Error",
+    "Vec",
     "Int8",
     "Int16",
     "Int32",
@@ -307,6 +308,9 @@ impl<'a> Resolver<'a> {
                 }
             }
             StmtKind::Assign { target, value } => {
+                if let AssignTarget::Index { index, .. } = target {
+                    self.resolve_expr(index);
+                }
                 self.resolve_expr(value);
                 let root = target.root_ident();
                 if let Some(id) = self.lookup(&root.name) {
@@ -336,6 +340,25 @@ impl<'a> Resolver<'a> {
             StmtKind::While { cond, body } => {
                 self.resolve_expr(cond);
                 self.resolve_block(body);
+            }
+            StmtKind::For { var, iter, body } => {
+                match iter {
+                    ForIter::Range { start, end } => {
+                        self.resolve_expr(start);
+                        self.resolve_expr(end);
+                    }
+                    ForIter::Collection(col) => self.resolve_expr(col),
+                }
+                self.push_scope();
+                let id = self.define_in_current_scope(
+                    var.name.clone(),
+                    SymbolKind::Local { mutable: false },
+                    var.span,
+                    true,
+                );
+                self.res.node_symbols.insert(stmt.id, id);
+                self.resolve_block(body);
+                self.pop_scope();
             }
             StmtKind::Break | StmtKind::Continue => {}
         }
@@ -391,10 +414,14 @@ impl<'a> Resolver<'a> {
                     self.resolve_expr(&f.value);
                 }
             }
-            ExprKind::Tuple(elems) => {
+            ExprKind::Tuple(elems) | ExprKind::ArrayLiteral(elems) => {
                 for e in elems {
                     self.resolve_expr(e);
                 }
+            }
+            ExprKind::Index { receiver, index } => {
+                self.resolve_expr(receiver);
+                self.resolve_expr(index);
             }
             ExprKind::Cast { expr: inner, .. } | ExprKind::Try(inner) => self.resolve_expr(inner),
             ExprKind::If {

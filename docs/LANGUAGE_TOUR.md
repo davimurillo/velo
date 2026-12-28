@@ -1,4 +1,4 @@
-# VELO Language Tour (`v0.2.0-dev` — Verified through M9)
+# VELO Language Tour (`v0.2.0-dev` — Verified through M10)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`LANGUAGE_TOUR.es.md`)](LANGUAGE_TOUR.es.md)
 
@@ -106,7 +106,36 @@ import billing::pricing { gross_usd }
 
 ---
 
-## 5. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 5. Safe Collections (`Vec<T>`), `for` Loops, Dynamic `String`, `Percentage`, and `DynamicMoney` (`VELO-SPEC-013`)
+
+- **`Vec<T>` with mandatory bounds checking:** Create with `[a, b, c]` or `Vec::<T>::new()`, mutate with `.push(v)`, `.pop()`, `v[i] = x` (requires `let mut` / `&mut`), or inspect safely with `.get(i) -> Option<T>`. Out-of-bounds `v[i]` traps deterministically with `AbiStatus::IndexOutOfBounds (9)` on both WASM and LLVM Native.
+- **`for` loops & iterator-invalidation safety:** Supports `for i in start..end` (half-open `[start, end)`) and `for item in col` / `for item in &col`. Mutating `col` inside `for item in col` is statically rejected (`E0403`).
+- **Dynamic `String`, `Percentage`, and `DynamicMoney`:**
+
+```velo
+let mut prices = [19.99, 5.50]
+prices.push(4.51)
+
+let mut subtotal = 0.00
+for p in &prices {
+    subtotal = subtotal + p
+}
+
+let code = "INV-" + "2026"
+assert(code.len() == 8 && code.contains("2026"))
+
+let vat = Percentage::new(18.0)
+let tax = vat.of(subtotal, 2, RoundingMode::HALF_EVEN)?
+
+let net = DynamicMoney::new("USD", subtotal)
+let gross = net.add(DynamicMoney::new("USD", tax))?
+// Cross-currency addition returns Err (AbiStatus::CurrencyMismatch)
+assert(gross.add(DynamicMoney::new("EUR", 1.00)).is_err())
+```
+
+---
+
+## 6. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

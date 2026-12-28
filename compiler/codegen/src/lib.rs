@@ -116,12 +116,14 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::Decimal
         | IrType::DecimalFixed { .. }
         | IrType::Money(_)
+        | IrType::DynamicMoney
         | IrType::Rate { .. }
         | IrType::RoundingMode
         | IrType::DecimalError
         | IrType::Error
         | IrType::Result(_, _)
         | IrType::Option(_)
+        | IrType::Vec(_)
         | IrType::Struct(_)
         | IrType::Enum(_)
         | IrType::Tuple(_) => ValType::I32,
@@ -151,7 +153,9 @@ fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
         | IrType::RoundingMode
         | IrType::DecimalError
         | IrType::Error
-        | IrType::Result(_, _) => (4, 4),
+        | IrType::Result(_, _)
+        | IrType::Vec(_) => (4, 4),
+        IrType::DynamicMoney => (16, 8),
         IrType::I64 | IrType::F64 | IrType::String => (8, 8),
         IrType::Ref { inner, .. } => {
             if inner.is_aggregate() {
@@ -823,6 +827,269 @@ fn emit_inst(
             b.local_get(get(*l));
             b.local_get(get(*r));
             b.call(rt.str_eq);
+            b.local_set(dst);
+        }
+        InstKind::StrConcat(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.call(rt.str_concat);
+            b.local_set(dst);
+        }
+        InstKind::StrLen(s) => {
+            b.local_get(get(*s));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.local_set(dst);
+        }
+        InstKind::StrContains(h, n) => {
+            b.local_get(get(*h));
+            b.local_get(get(*n));
+            b.call(rt.str_contains);
+            b.local_set(dst);
+        }
+
+        // Owned-Heap Vec<T> (bounds-checked -> AbiStatus::IndexOutOfBounds = 9)
+        InstKind::VecNew(elems) => {
+            let elem_ty = match &inst.ty {
+                IrType::Vec(e) => e.as_ref().clone(),
+                _ => IrType::Unit,
+            };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, &elem_ty);
+            let init_cap = elems.len().max(4) as i32;
+            b.i32_const(elem_sz as i32);
+            b.i32_const(init_cap);
+            b.call(rt.vec_new);
+            b.local_set(ctx.tmp_ptr);
+            if !elems.is_empty() {
+                b.local_get(ctx.tmp_ptr);
+                b.i32_const(elems.len() as i32);
+                b.i32_store(2, 4);
+                for (i, ev) in elems.iter().enumerate() {
+                    let off = (i as u32) * elem_sz;
+                    if elem_ty.is_aggregate() {
+                        b.local_get(ctx.tmp_ptr);
+                        b.i32_load(2, 0);
+                        if off > 0 {
+                            b.i32_const(off as i32);
+                            b.i32_add();
+                        }
+                        b.local_get(get(*ev));
+                        b.i32_const(elem_sz as i32);
+                        b.call(rt.mem_copy);
+                    } else {
+                        b.local_get(ctx.tmp_ptr);
+                        b.i32_load(2, 0);
+                        b.local_get(get(*ev));
+                        match ir_to_valtype(&elem_ty) {
+                            ValType::I32 => b.i32_store(2, off),
+                            ValType::I64 => b.i64_store(3, off),
+                            ValType::F64 => b.f64_store(3, off),
+                            ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                        }
+                    }
+                }
+            }
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::VecLen(v) => {
+            b.local_get(get(*v));
+            b.i32_load(2, 4);
+            b.i64_extend_i32_s();
+            b.local_set(dst);
+        }
+        InstKind::VecPush { vec, value } => {
+            let vty = &val_slots[vec].1;
+            let elem_ty = match vty {
+                IrType::Vec(e) => e.as_ref().clone(),
+                IrType::Ref { inner, .. } => match inner.as_ref() {
+                    IrType::Vec(e) => e.as_ref().clone(),
+                    _ => IrType::Unit,
+                },
+                _ => IrType::Unit,
+            };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, &elem_ty);
+            // ensure capacity for len + 1
+            b.local_get(get(*vec));
+            b.local_get(get(*vec));
+            b.i32_load(2, 4);
+            b.i32_const(1);
+            b.i32_add();
+            b.call(rt.vec_ensure_cap);
+
+            // slot_ptr = data + len * elem_sz
+            b.local_get(get(*vec));
+            b.i32_load(2, 0);
+            b.local_get(get(*vec));
+            b.i32_load(2, 4);
+            b.i32_const(elem_sz as i32);
+            b.i32_mul();
+            b.i32_add();
+            b.local_set(ctx.tmp_ptr);
+
+            if elem_ty.is_aggregate() {
+                b.local_get(ctx.tmp_ptr);
+                b.local_get(get(*value));
+                b.i32_const(elem_sz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(ctx.tmp_ptr);
+                b.local_get(get(*value));
+                match ir_to_valtype(&elem_ty) {
+                    ValType::I32 => b.i32_store(2, 0),
+                    ValType::I64 => b.i64_store(3, 0),
+                    ValType::F64 => b.f64_store(3, 0),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            // len += 1
+            b.local_get(get(*vec));
+            b.local_get(get(*vec));
+            b.i32_load(2, 4);
+            b.i32_const(1);
+            b.i32_add();
+            b.i32_store(2, 4);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::VecGet { vec, index } => {
+            b.local_get(get(*vec));
+            b.local_get(get(*index));
+            b.call(rt.vec_elem_ptr);
+            if inst.ty.is_aggregate() {
+                let (esz, _) = wasm_type_layout(ctx.module, &inst.ty);
+                b.i32_const(esz as i32);
+                b.call(rt.mem_clone);
+            } else {
+                match ir_to_valtype(&inst.ty) {
+                    ValType::I32 => b.i32_load(2, 0),
+                    ValType::I64 => b.i64_load(3, 0),
+                    ValType::F64 => b.f64_load(3, 0),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            b.local_set(dst);
+        }
+        InstKind::VecSet { vec, index, value } => {
+            let elem_ty = val_slots[value].1.clone();
+            b.local_get(get(*vec));
+            b.local_get(get(*index));
+            b.call(rt.vec_elem_ptr);
+            if elem_ty.is_aggregate() {
+                let (esz, _) = wasm_type_layout(ctx.module, &elem_ty);
+                b.local_get(get(*value));
+                b.i32_const(esz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(get(*value));
+                match ir_to_valtype(&elem_ty) {
+                    ValType::I32 => b.i32_store(2, 0),
+                    ValType::I64 => b.i64_store(3, 0),
+                    ValType::F64 => b.f64_store(3, 0),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::VecPop(vec) => {
+            let inner = match &inst.ty {
+                IrType::Option(e) => e.as_ref().clone(),
+                _ => IrType::Unit,
+            };
+            let (opt_sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+            let (elem_sz, _) = wasm_type_layout(ctx.module, &inner);
+            let payload_off = wasm_option_payload_offset(ctx.module, &inner);
+
+            b.i32_const(opt_sz as i32);
+            b.call(rt.alloc);
+            b.local_set(ctx.tmp_ptr);
+
+            b.local_get(get(*vec));
+            b.i32_load(2, 4);
+            b.i32_eqz();
+            b.if_(BlockType::Empty);
+            // Empty -> None (tag = 0)
+            b.local_get(ctx.tmp_ptr);
+            b.i32_const(0);
+            b.i32_store(2, 0);
+            b.else_();
+            // Decrement len and copy/load last element into Option payload
+            b.local_get(get(*vec));
+            b.local_get(get(*vec));
+            b.i32_load(2, 4);
+            b.i32_const(1);
+            b.i32_sub();
+            b.i32_store(2, 4);
+
+            b.local_get(ctx.tmp_ptr);
+            b.i32_const(1);
+            b.i32_store(2, 0);
+
+            if inner.is_aggregate() {
+                b.local_get(ctx.tmp_ptr);
+                b.i32_const(payload_off as i32);
+                b.i32_add();
+                b.local_get(get(*vec));
+                b.i32_load(2, 0);
+                b.local_get(get(*vec));
+                b.i32_load(2, 4);
+                b.i32_const(elem_sz as i32);
+                b.i32_mul();
+                b.i32_add();
+                b.i32_const(elem_sz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(ctx.tmp_ptr);
+                b.local_get(get(*vec));
+                b.i32_load(2, 0);
+                b.local_get(get(*vec));
+                b.i32_load(2, 4);
+                b.i32_const(elem_sz as i32);
+                b.i32_mul();
+                b.i32_add();
+                match ir_to_valtype(&inner) {
+                    ValType::I32 => {
+                        b.i32_load(2, 0);
+                        b.i32_store(2, payload_off);
+                    }
+                    ValType::I64 => {
+                        b.i64_load(3, 0);
+                        b.i64_store(3, payload_off);
+                    }
+                    ValType::F64 => {
+                        b.f64_load(3, 0);
+                        b.f64_store(3, payload_off);
+                    }
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            b.end();
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+
+        // DynamicMoney (inline 16-byte struct: currency:String @ 0, amount:DecPtr @ 8)
+        InstKind::MakeDynamicMoney { currency, amount } => {
+            b.i32_const(16);
+            b.call(rt.alloc);
+            b.local_tee(ctx.tmp_ptr);
+            b.local_get(get(*currency));
+            b.i64_store(3, 0);
+            b.local_get(ctx.tmp_ptr);
+            b.local_get(get(*amount));
+            b.i32_store(2, 8);
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::DynamicMoneyCurrency(v) => {
+            b.local_get(get(*v));
+            b.i64_load(3, 0);
+            b.local_set(dst);
+        }
+        InstKind::DynamicMoneyAmount(v) => {
+            b.local_get(get(*v));
+            b.i32_load(2, 8);
             b.local_set(dst);
         }
 

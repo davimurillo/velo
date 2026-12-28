@@ -669,10 +669,19 @@ impl<'a> ModuleRewriter<'a> {
                     init,
                 }
             }
-            ast::StmtKind::Assign { target, value } => ast::StmtKind::Assign {
-                target,
-                value: self.rewrite_expr(value),
-            },
+            ast::StmtKind::Assign { target, value } => {
+                let target = match target {
+                    ast::AssignTarget::Index { root, index } => ast::AssignTarget::Index {
+                        root,
+                        index: Box::new(self.rewrite_expr(*index)),
+                    },
+                    other => other,
+                };
+                ast::StmtKind::Assign {
+                    target,
+                    value: self.rewrite_expr(value),
+                }
+            }
             ast::StmtKind::Return(e) => ast::StmtKind::Return(e.map(|x| self.rewrite_expr(x))),
             ast::StmtKind::Discard(e) => ast::StmtKind::Discard(self.rewrite_expr(e)),
             ast::StmtKind::Assert { cond, message } => ast::StmtKind::Assert {
@@ -683,6 +692,22 @@ impl<'a> ModuleRewriter<'a> {
                 cond: self.rewrite_expr(cond),
                 body: self.rewrite_block(body),
             },
+            ast::StmtKind::For { var, iter, body } => {
+                let iter = match iter {
+                    ast::ForIter::Range { start, end } => ast::ForIter::Range {
+                        start: self.rewrite_expr(start),
+                        end: self.rewrite_expr(end),
+                    },
+                    ast::ForIter::Collection(col) => {
+                        ast::ForIter::Collection(self.rewrite_expr(col))
+                    }
+                };
+                self.shadows.push(HashSet::new());
+                self.shadows.last_mut().unwrap().insert(var.name.clone());
+                let body = self.rewrite_block(body);
+                self.shadows.pop();
+                ast::StmtKind::For { var, iter, body }
+            }
             ast::StmtKind::Break => ast::StmtKind::Break,
             ast::StmtKind::Continue => ast::StmtKind::Continue,
             ast::StmtKind::Expr(e) => ast::StmtKind::Expr(self.rewrite_expr(e)),
@@ -802,6 +827,13 @@ impl<'a> ModuleRewriter<'a> {
             ast::ExprKind::Tuple(elems) => {
                 ast::ExprKind::Tuple(elems.into_iter().map(|e| self.rewrite_expr(e)).collect())
             }
+            ast::ExprKind::ArrayLiteral(elems) => ast::ExprKind::ArrayLiteral(
+                elems.into_iter().map(|e| self.rewrite_expr(e)).collect(),
+            ),
+            ast::ExprKind::Index { receiver, index } => ast::ExprKind::Index {
+                receiver: Box::new(self.rewrite_expr(*receiver)),
+                index: Box::new(self.rewrite_expr(*index)),
+            },
             ast::ExprKind::Cast { expr: inner, target } => ast::ExprKind::Cast {
                 expr: Box::new(self.rewrite_expr(*inner)),
                 target: self.rewrite_type_expr(target),

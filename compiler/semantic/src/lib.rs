@@ -503,6 +503,19 @@ impl<'a> Checker<'a> {
                             Type::Poison
                         }
                     }
+                    "Vec" => {
+                        if args.len() == 1 {
+                            let elem = self.type_arg_as_type(&args[0], te.span);
+                            Type::Vec(Box::new(elem))
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`Vec` requires 1 type argument: `Vec<T>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
                     "Money" => {
                         if args.len() == 1 {
                             if let Some(cur) = extract_currency_arg(&args[0]) {
@@ -743,6 +756,50 @@ impl<'a> Checker<'a> {
                             let val_ty = self.check_expr(value, Some(&field_ty));
                             self.require_same_type(&field_ty, &val_ty, value.span, "field assignment");
                         }
+                        AssignTarget::Index { root, index } => {
+                            let is_mut_ref = matches!(root_ty, Type::Ref { mutable: true, .. });
+                            let is_mut_local = matches!(sym.kind, SymbolKind::Local { mutable: true });
+                            if !is_mut_ref && !is_mut_local {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0401",
+                                        format!("cannot mutate index of immutable collection `{}`", root.name),
+                                        root.span,
+                                    )
+                                    .with_label(sym.span, "declared as immutable here")
+                                    .with_help(format!("declare as `let mut {}` or pass `&mut` to allow indexed mutation", root.name)),
+                                );
+                            }
+                            let idx_ty = self.check_expr(index, Some(&Type::Int(IntType::I64)));
+                            self.require_same_type(
+                                &Type::Int(IntType::I64),
+                                &idx_ty,
+                                index.span,
+                                "index expression",
+                            );
+                            let base_ty = match &root_ty {
+                                Type::Ref { inner, .. } => inner.as_ref(),
+                                other => other,
+                            };
+                            if let Type::Vec(elem_ty) = base_ty {
+                                let val_ty = self.check_expr(value, Some(elem_ty));
+                                self.require_same_type(
+                                    elem_ty,
+                                    &val_ty,
+                                    value.span,
+                                    "indexed assignment",
+                                );
+                            } else if !base_ty.is_poison() {
+                                let _ = self.check_expr(value, None);
+                                self.diags.push(Diagnostic::error(
+                                    "E0301",
+                                    format!("cannot index-assign into non-collection type `{base_ty}`"),
+                                    root.span,
+                                ));
+                            } else {
+                                let _ = self.check_expr(value, None);
+                            }
+                        }
                     }
                 } else {
                     let _ = self.check_expr(value, None);
@@ -779,6 +836,53 @@ impl<'a> Checker<'a> {
             StmtKind::While { cond, body } => {
                 let cond_ty = self.check_expr(cond, Some(&Type::Bool));
                 self.require_same_type(&Type::Bool, &cond_ty, cond.span, "while condition");
+                self.loop_depth += 1;
+                let _ = self.check_block(body, Some(&Type::Unit));
+                self.loop_depth -= 1;
+                false
+            }
+            StmtKind::For { iter, body, .. } => {
+                let var_ty = match iter {
+                    ForIter::Range { start, end } => {
+                        let st = self.check_expr(start, Some(&Type::Int(IntType::I64)));
+                        let et = self.check_expr(end, Some(&Type::Int(IntType::I64)));
+                        self.require_same_type(
+                            &Type::Int(IntType::I64),
+                            &st,
+                            start.span,
+                            "for range start",
+                        );
+                        self.require_same_type(
+                            &Type::Int(IntType::I64),
+                            &et,
+                            end.span,
+                            "for range end",
+                        );
+                        Type::Int(IntType::I64)
+                    }
+                    ForIter::Collection(col) => {
+                        let col_ty = self.check_expr(col, None);
+                        let base = match &col_ty {
+                            Type::Ref { inner, .. } => inner.as_ref(),
+                            other => other,
+                        };
+                        match base {
+                            Type::Vec(elem) => elem.as_ref().clone(),
+                            Type::Poison => Type::Poison,
+                            other => {
+                                self.diags.push(Diagnostic::error(
+                                    "E0301",
+                                    format!("cannot iterate over non-collection type `{other}`"),
+                                    col.span,
+                                ));
+                                Type::Poison
+                            }
+                        }
+                    }
+                };
+                if let Some(&sym_id) = self.res.node_symbols.get(&stmt.id) {
+                    self.out.symbol_types.insert(sym_id, var_ty);
+                }
                 self.loop_depth += 1;
                 let _ = self.check_block(body, Some(&Type::Unit));
                 self.loop_depth -= 1;
@@ -929,6 +1033,60 @@ impl<'a> Checker<'a> {
                     elem_tys.push(self.check_expr(e, hint));
                 }
                 Type::Tuple(elem_tys)
+            }
+            ExprKind::ArrayLiteral(elems) => {
+                let elem_hint = match expected {
+                    Some(Type::Vec(e)) => Some(e.as_ref().clone()),
+                    _ => None,
+                };
+                if elems.is_empty() {
+                    if let Some(et) = elem_hint {
+                        Type::Vec(Box::new(et))
+                    } else {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0301",
+                                "cannot infer element type for empty array literal `[]`",
+                                expr.span,
+                            )
+                            .with_help("annotate the type, e.g. `let mut xs: Vec<Int64> = []`, or use `Vec::<Int64>::new()`"),
+                        );
+                        Type::Poison
+                    }
+                } else {
+                    let first_ty = self.check_expr(&elems[0], elem_hint.as_ref());
+                    for e in &elems[1..] {
+                        let et = self.check_expr(e, Some(&first_ty));
+                        self.require_same_type(&first_ty, &et, e.span, "array element");
+                    }
+                    Type::Vec(Box::new(first_ty))
+                }
+            }
+            ExprKind::Index { receiver, index } => {
+                let recv_ty = self.check_expr(receiver, None);
+                let idx_ty = self.check_expr(index, Some(&Type::Int(IntType::I64)));
+                self.require_same_type(
+                    &Type::Int(IntType::I64),
+                    &idx_ty,
+                    index.span,
+                    "index expression",
+                );
+                let base = match &recv_ty {
+                    Type::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                match base {
+                    Type::Vec(elem) => elem.as_ref().clone(),
+                    Type::Poison => Type::Poison,
+                    other => {
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            format!("cannot index into non-collection type `{other}`"),
+                            receiver.span,
+                        ));
+                        Type::Poison
+                    }
+                }
             }
             ExprKind::Cast {
                 expr: inner,
@@ -1291,6 +1449,7 @@ impl<'a> Checker<'a> {
         }
 
         match op {
+            BinaryOp::Add if lt == Type::String => Type::String,
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
                 if lt.is_int() || lt.is_numeric_decimal() || lt.is_float() {
                     lt
@@ -1353,6 +1512,7 @@ impl<'a> Checker<'a> {
                                         | Type::Int(_)
                                         | Type::Decimal
                                         | Type::DecimalFixed { .. }
+                                        | Type::Percentage
                                         | Type::Bool
                                         | Type::Money(_)
                                 )
@@ -1466,6 +1626,57 @@ impl<'a> Checker<'a> {
                         let a = self.check_expr(&args[0], Some(&Type::Int(IntType::I64)));
                         self.require_same_type(&Type::Int(IntType::I64), &a, args[0].span, "Decimal::from_i64 argument");
                         return Type::Decimal;
+                    }
+                    ("Vec", "new") => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Vec::new` takes 0 arguments",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        if let Some(arg0) = type_args.first() {
+                            let elem = self.type_arg_as_type(arg0, span);
+                            return Type::Vec(Box::new(elem));
+                        }
+                        if let Some(Type::Vec(elem)) = expected {
+                            return Type::Vec(elem.clone());
+                        }
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            "cannot infer element type for `Vec::new`; specify `Vec::<Int64>::new()` or annotate the variable type",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    ("Percentage", "new") => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Percentage::new` expects 1 `Decimal` argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let v = self.check_expr(&args[0], Some(&Type::Decimal));
+                        self.require_same_type(&Type::Decimal, &v, args[0].span, "Percentage::new value");
+                        return Type::Percentage;
+                    }
+                    ("DynamicMoney", "new") => {
+                        if args.len() != 2 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`DynamicMoney::new` expects 2 arguments `(currency: String, amount: Decimal)`",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let cur = self.check_expr(&args[0], Some(&Type::String));
+                        self.require_same_type(&Type::String, &cur, args[0].span, "DynamicMoney currency");
+                        let amt = self.check_expr(&args[1], Some(&Type::Decimal));
+                        self.require_same_type(&Type::Decimal, &amt, args[1].span, "DynamicMoney amount");
+                        return Type::DynamicMoney;
                     }
                     ("Money", "new") => {
                         if args.len() != 1 {
@@ -1746,6 +1957,159 @@ impl<'a> Checker<'a> {
                 .resolved_methods
                 .insert(call_id, (msig.canonical_name, msig.receiver));
             return msig.return_type;
+        }
+
+        let (deref_recv, recv_mut_ref) = match &recv_ty {
+            Type::Ref { mutable, inner } => (inner.as_ref(), Some(*mutable)),
+            other => (other, None),
+        };
+
+        // Vec<T> methods (VELO-SPEC-013)
+        if let Type::Vec(elem_ty) = deref_recv {
+            let elem_ty = elem_ty.as_ref().clone();
+            match method.name.as_str() {
+                "len" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.len()` takes 0 arguments", span));
+                    }
+                    return Type::Int(IntType::I64);
+                }
+                "is_empty" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.is_empty()` takes 0 arguments", span));
+                    }
+                    return Type::Bool;
+                }
+                "get" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", "`.get(idx)` expects 1 argument", span));
+                        return Type::Poison;
+                    }
+                    let idx_ty = self.check_expr(&args[0], Some(&Type::Int(IntType::I64)));
+                    self.require_same_type(&Type::Int(IntType::I64), &idx_ty, args[0].span, "Vec::get index");
+                    return Type::Option(Box::new(elem_ty));
+                }
+                "push" | "pop" => {
+                    let is_mut = match recv_mut_ref {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                            let sym = self.res.symbol(sym_id);
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                        }),
+                    };
+                    if !is_mut {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                format!("cannot call mutable method `{}` on immutable `Vec`", method.name),
+                                receiver.span,
+                            )
+                            .with_help("declare the vector as `let mut` or pass `&mut Vec<T>`"),
+                        );
+                    }
+                    if method.name == "push" {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error("E0303", "`.push(val)` expects 1 argument", span));
+                            return Type::Poison;
+                        }
+                        let v_ty = self.check_expr(&args[0], Some(&elem_ty));
+                        self.require_same_type(&elem_ty, &v_ty, args[0].span, "Vec::push element");
+                        return Type::Unit;
+                    }
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.pop()` takes 0 arguments", span));
+                    }
+                    return Type::Option(Box::new(elem_ty));
+                }
+                _ => {}
+            }
+        }
+
+        // Dynamic String methods (VELO-SPEC-013)
+        if *deref_recv == Type::String {
+            match method.name.as_str() {
+                "len" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.len()` takes 0 arguments", span));
+                    }
+                    return Type::Int(IntType::I64);
+                }
+                "is_empty" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.is_empty()` takes 0 arguments", span));
+                    }
+                    return Type::Bool;
+                }
+                "contains" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", "`.contains(sub)` expects 1 argument", span));
+                        return Type::Poison;
+                    }
+                    let sub_ty = self.check_expr(&args[0], Some(&Type::String));
+                    self.require_same_type(&Type::String, &sub_ty, args[0].span, "String::contains pattern");
+                    return Type::Bool;
+                }
+                _ => {}
+            }
+        }
+
+        // Percentage methods (VELO-SPEC-013)
+        if *deref_recv == Type::Percentage {
+            match method.name.as_str() {
+                "value" | "as_ratio" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", format!("`.{}()` takes 0 arguments", method.name), span));
+                    }
+                    return Type::Decimal;
+                }
+                "of" => {
+                    if args.len() != 3 {
+                        self.diags.push(Diagnostic::error("E0303", "`.of(amount, scale, mode)` expects 3 arguments", span));
+                        return Type::Poison;
+                    }
+                    let amt = self.check_expr(&args[0], Some(&Type::Decimal));
+                    self.require_same_type(&Type::Decimal, &amt, args[0].span, "Percentage::of amount");
+                    let sc = self.check_expr(&args[1], Some(&Type::Int(IntType::I64)));
+                    if !matches!(sc, Type::Int(IntType::I64) | Type::Int(IntType::U8) | Type::Poison) {
+                        self.diags.push(Diagnostic::error("E0301", format!("scale must be `Int64`, found `{sc}`"), args[1].span));
+                    }
+                    let mode = self.check_expr(&args[2], Some(&Type::RoundingMode));
+                    self.require_same_type(&Type::RoundingMode, &mode, args[2].span, "rounding mode");
+                    return Type::Result(Box::new(Type::Decimal), Box::new(Type::DecimalError));
+                }
+                _ => {}
+            }
+        }
+
+        // DynamicMoney methods (VELO-SPEC-013)
+        if *deref_recv == Type::DynamicMoney {
+            match method.name.as_str() {
+                "currency" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.currency()` takes 0 arguments", span));
+                    }
+                    return Type::String;
+                }
+                "amount" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.amount()` takes 0 arguments", span));
+                    }
+                    return Type::Decimal;
+                }
+                "add" | "sub" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", format!("`.{}(other)` expects 1 argument", method.name), span));
+                        return Type::Poison;
+                    }
+                    let other_ty = self.check_expr(&args[0], Some(&Type::DynamicMoney));
+                    self.require_same_type(&Type::DynamicMoney, &other_ty, args[0].span, "DynamicMoney operand");
+                    return Type::Result(Box::new(Type::DynamicMoney), Box::new(Type::DecimalError));
+                }
+                _ => {}
+            }
         }
 
         match (&recv_ty, method.name.as_str()) {
@@ -2529,8 +2893,8 @@ fn contains_ref_type(ty: &Type) -> bool {
     match ty {
         Type::Ref { .. } => true,
         Type::Tuple(elems) => elems.iter().any(contains_ref_type),
+        Type::Vec(elem) | Type::Option(elem) => contains_ref_type(elem),
         Type::Result(ok, err) => contains_ref_type(ok) || contains_ref_type(err),
-        Type::Option(inner) => contains_ref_type(inner),
         _ => false,
     }
 }

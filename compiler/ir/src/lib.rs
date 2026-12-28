@@ -45,12 +45,14 @@ pub enum IrType {
     F64,
     String,
     Money(String),
+    DynamicMoney,
     Rate { from: String, to: String },
     RoundingMode,
     DecimalError,
     Error,
     Result(Box<IrType>, Box<IrType>),
     Option(Box<IrType>),
+    Vec(Box<IrType>),
     Struct(StructId),
     Enum(EnumId),
     Tuple(Vec<IrType>),
@@ -101,7 +103,7 @@ impl IrType {
             Type::Float32 | Type::Float64 => Self::F64,
             Type::String => Self::String,
             Type::Money(c) => Self::Money(c.0.clone()),
-            Type::DynamicMoney => Self::Money("DYN".to_string()),
+            Type::DynamicMoney => Self::DynamicMoney,
             Type::Rate { from, to } => Self::Rate {
                 from: from.0.clone(),
                 to: to.0.clone(),
@@ -115,6 +117,9 @@ impl IrType {
             ),
             Type::Option(inner) => {
                 Self::Option(Box::new(Self::from_velo_type(inner, struct_ids, enum_ids)))
+            }
+            Type::Vec(elem) => {
+                Self::Vec(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
             }
             Type::Ref { mutable, inner } => Self::Ref {
                 mutable: *mutable,
@@ -158,7 +163,11 @@ impl IrType {
     pub fn is_aggregate(&self) -> bool {
         matches!(
             self,
-            Self::Struct(_) | Self::Enum(_) | Self::Tuple(_) | Self::Option(_)
+            Self::Struct(_)
+                | Self::Enum(_)
+                | Self::Tuple(_)
+                | Self::Option(_)
+                | Self::DynamicMoney
         )
     }
 
@@ -178,7 +187,11 @@ impl IrType {
             | Self::DecimalError
             | Self::Error => true,
             Self::Ref { mutable, .. } => !mutable,
-            Self::String | Self::Struct(_) | Self::Enum(_) => false,
+            Self::String
+            | Self::DynamicMoney
+            | Self::Vec(_)
+            | Self::Struct(_)
+            | Self::Enum(_) => false,
             Self::Option(inner) => inner.is_copy(),
             Self::Tuple(elems) => elems.iter().all(Self::is_copy),
             Self::Result(ok, err) => ok.is_copy() && err.is_copy(),
@@ -197,12 +210,14 @@ impl fmt::Display for IrType {
             Self::F64 => f.write_str("f64"),
             Self::String => f.write_str("str"),
             Self::Money(c) => write!(f, "money<{c}>"),
+            Self::DynamicMoney => f.write_str("dyn_money"),
             Self::Rate { from, to } => write!(f, "rate<{from},{to}>"),
             Self::RoundingMode => f.write_str("rounding_mode"),
             Self::DecimalError => f.write_str("dec_err"),
             Self::Error => f.write_str("err"),
             Self::Result(ok, err) => write!(f, "result<{ok}, {err}>"),
             Self::Option(inner) => write!(f, "option<{inner}>"),
+            Self::Vec(elem) => write!(f, "vec<{elem}>"),
             Self::Struct(sid) => write!(f, "struct#{}", sid.0),
             Self::Enum(eid) => write!(f, "enum#{}", eid.0),
             Self::Tuple(elems) => {
@@ -267,7 +282,7 @@ impl IrModule {
             | IrType::DecimalError
             | IrType::Error => true,
             IrType::Ref { mutable, .. } => !mutable,
-            IrType::String => false,
+            IrType::String | IrType::DynamicMoney | IrType::Vec(_) => false,
             IrType::Option(inner) => self.is_type_copy(inner),
             IrType::Tuple(elems) => elems.iter().all(|e| self.is_type_copy(e)),
             IrType::Struct(sid) => self
@@ -415,6 +430,33 @@ pub enum InstKind {
     BoolEq(ValueId, ValueId),
     BoolNe(ValueId, ValueId),
     StrEq(ValueId, ValueId),
+    StrConcat(ValueId, ValueId),
+    StrLen(ValueId),
+    StrContains(ValueId, ValueId),
+
+    VecNew(Vec<ValueId>),
+    VecLen(ValueId),
+    VecPush {
+        vec: ValueId,
+        value: ValueId,
+    },
+    VecPop(ValueId),
+    VecGet {
+        vec: ValueId,
+        index: ValueId,
+    },
+    VecSet {
+        vec: ValueId,
+        index: ValueId,
+        value: ValueId,
+    },
+
+    MakeDynamicMoney {
+        currency: ValueId,
+        amount: ValueId,
+    },
+    DynamicMoneyCurrency(ValueId),
+    DynamicMoneyAmount(ValueId),
 
     MakeOk(ValueId),
     MakeErr(ValueId),
@@ -873,6 +915,39 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             ast::StmtKind::Assign { target, value } => {
+                if let ast::AssignTarget::Index { index, .. } = target {
+                    let idx_v = self.lower_expr(index);
+                    let val = self.lower_expr(value);
+                    if let Some(&sym_id) = self.resolution.node_symbols.get(&stmt.id)
+                        && let Some(&local_id) = self.sym_to_local.get(&sym_id)
+                    {
+                        let inner_ty = match &self.locals[local_id.0 as usize].ty {
+                            IrType::Ref { inner, .. } => inner.as_ref().clone(),
+                            other => other.clone(),
+                        };
+                        let vec_ref = self.emit(
+                            IrType::Ref {
+                                mutable: true,
+                                inner: Box::new(inner_ty),
+                            },
+                            InstKind::Borrow {
+                                local: local_id,
+                                mutable: true,
+                            },
+                            stmt.span,
+                        );
+                        self.emit(
+                            IrType::Unit,
+                            InstKind::VecSet {
+                                vec: vec_ref,
+                                index: idx_v,
+                                value: val,
+                            },
+                            stmt.span,
+                        );
+                    }
+                    return;
+                }
                 let val = self.lower_expr(value);
                 if let Some(&sym_id) = self.resolution.node_symbols.get(&stmt.id)
                     && let Some(&local_id) = self.sym_to_local.get(&sym_id)
@@ -894,6 +969,7 @@ impl<'a> FnLowerer<'a> {
                                 stmt.span,
                             );
                         }
+                        ast::AssignTarget::Index { .. } => unreachable!(),
                     }
                 }
             }
@@ -948,6 +1024,150 @@ impl<'a> FnLowerer<'a> {
 
                 self.switch_to(exit_bb);
             }
+            ast::StmtKind::For { var, iter, body } => match iter {
+                ast::ForIter::Range { start, end } => {
+                    let start_v = self.lower_expr(start);
+                    let end_v = self.lower_expr(end);
+                    let cur_local =
+                        self.alloc_local("__for_i".to_string(), IrType::I64, true, false, stmt.span);
+                    let lim_local = self.alloc_local(
+                        "__for_end".to_string(),
+                        IrType::I64,
+                        false,
+                        false,
+                        stmt.span,
+                    );
+                    self.emit(IrType::Unit, InstKind::LocalSet(cur_local, start_v), start.span);
+                    self.emit(IrType::Unit, InstKind::LocalSet(lim_local, end_v), end.span);
+
+                    let header_bb = self.new_block();
+                    let body_bb = self.new_block();
+                    let step_bb = self.new_block();
+                    let exit_bb = self.new_block();
+                    self.terminate(Terminator::Jump(header_bb));
+
+                    self.switch_to(header_bb);
+                    let cur = self.emit(IrType::I64, InstKind::LocalGet(cur_local), stmt.span);
+                    let lim = self.emit(IrType::I64, InstKind::LocalGet(lim_local), stmt.span);
+                    let cond =
+                        self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Lt, cur, lim), stmt.span);
+                    self.terminate(Terminator::Branch {
+                        cond,
+                        then_bb: body_bb,
+                        else_bb: exit_bb,
+                    });
+
+                    self.switch_to(body_bb);
+                    if let Some(&sym_id) = self.resolution.node_symbols.get(&stmt.id) {
+                        let var_local =
+                            self.alloc_local(var.name.clone(), IrType::I64, false, false, var.span);
+                        self.sym_to_local.insert(sym_id, var_local);
+                        let cv = self.emit(IrType::I64, InstKind::LocalGet(cur_local), var.span);
+                        self.emit(IrType::Unit, InstKind::LocalSet(var_local, cv), var.span);
+                    }
+                    self.loop_stack.push((step_bb, exit_bb));
+                    let _ = self.lower_block(body);
+                    if !self.is_current_terminated() {
+                        self.terminate(Terminator::Jump(step_bb));
+                    }
+                    self.loop_stack.pop();
+
+                    self.switch_to(step_bb);
+                    let cur2 = self.emit(IrType::I64, InstKind::LocalGet(cur_local), stmt.span);
+                    let one = self.emit(IrType::I64, InstKind::ConstInt(1), stmt.span);
+                    let next = self.emit(IrType::I64, InstKind::IntAdd(cur2, one), stmt.span);
+                    self.emit(IrType::Unit, InstKind::LocalSet(cur_local, next), stmt.span);
+                    self.terminate(Terminator::Jump(header_bb));
+
+                    self.switch_to(exit_bb);
+                }
+                ast::ForIter::Collection(col) => {
+                    let col_ref = self.lower_borrowed_base(col);
+                    let elem_ty = match self.expr_ir_type(col.id) {
+                        IrType::Vec(e) => *e,
+                        IrType::Ref { inner, .. } => match *inner {
+                            IrType::Vec(e) => *e,
+                            _ => IrType::Unit,
+                        },
+                        _ => IrType::Unit,
+                    };
+                    let len_v = self.emit(IrType::I64, InstKind::VecLen(col_ref), col.span);
+                    let idx_local = self.alloc_local(
+                        "__for_idx".to_string(),
+                        IrType::I64,
+                        true,
+                        false,
+                        stmt.span,
+                    );
+                    let len_local = self.alloc_local(
+                        "__for_len".to_string(),
+                        IrType::I64,
+                        false,
+                        false,
+                        stmt.span,
+                    );
+                    let zero = self.emit(IrType::I64, InstKind::ConstInt(0), stmt.span);
+                    self.emit(IrType::Unit, InstKind::LocalSet(idx_local, zero), stmt.span);
+                    self.emit(IrType::Unit, InstKind::LocalSet(len_local, len_v), stmt.span);
+
+                    let header_bb = self.new_block();
+                    let body_bb = self.new_block();
+                    let step_bb = self.new_block();
+                    let exit_bb = self.new_block();
+                    self.terminate(Terminator::Jump(header_bb));
+
+                    self.switch_to(header_bb);
+                    let idx_v = self.emit(IrType::I64, InstKind::LocalGet(idx_local), stmt.span);
+                    let lim_v = self.emit(IrType::I64, InstKind::LocalGet(len_local), stmt.span);
+                    let cond = self.emit(
+                        IrType::Bool,
+                        InstKind::IntCmp(CmpOp::Lt, idx_v, lim_v),
+                        stmt.span,
+                    );
+                    self.terminate(Terminator::Branch {
+                        cond,
+                        then_bb: body_bb,
+                        else_bb: exit_bb,
+                    });
+
+                    self.switch_to(body_bb);
+                    let cur_idx = self.emit(IrType::I64, InstKind::LocalGet(idx_local), var.span);
+                    let elem_v = self.emit(
+                        elem_ty.clone(),
+                        InstKind::VecGet {
+                            vec: col_ref,
+                            index: cur_idx,
+                        },
+                        var.span,
+                    );
+                    if let Some(&sym_id) = self.resolution.node_symbols.get(&stmt.id) {
+                        let var_local = self.alloc_local(
+                            var.name.clone(),
+                            elem_ty,
+                            false,
+                            false,
+                            var.span,
+                        );
+                        self.sym_to_local.insert(sym_id, var_local);
+                        self.emit(IrType::Unit, InstKind::LocalSet(var_local, elem_v), var.span);
+                    }
+                    self.loop_stack.push((step_bb, exit_bb));
+                    let _ = self.lower_block(body);
+                    if !self.is_current_terminated() {
+                        self.terminate(Terminator::Jump(step_bb));
+                    }
+                    self.loop_stack.pop();
+
+                    self.switch_to(step_bb);
+                    let idx2 = self.emit(IrType::I64, InstKind::LocalGet(idx_local), stmt.span);
+                    let one = self.emit(IrType::I64, InstKind::ConstInt(1), stmt.span);
+                    let next = self.emit(IrType::I64, InstKind::IntAdd(idx2, one), stmt.span);
+                    self.emit(IrType::Unit, InstKind::LocalSet(idx_local, next), stmt.span);
+                    self.terminate(Terminator::Jump(header_bb));
+
+                    self.switch_to(exit_bb);
+                }
+            },
             ast::StmtKind::Break => {
                 if let Some(&(_, break_bb)) = self.loop_stack.last() {
                     self.terminate(Terminator::Jump(break_bb));
@@ -1088,13 +1308,20 @@ impl<'a> FnLowerer<'a> {
                     return self.emit(IrType::Bool, InstKind::LocalGet(res_local), expr.span);
                 }
 
-                // String equality borrows its operands (never moves owned Strings!)
+                // String equality and concatenation borrow operands (never move owned Strings!)
                 let lhs_ir_ty = self.expr_ir_type(lhs.id);
-                if lhs_ir_ty == IrType::String && matches!(op, ast::BinaryOp::Eq | ast::BinaryOp::Ne) {
+                if lhs_ir_ty == IrType::String
+                    && matches!(op, ast::BinaryOp::Eq | ast::BinaryOp::Ne | ast::BinaryOp::Add)
+                {
                     let lv = self.lower_borrowed_base(lhs);
                     let rv = self.lower_borrowed_base(rhs);
                     return match op {
-                        ast::BinaryOp::Eq => self.emit(IrType::Bool, InstKind::StrEq(lv, rv), expr.span),
+                        ast::BinaryOp::Add => {
+                            self.emit(IrType::String, InstKind::StrConcat(lv, rv), expr.span)
+                        }
+                        ast::BinaryOp::Eq => {
+                            self.emit(IrType::Bool, InstKind::StrEq(lv, rv), expr.span)
+                        }
                         ast::BinaryOp::Ne => {
                             let eq = self.emit(IrType::Bool, InstKind::StrEq(lv, rv), expr.span);
                             self.emit(IrType::Bool, InstKind::BoolNot(eq), expr.span)
@@ -1260,6 +1487,22 @@ impl<'a> FnLowerer<'a> {
                                     expr.span,
                                 );
                             }
+                            ("Vec", "new") => {
+                                return self.emit(ir_ty, InstKind::VecNew(Vec::new()), expr.span);
+                            }
+                            ("Percentage", "new") => {
+                                return arg_vals[0];
+                            }
+                            ("DynamicMoney", "new") => {
+                                return self.emit(
+                                    IrType::DynamicMoney,
+                                    InstKind::MakeDynamicMoney {
+                                        currency: arg_vals[0],
+                                        amount: arg_vals[1],
+                                    },
+                                    expr.span,
+                                );
+                            }
                             ("Money", "new") => {
                                 let cur = match &ir_ty {
                                     IrType::Money(c) => c.clone(),
@@ -1402,6 +1645,305 @@ impl<'a> FnLowerer<'a> {
                         },
                         expr.span,
                     );
+                }
+
+                // Builtin methods on Vec, String, Percentage, and DynamicMoney (borrow receiver!)
+                let recv_velo_ty = self.checked.expr_types.get(&receiver.id).cloned();
+                let deref_velo_ty = match &recv_velo_ty {
+                    Some(Type::Ref { inner, .. }) => Some(inner.as_ref().clone()),
+                    other => other.clone(),
+                };
+                match deref_velo_ty {
+                    Some(Type::Vec(_)) => {
+                        let needs_mut = matches!(method.name.as_str(), "push" | "pop");
+                        let vec_ref = if needs_mut {
+                            self.lower_mut_borrowed_base(receiver)
+                        } else {
+                            self.lower_borrowed_base(receiver)
+                        };
+                        let arg_vals: Vec<ValueId> =
+                            args.iter().map(|a| self.lower_expr(a)).collect();
+                        return match method.name.as_str() {
+                            "len" => self.emit(IrType::I64, InstKind::VecLen(vec_ref), expr.span),
+                            "is_empty" => {
+                                let len =
+                                    self.emit(IrType::I64, InstKind::VecLen(vec_ref), expr.span);
+                                let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
+                                self.emit(
+                                    IrType::Bool,
+                                    InstKind::IntCmp(CmpOp::Eq, len, zero),
+                                    expr.span,
+                                )
+                            }
+                            "push" => self.emit(
+                                IrType::Unit,
+                                InstKind::VecPush {
+                                    vec: vec_ref,
+                                    value: arg_vals[0],
+                                },
+                                expr.span,
+                            ),
+                            "pop" => self.emit(ir_ty, InstKind::VecPop(vec_ref), expr.span),
+                            "get" => {
+                                let idx_v = arg_vals[0];
+                                let res_local = self.alloc_local(
+                                    "__vec_get".to_string(),
+                                    ir_ty.clone(),
+                                    true,
+                                    false,
+                                    expr.span,
+                                );
+                                let len =
+                                    self.emit(IrType::I64, InstKind::VecLen(vec_ref), expr.span);
+                                let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
+                                let ge0 = self.emit(
+                                    IrType::Bool,
+                                    InstKind::IntCmp(CmpOp::Ge, idx_v, zero),
+                                    expr.span,
+                                );
+                                let check_upper_bb = self.new_block();
+                                let in_bounds_bb = self.new_block();
+                                let oob_bb = self.new_block();
+                                let join_bb = self.new_block();
+                                self.terminate(Terminator::Branch {
+                                    cond: ge0,
+                                    then_bb: check_upper_bb,
+                                    else_bb: oob_bb,
+                                });
+                                self.switch_to(check_upper_bb);
+                                let lt = self.emit(
+                                    IrType::Bool,
+                                    InstKind::IntCmp(CmpOp::Lt, idx_v, len),
+                                    expr.span,
+                                );
+                                self.terminate(Terminator::Branch {
+                                    cond: lt,
+                                    then_bb: in_bounds_bb,
+                                    else_bb: oob_bb,
+                                });
+                                self.switch_to(in_bounds_bb);
+                                let elem_ty = match &ir_ty {
+                                    IrType::Option(e) => e.as_ref().clone(),
+                                    _ => IrType::Unit,
+                                };
+                                let ev = self.emit(
+                                    elem_ty,
+                                    InstKind::VecGet {
+                                        vec: vec_ref,
+                                        index: idx_v,
+                                    },
+                                    expr.span,
+                                );
+                                let some_v =
+                                    self.emit(ir_ty.clone(), InstKind::MakeSome(ev), expr.span);
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::LocalSet(res_local, some_v),
+                                    expr.span,
+                                );
+                                self.terminate(Terminator::Jump(join_bb));
+                                self.switch_to(oob_bb);
+                                let none_v =
+                                    self.emit(ir_ty.clone(), InstKind::MakeNone, expr.span);
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::LocalSet(res_local, none_v),
+                                    expr.span,
+                                );
+                                self.terminate(Terminator::Jump(join_bb));
+                                self.switch_to(join_bb);
+                                self.emit(ir_ty, InstKind::LocalGet(res_local), expr.span)
+                            }
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::String) => {
+                        let s_ref = self.lower_borrowed_base(receiver);
+                        return match method.name.as_str() {
+                            "len" => self.emit(IrType::I64, InstKind::StrLen(s_ref), expr.span),
+                            "is_empty" => {
+                                let len =
+                                    self.emit(IrType::I64, InstKind::StrLen(s_ref), expr.span);
+                                let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
+                                self.emit(
+                                    IrType::Bool,
+                                    InstKind::IntCmp(CmpOp::Eq, len, zero),
+                                    expr.span,
+                                )
+                            }
+                            "contains" => {
+                                let sub_ref = self.lower_borrowed_base(&args[0]);
+                                self.emit(
+                                    IrType::Bool,
+                                    InstKind::StrContains(s_ref, sub_ref),
+                                    expr.span,
+                                )
+                            }
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::Percentage) => {
+                        let pv = self.lower_expr(receiver);
+                        let arg_vals: Vec<ValueId> =
+                            args.iter().map(|a| self.lower_expr(a)).collect();
+                        return match method.name.as_str() {
+                            "value" => pv,
+                            "as_ratio" => {
+                                let hundred = self.emit(
+                                    IrType::Decimal,
+                                    InstKind::ConstDecimal(Decimal::from_i64(100)),
+                                    expr.span,
+                                );
+                                let r = self.emit(
+                                    IrType::Result(
+                                        Box::new(IrType::Decimal),
+                                        Box::new(IrType::DecimalError),
+                                    ),
+                                    InstKind::DecDivExact(pv, hundred),
+                                    expr.span,
+                                );
+                                self.emit(IrType::Decimal, InstKind::ResultUnwrap(r), expr.span)
+                            }
+                            "of" => {
+                                let hundred = self.emit(
+                                    IrType::Decimal,
+                                    InstKind::ConstDecimal(Decimal::from_i64(100)),
+                                    expr.span,
+                                );
+                                let r = self.emit(
+                                    IrType::Result(
+                                        Box::new(IrType::Decimal),
+                                        Box::new(IrType::DecimalError),
+                                    ),
+                                    InstKind::DecDivExact(pv, hundred),
+                                    expr.span,
+                                );
+                                let ratio = self.emit(
+                                    IrType::Decimal,
+                                    InstKind::ResultUnwrap(r),
+                                    expr.span,
+                                );
+                                let raw = self.emit(
+                                    IrType::Decimal,
+                                    InstKind::DecMul(arg_vals[0], ratio),
+                                    expr.span,
+                                );
+                                self.emit(
+                                    ir_ty,
+                                    InstKind::DecRound {
+                                        val: raw,
+                                        scale: arg_vals[1],
+                                        mode: arg_vals[2],
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::DynamicMoney) => {
+                        let dm_ref = self.lower_borrowed_base(receiver);
+                        return match method.name.as_str() {
+                            "currency" => self.emit(
+                                IrType::String,
+                                InstKind::DynamicMoneyCurrency(dm_ref),
+                                expr.span,
+                            ),
+                            "amount" => self.emit(
+                                IrType::Decimal,
+                                InstKind::DynamicMoneyAmount(dm_ref),
+                                expr.span,
+                            ),
+                            "add" | "sub" => {
+                                let other_ref = self.lower_borrowed_base(&args[0]);
+                                let c1 = self.emit(
+                                    IrType::String,
+                                    InstKind::DynamicMoneyCurrency(dm_ref),
+                                    expr.span,
+                                );
+                                let c2 = self.emit(
+                                    IrType::String,
+                                    InstKind::DynamicMoneyCurrency(other_ref),
+                                    expr.span,
+                                );
+                                let same =
+                                    self.emit(IrType::Bool, InstKind::StrEq(c1, c2), expr.span);
+                                let res_local = self.alloc_local(
+                                    "__dm_res".to_string(),
+                                    ir_ty.clone(),
+                                    true,
+                                    false,
+                                    expr.span,
+                                );
+                                let ok_bb = self.new_block();
+                                let err_bb = self.new_block();
+                                let join_bb = self.new_block();
+                                self.terminate(Terminator::Branch {
+                                    cond: same,
+                                    then_bb: ok_bb,
+                                    else_bb: err_bb,
+                                });
+                                self.switch_to(ok_bb);
+                                let a1 = self.emit(
+                                    IrType::Decimal,
+                                    InstKind::DynamicMoneyAmount(dm_ref),
+                                    expr.span,
+                                );
+                                let a2 = self.emit(
+                                    IrType::Decimal,
+                                    InstKind::DynamicMoneyAmount(other_ref),
+                                    expr.span,
+                                );
+                                let combined = if method.name == "add" {
+                                    self.emit(
+                                        IrType::Decimal,
+                                        InstKind::DecAdd(a1, a2),
+                                        expr.span,
+                                    )
+                                } else {
+                                    self.emit(
+                                        IrType::Decimal,
+                                        InstKind::DecSub(a1, a2),
+                                        expr.span,
+                                    )
+                                };
+                                let dm = self.emit(
+                                    IrType::DynamicMoney,
+                                    InstKind::MakeDynamicMoney {
+                                        currency: c1,
+                                        amount: combined,
+                                    },
+                                    expr.span,
+                                );
+                                let ok_v =
+                                    self.emit(ir_ty.clone(), InstKind::MakeOk(dm), expr.span);
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::LocalSet(res_local, ok_v),
+                                    expr.span,
+                                );
+                                self.terminate(Terminator::Jump(join_bb));
+                                self.switch_to(err_bb);
+                                let code = self.emit(
+                                    IrType::DecimalError,
+                                    InstKind::ConstError(AbiStatus::CurrencyMismatch as i32),
+                                    expr.span,
+                                );
+                                let err_v =
+                                    self.emit(ir_ty.clone(), InstKind::MakeErr(code), expr.span);
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::LocalSet(res_local, err_v),
+                                    expr.span,
+                                );
+                                self.terminate(Terminator::Jump(join_bb));
+                                self.switch_to(join_bb);
+                                self.emit(ir_ty, InstKind::LocalGet(res_local), expr.span)
+                            }
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    _ => {}
                 }
 
                 // Builtin methods: strictly left-to-right (receiver first, then args)
@@ -1592,6 +2134,22 @@ impl<'a> FnLowerer<'a> {
             ast::ExprKind::Tuple(elems) => {
                 let vals: Vec<ValueId> = elems.iter().map(|e| self.lower_expr(e)).collect();
                 self.emit(ir_ty, InstKind::TupleNew(vals), expr.span)
+            }
+            ast::ExprKind::ArrayLiteral(elems) => {
+                let vals: Vec<ValueId> = elems.iter().map(|e| self.lower_expr(e)).collect();
+                self.emit(ir_ty, InstKind::VecNew(vals), expr.span)
+            }
+            ast::ExprKind::Index { receiver, index } => {
+                let vec_ref = self.lower_borrowed_base(receiver);
+                let idx_v = self.lower_expr(index);
+                self.emit(
+                    ir_ty,
+                    InstKind::VecGet {
+                        vec: vec_ref,
+                        index: idx_v,
+                    },
+                    expr.span,
+                )
             }
             ast::ExprKind::Field { receiver, field } => {
                 let recv_ty = self.expr_ir_type(receiver.id);
@@ -1895,6 +2453,41 @@ impl<'a> FnLowerer<'a> {
         } else {
             self.emit(IrType::Unit, InstKind::ConstUnit, span)
         }
+    }
+
+    /// Borrows `receiver` mutably when it is a local or field path (used for `Vec::push`/`pop`).
+    fn lower_mut_borrowed_base(&mut self, receiver: &ast::Expr) -> ValueId {
+        if let Some((local, path)) = self.resolve_place_expr(receiver) {
+            let recv_ty = self.expr_ir_type(receiver.id);
+            let inner = match recv_ty {
+                IrType::Ref { inner, .. } => *inner,
+                other => other,
+            };
+            let ref_ty = IrType::Ref {
+                mutable: true,
+                inner: Box::new(inner),
+            };
+            if path.is_empty() {
+                return self.emit(
+                    ref_ty,
+                    InstKind::Borrow {
+                        local,
+                        mutable: true,
+                    },
+                    receiver.span,
+                );
+            }
+            return self.emit(
+                ref_ty,
+                InstKind::BorrowField {
+                    local,
+                    path,
+                    mutable: true,
+                },
+                receiver.span,
+            );
+        }
+        self.lower_expr(receiver)
     }
 
     /// Borrows `receiver` when it is a local or field path so reading a field does not
@@ -2321,28 +2914,183 @@ fn verify_inst(
                 }
             }
         }
-        InstKind::StrEq(a, b) => {
-            if let Some(ta) = require_val(func, *a, val_types, errors) {
-                let da = match ta {
+        InstKind::StrEq(a, b) | InstKind::StrConcat(a, b) | InstKind::StrContains(a, b) => {
+            for (label, v) in [("lhs", *a), ("rhs", *b)] {
+                if let Some(t) = require_val(func, v, val_types, errors) {
+                    let dt = match t {
+                        IrType::Ref { inner, .. } => inner.as_ref(),
+                        other => other,
+                    };
+                    if *dt != IrType::String {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!("string op {label} expected `str` or `&str`, found `{t}`"),
+                        });
+                    }
+                }
+            }
+        }
+        InstKind::StrLen(s) => {
+            if let Some(t) = require_val(func, *s, val_types, errors) {
+                let dt = match t {
                     IrType::Ref { inner, .. } => inner.as_ref(),
                     other => other,
                 };
-                if *da != IrType::String {
+                if *dt != IrType::String {
                     errors.push(IrVerifyError {
                         function: func.name.clone(),
-                        message: format!("str_eq lhs expected `str` or `&str`, found `{ta}`"),
+                        message: format!("str_len expected `str` or `&str`, found `{t}`"),
                     });
                 }
             }
-            if let Some(tb) = require_val(func, *b, val_types, errors) {
-                let db = match tb {
+        }
+        InstKind::VecNew(elems) => {
+            if let IrType::Vec(elem_ty) = &inst.ty {
+                for ev in elems {
+                    if let Some(vt) = require_val(func, *ev, val_types, errors)
+                        && vt != elem_ty.as_ref()
+                    {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "vec_new element mismatch: expected `{elem_ty}`, found `{vt}`"
+                            ),
+                        });
+                    }
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("vec_new result must be `vec<_>`, found `{}`", inst.ty),
+                });
+            }
+        }
+        InstKind::VecLen(v) | InstKind::VecPop(v) => {
+            if let Some(vt) = require_val(func, *v, val_types, errors) {
+                let deref = match vt {
                     IrType::Ref { inner, .. } => inner.as_ref(),
                     other => other,
                 };
-                if *db != IrType::String {
+                if !matches!(deref, IrType::Vec(_)) {
                     errors.push(IrVerifyError {
                         function: func.name.clone(),
-                        message: format!("str_eq rhs expected `str` or `&str`, found `{tb}`"),
+                        message: format!("vec op expected `vec<_>`, found `{vt}`"),
+                    });
+                }
+            }
+        }
+        InstKind::VecPush { vec, value } => {
+            if let Some(vt) = require_val(func, *vec, val_types, errors) {
+                let deref = match vt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if let IrType::Vec(elem_ty) = deref {
+                    if let Some(et) = require_val(func, *value, val_types, errors)
+                        && et != elem_ty.as_ref()
+                    {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "vec_push mismatch: expected `{elem_ty}`, found `{et}`"
+                            ),
+                        });
+                    }
+                } else {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("vec_push expected `vec<_>`, found `{vt}`"),
+                    });
+                }
+            }
+        }
+        InstKind::VecGet { vec, index } => {
+            if let Some(vt) = require_val(func, *vec, val_types, errors) {
+                let deref = match vt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                match deref {
+                    IrType::Vec(elem_ty) if elem_ty.as_ref() == &inst.ty => {}
+                    other => errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "vec_get mismatch: base `{other}`, result `{}`",
+                            inst.ty
+                        ),
+                    }),
+                }
+            }
+            if let Some(it) = require_val(func, *index, val_types, errors)
+                && *it != IrType::I64
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("vec_get index must be `i64`, found `{it}`"),
+                });
+            }
+        }
+        InstKind::VecSet { vec, index, value } => {
+            if let Some(vt) = require_val(func, *vec, val_types, errors) {
+                let deref = match vt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if let IrType::Vec(elem_ty) = deref {
+                    if let Some(et) = require_val(func, *value, val_types, errors)
+                        && et != elem_ty.as_ref()
+                    {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "vec_set mismatch: expected `{elem_ty}`, found `{et}`"
+                            ),
+                        });
+                    }
+                } else {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("vec_set expected `vec<_>`, found `{vt}`"),
+                    });
+                }
+            }
+            if let Some(it) = require_val(func, *index, val_types, errors)
+                && *it != IrType::I64
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("vec_set index must be `i64`, found `{it}`"),
+                });
+            }
+        }
+        InstKind::MakeDynamicMoney { currency, amount } => {
+            if let Some(ct) = require_val(func, *currency, val_types, errors)
+                && *ct != IrType::String
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("make_dynamic_money currency must be `str`, found `{ct}`"),
+                });
+            }
+            if let Some(at) = require_val(func, *amount, val_types, errors)
+                && !at.is_decimal_like()
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("make_dynamic_money amount must be decimal, found `{at}`"),
+                });
+            }
+        }
+        InstKind::DynamicMoneyCurrency(v) | InstKind::DynamicMoneyAmount(v) => {
+            if let Some(dt) = require_val(func, *v, val_types, errors) {
+                let deref = match dt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if *deref != IrType::DynamicMoney {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("dynamic_money op expected `dyn_money`, found `{dt}`"),
                     });
                 }
             }

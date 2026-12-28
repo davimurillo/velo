@@ -1,4 +1,4 @@
-# Recorrido del Lenguaje VELO (`v0.2.0-dev` — Verificado hasta M9)
+# Recorrido del Lenguaje VELO (`v0.2.0-dev` — Verificado hasta M10)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 
@@ -106,7 +106,36 @@ import billing::pricing { gross_usd }
 
 ---
 
-## 5. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
+## 5. Colecciones Seguras (`Vec<T>`), Bucles `for`, `String` Dinámico, `Percentage` y `DynamicMoney` (`VELO-SPEC-013`)
+
+- **`Vec<T>` con verificación obligatoria de límites:** Construye con `[a, b, c]` o `Vec::<T>::new()`, muta con `.push(v)`, `.pop()`, `v[i] = x` (requiere `let mut` / `&mut`), o consulta sin trap mediante `.get(i) -> Option<T>`. Cualquier `v[i]` fuera de rango detiene determinísticamente con `AbiStatus::IndexOutOfBounds (9)` en ambos backends (WASM y LLVM Nativo).
+- **Bucles `for` y protección contra invalidación de iteradores:** Soporta `for i in start..end` (rango semiabierto `[start, end)`) y `for item in col` / `for item in &col`. Mutar `col` dentro de `for item in col` se rechaza estáticamente (`E0403`).
+- **`String` dinámico, `Percentage` y `DynamicMoney`:**
+
+```velo
+let mut prices = [19.99, 5.50]
+prices.push(4.51)
+
+let mut subtotal = 0.00
+for p in &prices {
+    subtotal = subtotal + p
+}
+
+let code = "INV-" + "2026"
+assert(code.len() == 8 && code.contains("2026"))
+
+let vat = Percentage::new(18.0)
+let tax = vat.of(subtotal, 2, RoundingMode::HALF_EVEN)?
+
+let net = DynamicMoney::new("USD", subtotal)
+let gross = net.add(DynamicMoney::new("USD", tax))?
+// Sumar monedas distintas retorna Err (AbiStatus::CurrencyMismatch)
+assert(gross.add(DynamicMoney::new("EUR", 1.00)).is_err())
+```
+
+---
+
+## 6. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
 
 - **Inmutabilidad por defecto:** `let` es inmutable (`E0401`); usa `let mut` para mutar.
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).

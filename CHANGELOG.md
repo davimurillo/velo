@@ -6,6 +6,15 @@
 
 ## `v0.2.0-dev` (In Progress on `feature/VELO-02`)
 
+### M10 — Safe Collections (`Vec<T>`), `for` Loops, Dynamic `String`, `Percentage`, `DynamicMoney`, and `runtime/memory` (`VELO-SPEC-013`)
+- Added safe dynamic `Vec<T>` (`[a, b, c]`, `[]`, `Vec::<T>::new()`, `.push()`, `.pop()`, `.get()`, `.len()`, `.is_empty()`) with mandatory bounds-checked `v[i]` and `v[i] = x` trapping deterministically with `AbiStatus::IndexOutOfBounds (9)` in both WASM and LLVM Native.
+- Enforced Move ownership (`E0402`), strict mutability (`E0401`), and iterator-invalidation protection (`E0403` when mutating a vector during `for x in xs`) across primitives, structs, strings, and `DynamicMoney` elements.
+- Added `for i in start..end` half-open range loops and `for item in collection` iteration with full `break` and `continue` support, plus canonical `velo fmt` support for `..`, `[...]`, and `v[i]`.
+- Added dynamic `String` operations (`+` concatenation borrowing operands without moving, `.len()`, `.is_empty()`, `.contains()`).
+- Added exact `Percentage` (`Percentage::new`, `.value()`, `.as_ratio()`, `.of(amount, scale, mode)`) and runtime-currency-checked `DynamicMoney` (`DynamicMoney::new`, `.currency()`, `.amount()`, `.add()`, `.sub()` returning `Err` with `AbiStatus::CurrencyMismatch (6)` on mismatch).
+- Implemented `#![no_std]` zero-`unsafe` `runtime/memory` (`BumpArena<'a>`, `AllocError`, geometric `next_capacity`) and additive `VELO_ABI_V0_2` C-ABI vector/string primitives in `velo-rt-ffi`.
+- Verified with `AT-17a..d`, `examples/collections_and_for.velo`, and bit-for-bit WASM vs LLVM Native parity at `O0` and `O1` (84/84 workspace tests passing, 0 Clippy warnings).
+
 ### M9 — Multi-File Modules, `standard_library/core`, and `velo.lock` (`VELO-SPEC-012`)
 - Added `import` declarations: selective (`import std::math { abs_dec }`), qualified (`import billing::tax`), and aliased (`import std::finance as fin`).
 - Implemented multi-file `ModuleLoader` and collision-free AST linker preserving original `FileId`/`Span` locations across files.

@@ -52,6 +52,10 @@ path = "semantics/enums_option_match_acceptance.rs"
 name = "modules_acceptance"
 path = "integration/modules_stdlib_vpm_acceptance.rs"
 
+[[test]]
+name = "collections_acceptance"
+path = "semantics/collections_strings_for_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

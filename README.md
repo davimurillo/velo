@@ -2,17 +2,17 @@
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
-> **Status:** `v0.1.0` Verified · `v0.2.0-dev` in progress (`M7`, `M8`, `M9` `VERIFIED` · `M10–M11` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Status:** `v0.1.0` Verified · `v0.2.0-dev` in progress (`M7`, `M8`, `M9`, `M10` `VERIFIED` · `M11` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** is an independent, general-purpose, memory-safe, deterministic programming language with a **native 128-bit base-10 financial decimal engine** built directly into its compiler, Intermediate Representation (`VELO IR`), and modular runtime (`VELO_ABI_V0_2`).
 
 ---
 
-## Verified Capabilities (`v0.1.0` → `v0.2.0-dev` M7–M9)
+## Verified Capabilities (`v0.1.0` → `v0.2.0-dev` M7–M10)
 
 - **Native Financial Decimal Engine (`#![no_std]`, zero `Float64`):**
   - Exact base-10 literals by default (`0.1 + 0.2 == 0.3` at compile time and runtime).
-  - `Decimal` (38 significant base-10 digits), fixed `Decimal<P, S>`, all 6 rounding modes (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`), explicit division (`div_exact`, `div_round` — bare `/` is prohibited on decimals), strict overflow detection, and statically checked financial types (`Money<C>`, `Rate<From, To>`).
+  - `Decimal` (38 significant base-10 digits), fixed `Decimal<P, S>`, all 6 rounding modes (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`), explicit division (`div_exact`, `div_round` — bare `/` is prohibited on decimals), strict overflow detection, and semantic financial types (`Money<C>`, `Rate<From, To>`, `Percentage`, and runtime-guarded `DynamicMoney`).
 - **Domain Types & Exhaustive Pattern Matching (`M7`, `M8`):**
   - Nominal `struct`s, `impl` blocks (`Self`, associated functions, `self`, `&self`, `&mut self`), typed tuples (`.0`, chained `.0.1`), and inline flat value semantics without hidden aliasing.
   - Algebraic `enum`s (unit + multi-field payload ADTs), first-class `Option<T>` (`Some`, `None`, `.is_some()`, `.is_none()`, `.unwrap()` with `AbiStatus::UnwrapNone`, `.unwrap_or()`), exhaustive `match` (`E0310` on missing cases, `W0102` on unreachable arms), and exact UTF-8 byte equality (`==` / `!=`) on `String`.
@@ -21,14 +21,18 @@
   - Static missing-module (`E0204`), cycle detection (`E0205`), and strict `pub` privacy enforcement (`E0206`).
   - Pure-VELO `standard_library/core`: [`std::math`](standard_library/core/math.velo) and [`std::finance`](standard_library/core/finance.velo).
   - `velo.toml` manifest with SemVer + local `path` dependencies and deterministic `velo.lock` verified via FIPS 180-4 SHA-256 (`velo lock [--check]`).
+- **Safe Collections, `for` Loops, Dynamic `String` & Memory Core (`M10`):**
+  - Dynamic `Vec<T>` (`[a, b, c]`, `Vec::<T>::new()`, `.push()`, `.pop()`, `.get()`, `.len()`, `.is_empty()`) with mandatory bounds-checked `v[i]` / `v[i] = x` trapping deterministically with `AbiStatus::IndexOutOfBounds (9)`, plus Move ownership (`E0402`), mutability checks (`E0401`), and iterator-invalidation prevention (`E0403`).
+  - `for i in start..end` (half-open range with `break`/`continue`) and `for item in col` collection iteration.
+  - Dynamic `String` (`+` concatenation without moving operands, `.len()`, `.is_empty()`, `.contains()`), exact `Percentage`, runtime-checked `DynamicMoney` (`AbiStatus::CurrencyMismatch (6)`), and `#![no_std]` zero-`unsafe` `velo-rt-memory` (`BumpArena` + geometric growth).
 - **Memory Safety & Default-Deny Effects:**
   - Immutable by default (`let` vs `let mut`), zero implicit numeric conversions (`E0302`), strict left-to-right evaluation order, mandatory `Result<T, E>` handling (`W0101` + `?` early-return propagation + explicit `discard(...)`).
-  - CFG-based **Ownership & Borrowing Checker with NLL** (`E0402–E0404`) covering primitives, structs, enums, fields, and methods.
+  - CFG-based **Ownership & Borrowing Checker with NLL** (`E0402–E0404`) covering primitives, structs, enums, vectors, fields, and methods.
   - Transitive **Default-Deny Effect Analyzer** (`E0501–E0502`) across functions, methods, and modules, with profiles (`easy`, `pro`, `systems`).
 - **Dual Official Backends with Bit-for-Bit Parity:**
   - `wasm32-wasi` *(default)*: standalone ~5 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` exports ready for browser HTML/JS (see [`examples/web/`](examples/web/index.html)).
   - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_2` `0x0000_0200` over `#![no_std]` `velo-rt-decimal`).
-- **Zero Third-Party Rust Crates** across all 24 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **77/77** workspace tests passing, 0 Clippy warnings).
+- **Zero Third-Party Rust Crates** across all 24 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **84/84** workspace tests passing, 0 Clippy warnings).
 
 ---
 
@@ -57,11 +61,13 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run examples/structs_and_impl.velo
 ./target/debug/velo run examples/enums_and_match.velo
 ./target/debug/velo run examples/stdlib_finance.velo
+./target/debug/velo run examples/collections_and_for.velo
 
 # Run the exact same programs natively via LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
 ./target/debug/velo run --target native examples/enums_and_match.velo
 ./target/debug/velo run --target native examples/stdlib_finance.velo
+./target/debug/velo run --target native examples/collections_and_for.velo
 ```
 
 ### Browser HTML + WebAssembly Demo
