@@ -28,6 +28,7 @@ fn parity_all_reference_examples_wasm_vs_llvm_native() {
         "examples/collections_and_for.velo",
         "examples/generics_and_traits.velo",
         "examples/closures_and_slices.velo",
+        "examples/hashmap_and_text.velo",
     ] {
         let src = fs::read_to_string(root.join(rel)).expect("read example");
         for opt_level in [OptLevel::O0, OptLevel::O1] {

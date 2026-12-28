@@ -18,8 +18,8 @@ const IO_NWRITTEN: i32 = 0x0008;
 const IO_NL_BYTE: i32 = 0x0010;
 const FMT_BUF: i32 = 0x0020;
 
-const S0: i32 = 0x0100;
-const S1: i32 = 0x0140;
+pub(crate) const S0: i32 = 0x0100;
+pub(crate) const S1: i32 = 0x0140;
 const S2: i32 = 0x0180;
 const S3: i32 = 0x01C0;
 const S4: i32 = 0x0200;
@@ -48,6 +48,24 @@ pub struct RuntimeFuncs {
     pub str_eq: u32,
     pub str_concat: u32,
     pub str_contains: u32,
+    pub str_trim: u32,
+    pub str_starts_with: u32,
+    pub str_ends_with: u32,
+    pub str_to_upper: u32,
+    pub str_to_lower: u32,
+    pub str_split: u32,
+    pub dec_parse: u32,
+    pub i64_parse: u32,
+    pub map_hash_key: u32,
+    pub map_eq_key: u32,
+    pub map_new: u32,
+    pub map_rehash: u32,
+    pub map_find_entry: u32,
+    pub map_insert_slot: u32,
+    pub map_get_val_ptr: u32,
+    pub map_remove_val_ptr: u32,
+    pub map_keys: u32,
+    pub map_values: u32,
     pub vec_new: u32,
     pub vec_ensure_cap: u32,
     pub vec_elem_ptr: u32,
@@ -162,6 +180,30 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
         str_eq: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
         str_concat: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I64]),
         str_contains: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
+        str_trim: module.reserve_func(vec![ValType::I64], vec![ValType::I64]),
+        str_starts_with: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
+        str_ends_with: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
+        str_to_upper: module.reserve_func(vec![ValType::I64], vec![ValType::I64]),
+        str_to_lower: module.reserve_func(vec![ValType::I64], vec![ValType::I64]),
+        str_split: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
+        dec_parse: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
+        i64_parse: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
+        map_hash_key: module.reserve_func(vec![ValType::I32, ValType::I64], vec![ValType::I64]),
+        map_eq_key: module.reserve_func(
+            vec![ValType::I32, ValType::I64, ValType::I64],
+            vec![ValType::I32],
+        ),
+        map_new: module.reserve_func(vec![ValType::I32, ValType::I32], vec![ValType::I32]),
+        map_rehash: module.reserve_func(vec![ValType::I32], vec![]),
+        map_find_entry: module.reserve_func(vec![ValType::I32, ValType::I64], vec![ValType::I32]),
+        map_insert_slot: module.reserve_func(vec![ValType::I32, ValType::I64], vec![ValType::I32]),
+        map_get_val_ptr: module.reserve_func(vec![ValType::I32, ValType::I64], vec![ValType::I32]),
+        map_remove_val_ptr: module.reserve_func(
+            vec![ValType::I32, ValType::I64],
+            vec![ValType::I32],
+        ),
+        map_keys: module.reserve_func(vec![ValType::I32, ValType::I32], vec![ValType::I32]),
+        map_values: module.reserve_func(vec![ValType::I32], vec![ValType::I32]),
         vec_new: module.reserve_func(vec![ValType::I32, ValType::I32], vec![ValType::I32]),
         vec_ensure_cap: module.reserve_func(vec![ValType::I32, ValType::I32], vec![]),
         vec_elem_ptr: module.reserve_func(vec![ValType::I32, ValType::I64], vec![ValType::I32]),
@@ -266,6 +308,7 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
     build_dec_round(module, &rt);
 
     build_res_helpers(module, &rt);
+    crate::wasm_m14_runtime::emit_m14_runtime(module, &rt);
 
     rt
 }

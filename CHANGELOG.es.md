@@ -6,6 +6,14 @@
 
 ## `v0.3.0-dev` (En progreso en `feature/VELO-03`)
 
+### M14 — `HashMap<K, V>` Determinista, Primitivas de `String`, Parsing Seguro y `std::text` (`VELO-SPEC-017`)
+- Se añadió la colección determinista `HashMap<K, V>` con preservación del orden de inserción (`HashMap::<K, V>::new()`, `HashMap::new()`, `.insert()`, `.get()`, `.contains_key()`, `.remove()`, `.len()`, `.is_empty()`, `.keys()`, `.values()`) en tipos, resolver, monomorfizador, semántica (`E0313` para claves no soportadas), VELO IR + verificador, runtime WASM (`wasm_m14_runtime.rs`) y runtime LLVM `VELO_ABI_V0_3` (`runtime/ffi`).
+- Se implementó hashing FNV-1a de 64 bits e igualdad idénticos en ambos backends sobre `String`, `Int64`, `Bool` y `Decimal` normalizado canónicamente (`1.0 == 1.00`), con rehash geométrico y compactación preservando el orden de inserción.
+- Se añadieron primitivas deterministas de `String` (`.trim()`, `.starts_with()`, `.ends_with()`, `.to_upper()`, `.to_lower()`, `.split()`) prestando operandos sin moverlos, además de `Decimal::parse(s)` e `Int64::parse(s)` retornando `Result<T, Error>` con `AbiStatus::InvalidFormat (5)` y `AbiStatus::Overflow (1)`.
+- Se creó `standard_library/core/text.velo` en VELO puro (`std::text`: `parse_decimal`, `parse_i64`, `is_blank`, `normalize_code`, `join`, `split_csv_line`, `parse_decimal_csv`).
+- Se reforzó el análisis de liveness NLL en `compiler/ownership/src/lib.rs` para registrar lecturas vía `Borrow`/`BorrowField` sobre locales de referencia (cerrando conflictos `E0403` en llamadas de método sobre `&HashMap`/`&Vec`).
+- Verificado con `AT-21a..d`, `examples/hashmap_and_text.velo` y paridad bit-a-bit WASM vs LLVM Nativo en `O0` y `O1` (**101/101** pruebas del workspace en verde, 0 advertencias de Clippy).
+
 ### M13 — Funciones de Primera Clase, Closures, Combinadores y Slices Seguros `&[T]` (`VELO-SPEC-016`)
 - Se añadieron `TokenKind::Pipe` (`|`), tipos slice inmutables `&[T]`, tipos de función `fn(P1, ...) -> R`, sub-rangos `v[a..b]` / `s[a..b]` y literales *closure* (`|x| ...`, `|a: T, b: U| -> R { ... }`, `|| ...`) en lexer, parser, enlazador de módulos, monomorfizador, resolver (con captura libre incluyendo closures anidados) y verificador semántico.
 - Se implementaron slices inmutables seguros (`&[T]`, `v.as_slice()`, `.len()`, `.is_empty()`, `.get()`, `s[i]`, `s[a..b]`, `for x in s`) con verificación obligatoria de límites que detiene determinísticamente con `AbiStatus::IndexOutOfBounds (9)` en ambos backends y procedencia de préstamos CFG/NLL (`E0403` ante mutación en conflicto, `E0404` ante retorno colgante).

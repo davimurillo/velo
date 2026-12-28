@@ -1,0 +1,51 @@
+// VELO Standard Library — `std::text` (VELO-SPEC-017)
+// Pure deterministic text helpers and safe explicit numeric parsing (`Result<T, Error>`).
+
+pub fn parse_decimal(input: String) -> Result<Decimal, Error> {
+    let cleaned = input.trim()
+    return Decimal::parse(cleaned)
+}
+
+pub fn parse_i64(input: String) -> Result<Int64, Error> {
+    let cleaned = input.trim()
+    return Int64::parse(cleaned)
+}
+
+pub fn is_blank(s: String) -> Bool {
+    return s.trim().is_empty()
+}
+
+pub fn normalize_code(s: String) -> String {
+    return s.trim().to_upper()
+}
+
+pub fn join(parts: &[String], sep: String) -> String {
+    let mut out = ""
+    let mut i = 0
+    let n = parts.len()
+    while i < n {
+        if i > 0 {
+            out = out + sep
+        }
+        out = out + parts[i]
+        i = i + 1
+    }
+    return out
+}
+
+pub fn split_csv_line(line: String) -> Vec<String> {
+    return line.split(",").map(|field| field.trim())
+}
+
+pub fn parse_decimal_csv(line: String) -> Result<Vec<Decimal>, Error> {
+    let mut out = Vec::<Decimal>::new()
+    if line.trim().is_empty() {
+        return Ok(out)
+    }
+    let fields = split_csv_line(line)
+    for field in fields {
+        let val = parse_decimal(field)?
+        out.push(val)
+    }
+    return Ok(out)
+}

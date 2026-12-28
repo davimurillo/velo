@@ -483,3 +483,564 @@ pub unsafe extern "C" fn velo_abi_v0_3_slice_elem_ptr(
     }
     unsafe { data.add((idx as usize) * (elem_size as usize)) }
 }
+
+// ============================================================================
+// VELO_ABI_V0_3: Deterministic String Ops, Safe Parsing & HashMap<K, V> (M14)
+// ============================================================================
+
+unsafe fn raw_bytes<'a>(ptr: *const u8, len: u64) -> &'a [u8] {
+    if len == 0 || ptr.is_null() {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(ptr, len as usize) }
+    }
+}
+
+fn leak_abi_str(buf: Vec<u8>) -> AbiStr {
+    let len = buf.len() as u64;
+    let leaked = Box::leak(buf.into_boxed_slice());
+    AbiStr {
+        ptr: leaked.as_ptr(),
+        len,
+    }
+}
+
+fn is_ascii_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_str_trim(p: *const u8, l: u64, out: *mut AbiStr) {
+    let s = unsafe { raw_bytes(p, l) };
+    let mut start = 0usize;
+    let mut end = s.len();
+    while start < end && is_ascii_ws(s[start]) {
+        start += 1;
+    }
+    while end > start && is_ascii_ws(s[end - 1]) {
+        end -= 1;
+    }
+    let slice_len = (end - start) as u64;
+    let slice_ptr = if slice_len == 0 {
+        p
+    } else {
+        unsafe { p.add(start) }
+    };
+    unsafe {
+        *out = AbiStr {
+            ptr: slice_ptr,
+            len: slice_len,
+        };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_str_starts_with(
+    hp: *const u8,
+    hl: u64,
+    pp: *const u8,
+    pl: u64,
+) -> i32 {
+    let hay = unsafe { raw_bytes(hp, hl) };
+    let pre = unsafe { raw_bytes(pp, pl) };
+    if hay.starts_with(pre) { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_str_ends_with(
+    hp: *const u8,
+    hl: u64,
+    sp: *const u8,
+    sl: u64,
+) -> i32 {
+    let hay = unsafe { raw_bytes(hp, hl) };
+    let suf = unsafe { raw_bytes(sp, sl) };
+    if hay.ends_with(suf) { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_str_to_upper(p: *const u8, l: u64, out: *mut AbiStr) {
+    let s = unsafe { raw_bytes(p, l) };
+    let buf: Vec<u8> = s.iter().map(|&b| b.to_ascii_uppercase()).collect();
+    unsafe {
+        *out = leak_abi_str(buf);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_str_to_lower(p: *const u8, l: u64, out: *mut AbiStr) {
+    let s = unsafe { raw_bytes(p, l) };
+    let buf: Vec<u8> = s.iter().map(|&b| b.to_ascii_lowercase()).collect();
+    unsafe {
+        *out = leak_abi_str(buf);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_str_split(
+    hp: *const u8,
+    hl: u64,
+    sp: *const u8,
+    sl: u64,
+) -> *mut AbiVec {
+    let hay = unsafe { raw_bytes(hp, hl) };
+    let sep = unsafe { raw_bytes(sp, sl) };
+    let vec_ptr = velo_abi_v0_2_vec_new(std::mem::size_of::<AbiStr>() as i64, 4);
+    if sep.is_empty() {
+        let item = AbiStr { ptr: hp, len: hl };
+        unsafe {
+            velo_abi_v0_2_vec_push(vec_ptr, (&item as *const AbiStr).cast::<u8>());
+        }
+        return vec_ptr;
+    }
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    while i + sep.len() <= hay.len() {
+        if &hay[i..i + sep.len()] == sep {
+            let seg_len = (i - seg_start) as u64;
+            let seg_ptr = if seg_len == 0 {
+                hp
+            } else {
+                unsafe { hp.add(seg_start) }
+            };
+            let item = AbiStr {
+                ptr: seg_ptr,
+                len: seg_len,
+            };
+            unsafe {
+                velo_abi_v0_2_vec_push(vec_ptr, (&item as *const AbiStr).cast::<u8>());
+            }
+            i += sep.len();
+            seg_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    let tail_len = (hay.len() - seg_start) as u64;
+    let tail_ptr = if tail_len == 0 {
+        hp
+    } else {
+        unsafe { hp.add(seg_start) }
+    };
+    let tail = AbiStr {
+        ptr: tail_ptr,
+        len: tail_len,
+    };
+    unsafe {
+        velo_abi_v0_2_vec_push(vec_ptr, (&tail as *const AbiStr).cast::<u8>());
+    }
+    vec_ptr
+}
+
+fn is_strict_decimal_syntax(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut i = 0usize;
+    if matches!(bytes[0], b'+' | b'-') {
+        i = 1;
+    }
+    if i >= bytes.len() {
+        return false;
+    }
+    let mut int_digits = 0usize;
+    let mut frac_digits = 0usize;
+    let mut seen_dot = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            if seen_dot {
+                frac_digits += 1;
+            } else {
+                int_digits += 1;
+            }
+        } else if b == b'.' && !seen_dot {
+            if int_digits == 0 {
+                return false;
+            }
+            seen_dot = true;
+        } else {
+            return false;
+        }
+        i += 1;
+    }
+    int_digits > 0 && (!seen_dot || frac_digits > 0)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_dec_parse(
+    p: *const u8,
+    l: u64,
+    out: *mut AbiDecimalResult,
+) {
+    let bytes = unsafe { raw_bytes(p, l) };
+    if !is_strict_decimal_syntax(bytes) {
+        write_dec_result(Err(DecimalError::InvalidFormat), out);
+        return;
+    }
+    let Ok(s) = std::str::from_utf8(bytes) else {
+        write_dec_result(Err(DecimalError::InvalidFormat), out);
+        return;
+    };
+    write_dec_result(Decimal::parse_str(s), out);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_i64_parse(p: *const u8, l: u64, out: *mut AbiResult) {
+    let bytes = unsafe { raw_bytes(p, l) };
+    if bytes.is_empty() {
+        unsafe {
+            *out = AbiResult {
+                tag: 1,
+                status: AbiStatus::InvalidFormat as u32,
+                payload: 0,
+            };
+        }
+        return;
+    }
+    let mut i = 0usize;
+    let neg = match bytes[0] {
+        b'-' => {
+            i = 1;
+            true
+        }
+        b'+' => {
+            i = 1;
+            false
+        }
+        _ => false,
+    };
+    if i >= bytes.len() {
+        unsafe {
+            *out = AbiResult {
+                tag: 1,
+                status: AbiStatus::InvalidFormat as u32,
+                payload: 0,
+            };
+        }
+        return;
+    }
+    let limit: u64 = if neg {
+        (i64::MAX as u64) + 1
+    } else {
+        i64::MAX as u64
+    };
+    let max_div10 = limit / 10;
+    let max_rem10 = limit % 10;
+    let mut acc: u64 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !b.is_ascii_digit() {
+            unsafe {
+                *out = AbiResult {
+                    tag: 1,
+                    status: AbiStatus::InvalidFormat as u32,
+                    payload: 0,
+                };
+            }
+            return;
+        }
+        let d = (b - b'0') as u64;
+        if acc > max_div10 || (acc == max_div10 && d > max_rem10) {
+            unsafe {
+                *out = AbiResult {
+                    tag: 1,
+                    status: AbiStatus::Overflow as u32,
+                    payload: 0,
+                };
+            }
+            return;
+        }
+        acc = acc * 10 + d;
+        i += 1;
+    }
+    let signed_bits = if neg { 0u64.wrapping_sub(acc) } else { acc };
+    unsafe {
+        *out = AbiResult {
+            tag: 0,
+            status: 0,
+            payload: signed_bits,
+        };
+    }
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+unsafe fn hash_map_key(key_kind: i32, key_ptr: *const u8) -> u64 {
+    match key_kind {
+        0 => {
+            // String (`AbiStr`)
+            let s = unsafe { *(key_ptr.cast::<AbiStr>()) };
+            let bytes = unsafe { raw_bytes(s.ptr, s.len) };
+            fnv1a_update(FNV_OFFSET, bytes)
+        }
+        1 => {
+            // Int64
+            let v = unsafe { *(key_ptr.cast::<i64>()) };
+            fnv1a_update(FNV_OFFSET, &v.to_le_bytes())
+        }
+        2 => {
+            // Bool (i32)
+            let v = unsafe { *(key_ptr.cast::<i32>()) };
+            fnv1a_update(FNV_OFFSET, &[if v != 0 { 1u8 } else { 0u8 }])
+        }
+        3 => {
+            // Decimal (`AbiDecimal`, canonical normalized value so 1.0 == 1.00)
+            let d = unsafe { *(key_ptr.cast::<AbiDecimal>()) }.to_decimal();
+            let (mut neg, mut mag, mut scale) = d.into_sign_magnitude();
+            if mag == 0 {
+                neg = false;
+                scale = 0;
+            } else {
+                while scale > 0 && mag.is_multiple_of(10) {
+                    mag /= 10;
+                    scale -= 1;
+                }
+            }
+            let h = fnv1a_update(FNV_OFFSET, &[if neg { 1u8 } else { 0u8 }, scale]);
+            fnv1a_update(h, &mag.to_le_bytes())
+        }
+        _ => FNV_OFFSET,
+    }
+}
+
+unsafe fn eq_map_key(key_kind: i32, a_ptr: *const u8, b_ptr: *const u8) -> bool {
+    match key_kind {
+        0 => {
+            let sa = unsafe { *(a_ptr.cast::<AbiStr>()) };
+            let sb = unsafe { *(b_ptr.cast::<AbiStr>()) };
+            let ba = unsafe { raw_bytes(sa.ptr, sa.len) };
+            let bb = unsafe { raw_bytes(sb.ptr, sb.len) };
+            ba == bb
+        }
+        1 => unsafe { *(a_ptr.cast::<i64>()) == *(b_ptr.cast::<i64>()) },
+        2 => unsafe { (*(a_ptr.cast::<i32>()) != 0) == (*(b_ptr.cast::<i32>()) != 0) },
+        3 => {
+            let da = unsafe { *(a_ptr.cast::<AbiDecimal>()) }.to_decimal();
+            let db = unsafe { *(b_ptr.cast::<AbiDecimal>()) }.to_decimal();
+            da.cmp_exact(db) == std::cmp::Ordering::Equal
+        }
+        _ => false,
+    }
+}
+
+#[derive(Debug)]
+struct MapEntry {
+    alive: bool,
+    key: Vec<u8>,
+    val: Vec<u8>,
+}
+
+/// Deterministic insertion-ordered open-addressing `HashMap<K, V>` (`VELO_ABI_V0_3`).
+#[derive(Debug)]
+pub struct AbiHashMap {
+    key_kind: i32,
+    key_size: usize,
+    val_size: usize,
+    buckets: Vec<i32>, // -1 = empty, -2 = tombstone, >= 0 = entry index
+    entries: Vec<MapEntry>,
+    live_count: usize,
+    used_buckets: usize,
+}
+
+impl AbiHashMap {
+    fn rehash(&mut self) {
+        let mut new_entries = Vec::with_capacity(self.live_count);
+        for e in self.entries.drain(..) {
+            if e.alive {
+                new_entries.push(e);
+            }
+        }
+        self.entries = new_entries;
+        let new_cap = if self.live_count * 2 >= self.buckets.len() {
+            (self.buckets.len() * 2).max(8)
+        } else {
+            self.buckets.len().max(8)
+        };
+        self.buckets = vec![-1; new_cap];
+        self.used_buckets = 0;
+        let mask = new_cap - 1;
+        for (idx, e) in self.entries.iter().enumerate() {
+            let h = unsafe { hash_map_key(self.key_kind, e.key.as_ptr()) };
+            let mut slot = (h as usize) & mask;
+            while self.buckets[slot] >= 0 {
+                slot = (slot + 1) & mask;
+            }
+            self.buckets[slot] = idx as i32;
+            self.used_buckets += 1;
+        }
+    }
+
+    unsafe fn find_slot(&self, key_ptr: *const u8) -> Option<(usize, usize)> {
+        let h = unsafe { hash_map_key(self.key_kind, key_ptr) };
+        let mask = self.buckets.len() - 1;
+        let mut slot = (h as usize) & mask;
+        loop {
+            let state = self.buckets[slot];
+            if state == -1 {
+                return None;
+            }
+            if state >= 0 {
+                let eidx = state as usize;
+                let entry = &self.entries[eidx];
+                if entry.alive && unsafe { eq_map_key(self.key_kind, entry.key.as_ptr(), key_ptr) }
+                {
+                    return Some((slot, eidx));
+                }
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn velo_abi_v0_3_map_new(
+    key_kind: i32,
+    key_size: i64,
+    val_size: i64,
+) -> *mut AbiHashMap {
+    Box::into_raw(Box::new(AbiHashMap {
+        key_kind,
+        key_size: key_size.max(1) as usize,
+        val_size: val_size.max(1) as usize,
+        buckets: vec![-1; 8],
+        entries: Vec::new(),
+        live_count: 0,
+        used_buckets: 0,
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_map_len(m: *const AbiHashMap) -> i64 {
+    unsafe { (*m).live_count as i64 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_map_insert(
+    m: *mut AbiHashMap,
+    key_ptr: *const u8,
+    val_ptr: *const u8,
+) {
+    let map = unsafe { &mut *m };
+    if (map.used_buckets + 1) * 10 >= map.buckets.len() * 7 {
+        map.rehash();
+    }
+    let h = unsafe { hash_map_key(map.key_kind, key_ptr) };
+    let mask = map.buckets.len() - 1;
+    let mut slot = (h as usize) & mask;
+    let mut first_tomb: Option<usize> = None;
+    loop {
+        let state = map.buckets[slot];
+        if state == -1 {
+            let target_slot = first_tomb.unwrap_or(slot);
+            if first_tomb.is_none() {
+                map.used_buckets += 1;
+            }
+            let eidx = map.entries.len();
+            let kbytes = unsafe { slice::from_raw_parts(key_ptr, map.key_size) }.to_vec();
+            let vbytes = unsafe { slice::from_raw_parts(val_ptr, map.val_size) }.to_vec();
+            map.entries.push(MapEntry {
+                alive: true,
+                key: kbytes,
+                val: vbytes,
+            });
+            map.buckets[target_slot] = eidx as i32;
+            map.live_count += 1;
+            return;
+        }
+        if state == -2 {
+            if first_tomb.is_none() {
+                first_tomb = Some(slot);
+            }
+        } else {
+            let eidx = state as usize;
+            if map.entries[eidx].alive
+                && unsafe { eq_map_key(map.key_kind, map.entries[eidx].key.as_ptr(), key_ptr) }
+            {
+                let vbytes = unsafe { slice::from_raw_parts(val_ptr, map.val_size) };
+                map.entries[eidx].val.copy_from_slice(vbytes);
+                return;
+            }
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_map_get_ptr(
+    m: *const AbiHashMap,
+    key_ptr: *const u8,
+) -> *const u8 {
+    let map = unsafe { &*m };
+    if let Some((_, eidx)) = unsafe { map.find_slot(key_ptr) } {
+        map.entries[eidx].val.as_ptr()
+    } else {
+        std::ptr::null()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_map_contains(
+    m: *const AbiHashMap,
+    key_ptr: *const u8,
+) -> i32 {
+    let map = unsafe { &*m };
+    if unsafe { map.find_slot(key_ptr) }.is_some() {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_map_remove_ptr(
+    m: *mut AbiHashMap,
+    key_ptr: *const u8,
+) -> *const u8 {
+    let map = unsafe { &mut *m };
+    if let Some((slot, eidx)) = unsafe { map.find_slot(key_ptr) } {
+        map.entries[eidx].alive = false;
+        map.buckets[slot] = -2;
+        map.live_count -= 1;
+        map.entries[eidx].val.as_ptr()
+    } else {
+        std::ptr::null()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_map_keys(m: *const AbiHashMap) -> *mut AbiVec {
+    let map = unsafe { &*m };
+    let vec_ptr = velo_abi_v0_2_vec_new(map.key_size as i64, map.live_count.max(4) as i64);
+    for e in &map.entries {
+        if e.alive {
+            unsafe {
+                velo_abi_v0_2_vec_push(vec_ptr, e.key.as_ptr());
+            }
+        }
+    }
+    vec_ptr
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_3_map_values(m: *const AbiHashMap) -> *mut AbiVec {
+    let map = unsafe { &*m };
+    let vec_ptr = velo_abi_v0_2_vec_new(map.val_size as i64, map.live_count.max(4) as i64);
+    for e in &map.entries {
+        if e.alive {
+            unsafe {
+                velo_abi_v0_2_vec_push(vec_ptr, e.val.as_ptr());
+            }
+        }
+    }
+    vec_ptr
+}

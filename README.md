@@ -2,13 +2,13 @@
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
-> **Status:** `v0.2.0` Verified · `v0.3.0-dev` in progress (`M12–M13` `VERIFIED` · `M14–M16` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Status:** `v0.2.0` Verified · `v0.3.0-dev` in progress (`M12–M14` `VERIFIED` · `M15–M16` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** is an independent, general-purpose, memory-safe, deterministic programming language with a **native 128-bit base-10 financial decimal engine** built directly into its compiler, Intermediate Representation (`VELO IR`), and modular runtime (`VELO_ABI_V0_3`).
 
 ---
 
-## Verified Capabilities (`v0.2.0` → `v0.3.0-dev` M13)
+## Verified Capabilities (`v0.2.0` → `v0.3.0-dev` M14)
 
 - **Native Financial Decimal Engine (`#![no_std]`, zero `Float64`):**
   - Exact base-10 literals by default (`0.1 + 0.2 == 0.3` at compile time and runtime).
@@ -19,7 +19,7 @@
 - **Multi-File Modules, Standard Library & Reproducible VPM (`M9`):**
   - Explicit `import` syntax (selective `import std::math { abs_dec }`, qualified `import billing::tax`, and aliased `import std::finance as fin`).
   - Static missing-module (`E0204`), cycle detection (`E0205`), and strict `pub` privacy enforcement (`E0206`).
-  - Pure-VELO `standard_library/core`: [`std::math`](standard_library/core/math.velo) and [`std::finance`](standard_library/core/finance.velo).
+  - Pure-VELO `standard_library/core`: [`std::math`](standard_library/core/math.velo), [`std::finance`](standard_library/core/finance.velo), and [`std::text`](standard_library/core/text.velo).
   - `velo.toml` manifest with SemVer + local `path` dependencies and deterministic `velo.lock` verified via FIPS 180-4 SHA-256 (`velo lock [--check]`).
 - **Safe Collections, `for` Loops, Dynamic `String` & Memory Core (`M10`):**
   - Dynamic `Vec<T>` (`[a, b, c]`, `Vec::<T>::new()`, `.push()`, `.pop()`, `.get()`, `.len()`, `.is_empty()`) with mandatory bounds-checked `v[i]` / `v[i] = x` trapping deterministically with `AbiStatus::IndexOutOfBounds (9)`, plus Move ownership (`E0402`), mutability checks (`E0401`), and iterator-invalidation prevention (`E0403`).
@@ -37,6 +37,9 @@
   - Uniform `fn(P1, ...) -> R` function values (named functions and by-value capturing closures `|x| ...` / `|| ...`, including nested and returned closures) lowered to WASM 1.0 `funcref` tables (`call_indirect`) and LLVM `{ ptr, ptr }` (`%VeloFn`) with `VELO_ABI_V0_3`.
   - Functional collection combinators (`.filter()`, `.map()`, `.fold()`) over both `Vec<T>` and `&[T]` preserving left-to-right determinism, Move ownership (`E0402`), capture safety (`E0312` forbids capturing references/slices), and Default-Deny closure purity (`E0501`).
   - Zero-copy bounds-checked immutable slices (`&[T]`, `v[a..b]`, `s[a..b]`, `v.as_slice()`, `.get()`, `for x in s`) trapping deterministically with `AbiStatus::IndexOutOfBounds (9)` and checked by NLL borrow provenance (`E0403`/`E0404`).
+- **Deterministic `HashMap<K, V>`, Text Primitives, Safe Parsing & `std::text` (`M14`, `VELO-SPEC-017`):**
+  - Insertion-ordered open-addressing `HashMap<K, V>` using FNV-1a 64-bit hashing across `String`, `Int64`, `Bool`, and canonical `Decimal` keys (`1.0 == 1.00`), storing arbitrary value types `V` with static key validation (`E0313`), Move ownership (`E0401`–`E0403`), and deterministic `.keys()` / `.values()` across WASM and LLVM Native.
+  - Deterministic `String` primitives (`.trim()`, `.starts_with()`, `.ends_with()`, `.to_upper()`, `.to_lower()`, `.split()`), strict explicit parsing (`Decimal::parse` / `Int64::parse -> Result<T, Error>` with `AbiStatus::InvalidFormat (5)` and `Overflow (1)`), and pure-VELO [`std::text`](standard_library/core/text.velo) (`parse_decimal`, `parse_i64`, `is_blank`, `normalize_code`, `join`, `split_csv_line`, `parse_decimal_csv`).
 - **Level-1 Universal Interoperability (`M11`, `VELO-SPEC-014`):**
   - Bidirectional `extern "C"` imports (`extern "C" { ... }`) and unmangled exports (`pub extern "C" fn ...`) with strict FFI boundary type validation (`E0601`, `E0602`).
   - Default-Deny `ffi.unsafe` effect enforced across callers (`E0501`) and restricted exclusively to `--profile systems` (`E0502`).
@@ -44,7 +47,7 @@
 - **Dual Official Backends with Bit-for-Bit Parity:**
   - `wasm32-wasi` *(default)*: standalone ~5.5 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` / `pub extern "C" fn` exports and `"env"` host imports ready for browser HTML/JS and Node.js (see [`examples/web/`](examples/web/index.html) and [`examples/interop/`](examples/interop/velo_exports.velo)).
   - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_3` `0x0000_0300` over `#![no_std]` `velo-rt-decimal`).
-- **Zero Third-Party Rust Crates** across all 24 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **97/97** workspace tests passing, 0 Clippy warnings).
+- **Zero Third-Party Rust Crates** across all 24 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **101/101** workspace tests passing, 0 Clippy warnings).
 
 ---
 
@@ -76,6 +79,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run examples/collections_and_for.velo
 ./target/debug/velo run examples/generics_and_traits.velo
 ./target/debug/velo run examples/closures_and_slices.velo
+./target/debug/velo run examples/hashmap_and_text.velo
 
 # Run the exact same programs natively via LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
@@ -84,6 +88,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native examples/collections_and_for.velo
 ./target/debug/velo run --target native examples/generics_and_traits.velo
 ./target/debug/velo run --target native examples/closures_and_slices.velo
+./target/debug/velo run --target native examples/hashmap_and_text.velo
 
 # Level-1 C-ABI & WebAssembly Interoperability (`M11`)
 ./target/debug/velo run --target native --profile systems \

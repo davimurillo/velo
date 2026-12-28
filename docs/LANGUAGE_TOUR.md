@@ -208,7 +208,25 @@ assert(total == 295.0000)
 
 ---
 
-## 9. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 9. Deterministic `HashMap<K, V>`, `String` Primitives, Safe Parsing & `std::text` (`VELO-SPEC-017`)
+
+- **Deterministic insertion-ordered `HashMap<K, V>`:** Uses identical 64-bit FNV-1a hashing in WASM and LLVM Native over `String`, `Int64`, `Bool`, and canonical normalized `Decimal` keys (`1.0 == 1.00`), rejecting unsupported keys like `Float64` statically (`E0313`). `.keys()` and `.values()` always preserve exact insertion order across rehashes.
+- **Safe explicit parsing & `std::text`:** `Decimal::parse(s)` and `Int64::parse(s)` return `Result<T, Error>` (`AbiStatus::InvalidFormat` / `Overflow`) with zero silent conversions; `std::text` builds pure-VELO helpers (`parse_decimal`, `parse_i64`, `normalize_code`, `join`, `split_csv_line`, `parse_decimal_csv`) over `.trim()`, `.to_upper()`, `.to_lower()`, `.starts_with()`, `.ends_with()`, and `.split()`.
+
+```velo
+import std::text { parse_decimal, normalize_code, join }
+
+let mut balances = HashMap::<String, Decimal>::new()
+let code = normalize_code("  usd  ")
+let amt = parse_decimal(" 150.25 ")?
+balances.insert(code, amt)
+assert(balances.get("USD").unwrap() == 150.25)
+assert(join(balances.keys().as_slice(), ", ") == "USD")
+```
+
+---
+
+## 10. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

@@ -56,6 +56,7 @@ pub enum IrType {
     Result(Box<IrType>, Box<IrType>),
     Option(Box<IrType>),
     Vec(Box<IrType>),
+    HashMap(Box<IrType>, Box<IrType>),
     Slice(Box<IrType>),
     Fn {
         params: Vec<IrType>,
@@ -131,6 +132,10 @@ impl IrType {
             Type::Vec(elem) => {
                 Self::Vec(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
             }
+            Type::HashMap(k, v) => Self::HashMap(
+                Box::new(Self::from_velo_type(k, struct_ids, enum_ids)),
+                Box::new(Self::from_velo_type(v, struct_ids, enum_ids)),
+            ),
             Type::Slice(elem) => {
                 Self::Slice(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
             }
@@ -183,6 +188,19 @@ impl IrType {
         matches!(self, Self::Decimal | Self::DecimalFixed { .. })
     }
 
+    /// Canonical key kind tag shared across IR, WASM, and LLVM Native (`VELO-SPEC-017`):
+    /// `0 = String`, `1 = Int64`, `2 = Bool`, `3 = Decimal`.
+    pub fn hash_key_kind(&self) -> Option<u32> {
+        match self {
+            Self::String => Some(0),
+            Self::I64 => Some(1),
+            Self::Bool => Some(2),
+            Self::Decimal | Self::DecimalFixed { .. } => Some(3),
+            Self::Ref { inner, .. } => inner.hash_key_kind(),
+            _ => None,
+        }
+    }
+
     pub fn is_aggregate(&self) -> bool {
         matches!(
             self,
@@ -216,6 +234,7 @@ impl IrType {
             Self::String
             | Self::DynamicMoney
             | Self::Vec(_)
+            | Self::HashMap(_, _)
             | Self::Struct(_)
             | Self::Enum(_) => false,
             Self::Option(inner) => inner.is_copy(),
@@ -244,6 +263,7 @@ impl fmt::Display for IrType {
             Self::Result(ok, err) => write!(f, "result<{ok}, {err}>"),
             Self::Option(inner) => write!(f, "option<{inner}>"),
             Self::Vec(elem) => write!(f, "vec<{elem}>"),
+            Self::HashMap(k, v) => write!(f, "hashmap<{k}, {v}>"),
             Self::Slice(elem) => write!(f, "slice<{elem}>"),
             Self::Fn {
                 params,
@@ -340,7 +360,7 @@ impl IrModule {
             | IrType::Fn { .. }
             | IrType::OpaquePtr => true,
             IrType::Ref { mutable, .. } => !mutable,
-            IrType::String | IrType::DynamicMoney | IrType::Vec(_) => false,
+            IrType::String | IrType::DynamicMoney | IrType::Vec(_) | IrType::HashMap(_, _) => false,
             IrType::Option(inner) => self.is_type_copy(inner),
             IrType::Tuple(elems) => elems.iter().all(|e| self.is_type_copy(e)),
             IrType::Struct(sid) => self
@@ -501,6 +521,17 @@ pub enum InstKind {
     StrConcat(ValueId, ValueId),
     StrLen(ValueId),
     StrContains(ValueId, ValueId),
+    StrTrim(ValueId),
+    StrStartsWith(ValueId, ValueId),
+    StrEndsWith(ValueId, ValueId),
+    StrToUpper(ValueId),
+    StrToLower(ValueId),
+    StrSplit {
+        str_val: ValueId,
+        sep: ValueId,
+    },
+    DecParse(ValueId),
+    Int64Parse(ValueId),
 
     VecNew(Vec<ValueId>),
     VecLen(ValueId),
@@ -518,6 +549,28 @@ pub enum InstKind {
         index: ValueId,
         value: ValueId,
     },
+
+    MapNew,
+    MapLen(ValueId),
+    MapInsert {
+        map: ValueId,
+        key: ValueId,
+        value: ValueId,
+    },
+    MapGet {
+        map: ValueId,
+        key: ValueId,
+    },
+    MapContainsKey {
+        map: ValueId,
+        key: ValueId,
+    },
+    MapRemove {
+        map: ValueId,
+        key: ValueId,
+    },
+    MapKeys(ValueId),
+    MapValues(ValueId),
 
     SliceFromVec {
         vec: ValueId,
@@ -1664,6 +1717,23 @@ impl<'a> FnLowerer<'a> {
                         expr.span,
                     );
                 }
+                // Safe explicit parsing borrows its String argument without moving it (`VELO-SPEC-017`)
+                if let ast::ExprKind::Path { segments, .. } = &callee.kind
+                    && segments.len() == 2
+                    && args.len() == 1
+                {
+                    match (segments[0].name.as_str(), segments[1].name.as_str()) {
+                        ("Decimal", "parse") => {
+                            let s_ref = self.lower_borrowed_base(&args[0]);
+                            return self.emit(ir_ty, InstKind::DecParse(s_ref), expr.span);
+                        }
+                        ("Int64", "parse") => {
+                            let s_ref = self.lower_borrowed_base(&args[0]);
+                            return self.emit(ir_ty, InstKind::Int64Parse(s_ref), expr.span);
+                        }
+                        _ => {}
+                    }
+                }
                 // Evaluate arguments strictly left-to-right!
                 let arg_vals: Vec<ValueId> = args.iter().map(|a| self.lower_expr(a)).collect();
                 if let ast::ExprKind::Path { segments, .. } = &callee.kind {
@@ -1737,6 +1807,9 @@ impl<'a> FnLowerer<'a> {
                             }
                             ("Vec", "new") => {
                                 return self.emit(ir_ty, InstKind::VecNew(Vec::new()), expr.span);
+                            }
+                            ("HashMap", "new") => {
+                                return self.emit(ir_ty, InstKind::MapNew, expr.span);
                             }
                             ("Percentage", "new") => {
                                 return arg_vals[0];
@@ -2072,6 +2145,76 @@ impl<'a> FnLowerer<'a> {
                             _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                         };
                     }
+                    Some(Type::HashMap(_, _)) => {
+                        let needs_mut = matches!(method.name.as_str(), "insert" | "remove");
+                        let map_val = if needs_mut {
+                            self.lower_mut_borrowed_base(receiver)
+                        } else {
+                            self.lower_borrowed_base(receiver)
+                        };
+                        return match method.name.as_str() {
+                            "len" => self.emit(IrType::I64, InstKind::MapLen(map_val), expr.span),
+                            "is_empty" => {
+                                let len =
+                                    self.emit(IrType::I64, InstKind::MapLen(map_val), expr.span);
+                                let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
+                                self.emit(
+                                    IrType::Bool,
+                                    InstKind::IntCmp(CmpOp::Eq, len, zero),
+                                    expr.span,
+                                )
+                            }
+                            "insert" => {
+                                let kv = self.lower_expr(&args[0]);
+                                let vv = self.lower_expr(&args[1]);
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::MapInsert {
+                                        map: map_val,
+                                        key: kv,
+                                        value: vv,
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            "get" => {
+                                let kv = self.lower_borrowed_base(&args[0]);
+                                self.emit(
+                                    ir_ty,
+                                    InstKind::MapGet {
+                                        map: map_val,
+                                        key: kv,
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            "contains_key" => {
+                                let kv = self.lower_borrowed_base(&args[0]);
+                                self.emit(
+                                    IrType::Bool,
+                                    InstKind::MapContainsKey {
+                                        map: map_val,
+                                        key: kv,
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            "remove" => {
+                                let kv = self.lower_borrowed_base(&args[0]);
+                                self.emit(
+                                    ir_ty,
+                                    InstKind::MapRemove {
+                                        map: map_val,
+                                        key: kv,
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            "keys" => self.emit(ir_ty, InstKind::MapKeys(map_val), expr.span),
+                            "values" => self.emit(ir_ty, InstKind::MapValues(map_val), expr.span),
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
                     Some(Type::String) => {
                         let s_ref = self.lower_borrowed_base(receiver);
                         return match method.name.as_str() {
@@ -2091,6 +2234,40 @@ impl<'a> FnLowerer<'a> {
                                 self.emit(
                                     IrType::Bool,
                                     InstKind::StrContains(s_ref, sub_ref),
+                                    expr.span,
+                                )
+                            }
+                            "starts_with" => {
+                                let pre_ref = self.lower_borrowed_base(&args[0]);
+                                self.emit(
+                                    IrType::Bool,
+                                    InstKind::StrStartsWith(s_ref, pre_ref),
+                                    expr.span,
+                                )
+                            }
+                            "ends_with" => {
+                                let suf_ref = self.lower_borrowed_base(&args[0]);
+                                self.emit(
+                                    IrType::Bool,
+                                    InstKind::StrEndsWith(s_ref, suf_ref),
+                                    expr.span,
+                                )
+                            }
+                            "trim" => self.emit(IrType::String, InstKind::StrTrim(s_ref), expr.span),
+                            "to_upper" => {
+                                self.emit(IrType::String, InstKind::StrToUpper(s_ref), expr.span)
+                            }
+                            "to_lower" => {
+                                self.emit(IrType::String, InstKind::StrToLower(s_ref), expr.span)
+                            }
+                            "split" => {
+                                let sep_ref = self.lower_borrowed_base(&args[0]);
+                                self.emit(
+                                    ir_ty,
+                                    InstKind::StrSplit {
+                                        str_val: s_ref,
+                                        sep: sep_ref,
+                                    },
                                     expr.span,
                                 )
                             }
@@ -3804,7 +3981,12 @@ fn verify_inst(
                 }
             }
         }
-        InstKind::StrEq(a, b) | InstKind::StrConcat(a, b) | InstKind::StrContains(a, b) => {
+        InstKind::StrEq(a, b)
+        | InstKind::StrConcat(a, b)
+        | InstKind::StrContains(a, b)
+        | InstKind::StrStartsWith(a, b)
+        | InstKind::StrEndsWith(a, b)
+        | InstKind::StrSplit { str_val: a, sep: b } => {
             for (label, v) in [("lhs", *a), ("rhs", *b)] {
                 if let Some(t) = require_val(func, v, val_types, errors) {
                     let dt = match t {
@@ -3820,7 +4002,12 @@ fn verify_inst(
                 }
             }
         }
-        InstKind::StrLen(s) => {
+        InstKind::StrLen(s)
+        | InstKind::StrTrim(s)
+        | InstKind::StrToUpper(s)
+        | InstKind::StrToLower(s)
+        | InstKind::DecParse(s)
+        | InstKind::Int64Parse(s) => {
             if let Some(t) = require_val(func, *s, val_types, errors) {
                 let dt = match t {
                     IrType::Ref { inner, .. } => inner.as_ref(),
@@ -3829,7 +4016,100 @@ fn verify_inst(
                 if *dt != IrType::String {
                     errors.push(IrVerifyError {
                         function: func.name.clone(),
-                        message: format!("str_len expected `str` or `&str`, found `{t}`"),
+                        message: format!("string/parse op expected `str` or `&str`, found `{t}`"),
+                    });
+                }
+            }
+        }
+        InstKind::MapNew => {
+            if let IrType::HashMap(k, _) = &inst.ty {
+                if k.hash_key_kind().is_none() {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("map_new has unsupported key type `{k}`"),
+                    });
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("map_new result must be `hashmap<_, _>`, found `{}`", inst.ty),
+                });
+            }
+        }
+        InstKind::MapLen(m) | InstKind::MapKeys(m) | InstKind::MapValues(m) => {
+            if let Some(mt) = require_val(func, *m, val_types, errors) {
+                let deref = match mt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if !matches!(deref, IrType::HashMap(_, _)) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("map op expected `hashmap<_, _>`, found `{mt}`"),
+                    });
+                }
+            }
+        }
+        InstKind::MapInsert { map, key, value } => {
+            if let Some(mt) = require_val(func, *map, val_types, errors) {
+                let deref = match mt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if let IrType::HashMap(kty, vty) = deref {
+                    if let Some(kt) = require_val(func, *key, val_types, errors) {
+                        let dk = match kt {
+                            IrType::Ref { inner, .. } => inner.as_ref(),
+                            other => other,
+                        };
+                        if dk != kty.as_ref() {
+                            errors.push(IrVerifyError {
+                                function: func.name.clone(),
+                                message: format!("map_insert key mismatch: expected `{kty}`, found `{kt}`"),
+                            });
+                        }
+                    }
+                    if let Some(vt) = require_val(func, *value, val_types, errors)
+                        && vt != vty.as_ref()
+                    {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!("map_insert value mismatch: expected `{vty}`, found `{vt}`"),
+                        });
+                    }
+                } else {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("map_insert expected `hashmap<_, _>`, found `{mt}`"),
+                    });
+                }
+            }
+        }
+        InstKind::MapGet { map, key }
+        | InstKind::MapContainsKey { map, key }
+        | InstKind::MapRemove { map, key } => {
+            if let Some(mt) = require_val(func, *map, val_types, errors) {
+                let deref = match mt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if let IrType::HashMap(kty, _) = deref {
+                    if let Some(kt) = require_val(func, *key, val_types, errors) {
+                        let dk = match kt {
+                            IrType::Ref { inner, .. } => inner.as_ref(),
+                            other => other,
+                        };
+                        if dk != kty.as_ref() {
+                            errors.push(IrVerifyError {
+                                function: func.name.clone(),
+                                message: format!("map lookup key mismatch: expected `{kty}`, found `{kt}`"),
+                            });
+                        }
+                    }
+                } else {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("map lookup expected `hashmap<_, _>`, found `{mt}`"),
                     });
                 }
             }

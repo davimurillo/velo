@@ -1,0 +1,65 @@
+// M14 Reference Example (VELO-SPEC-017):
+// Deterministic insertion-ordered `HashMap<K, V>`, `String` primitives,
+// safe explicit parsing (`Decimal::parse`, `Int64::parse`), and `std::text`.
+
+import std::text { parse_decimal, parse_i64, normalize_code, join, split_csv_line, parse_decimal_csv, is_blank }
+
+fn record_sale(totals: &mut HashMap<String, Decimal>, raw_currency: String, amount: Decimal) -> Unit {
+    let cur = normalize_code(raw_currency)
+    let prev = totals.get(cur).unwrap_or(0.00)
+    totals.insert(cur, prev + amount)
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Safe text normalization & exact numeric parsing (`std::text`)
+    assert(is_blank("   \t\n  "))
+    assert(!is_blank("  VELO  "))
+
+    let parsed_qty = parse_i64("  42  ")?
+    let parsed_unit = parse_decimal("  19.99  ")?
+    assert(parsed_qty == 42)
+    assert(parsed_unit == 19.99)
+    assert(Decimal::parse("not-a-number").is_err())
+    assert(Int64::parse("99999999999999999999999").is_err())
+
+    let csv_prices = parse_decimal_csv(" 0.10 , 0.20 , 100.00 ")?
+    let csv_sum = csv_prices.fold(0.00, |acc, x| acc + x)
+    assert(csv_sum == 100.30)
+
+    // 2. Deterministic insertion-ordered HashMap<String, Decimal>
+    let mut balances = HashMap::<String, Decimal>::new()
+    record_sale(&mut balances, " usd ", 120.50)
+    record_sale(&mut balances, "eur", 80.25)
+    record_sale(&mut balances, "USD", 29.50)
+    record_sale(&mut balances, " pen ", 500.00)
+
+    assert(balances.len() == 3)
+    assert(balances.contains_key("USD"))
+    assert(balances.get("USD").unwrap() == 150.00)
+    assert(balances.get("JPY").is_none())
+
+    // Deterministic insertion order preserved across updates (`USD`, `EUR`, `PEN`)
+    let ordered_keys = balances.keys()
+    let summary_keys = join(ordered_keys.as_slice(), " | ")
+    assert(summary_keys == "USD | EUR | PEN")
+
+    let removed_eur = balances.remove("EUR")
+    assert(removed_eur.unwrap() == 80.25)
+    assert(balances.len() == 2)
+
+    // 3. Canonical Decimal keys: `1.0` and `1.00` address the exact same slot!
+    let mut tier_labels = HashMap::<Decimal, String>::new()
+    tier_labels.insert(1.0, "STANDARD")
+    tier_labels.insert(2.50, "PREMIUM")
+    assert(tier_labels.get(1.00).unwrap() == "STANDARD")
+    assert(tier_labels.get(2.5).unwrap() == "PREMIUM")
+
+    let header_cols = split_csv_line(" sku , qty , total ")
+    assert(header_cols[0] == "sku")
+    assert(header_cols[2] == "total")
+
+    print(summary_keys)
+    print(balances.get("USD").unwrap())
+    print(csv_sum)
+    return Ok(())
+}

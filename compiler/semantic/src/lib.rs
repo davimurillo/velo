@@ -858,6 +858,35 @@ impl<'a> Checker<'a> {
                             Type::Poison
                         }
                     }
+                    "HashMap" => {
+                        if args.len() == 2 {
+                            let key = self.type_arg_as_type(&args[0], te.span);
+                            let val = self.type_arg_as_type(&args[1], te.span);
+                            if !is_valid_hashmap_key(&key) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0313",
+                                        format!(
+                                            "type `{key}` cannot be used as a `HashMap` key; supported key types are `String`, `Int64`, `Bool`, and `Decimal`"
+                                        ),
+                                        te.span,
+                                    )
+                                    .with_help(
+                                        "use `String`, `Int64`, `Bool`, or `Decimal` as the map key type",
+                                    ),
+                                );
+                                return Type::Poison;
+                            }
+                            Type::HashMap(Box::new(key), Box::new(val))
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`HashMap` requires 2 type arguments: `HashMap<K, V>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
                     "Money" => {
                         if args.len() == 1 {
                             if let Some(cur) = extract_currency_arg(&args[0]) {
@@ -2052,6 +2081,98 @@ impl<'a> Checker<'a> {
                         self.require_same_type(&Type::Int(IntType::I64), &a, args[0].span, "Decimal::from_i64 argument");
                         return Type::Decimal;
                     }
+                    ("Decimal", "parse") => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Decimal::parse` expects 1 `String` argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let s_ty = self.check_expr(&args[0], Some(&Type::String));
+                        self.require_same_type(
+                            &Type::String,
+                            &s_ty,
+                            args[0].span,
+                            "Decimal::parse input",
+                        );
+                        return Type::Result(Box::new(Type::Decimal), Box::new(Type::Error));
+                    }
+                    ("Int64", "parse") => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Int64::parse` expects 1 `String` argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let s_ty = self.check_expr(&args[0], Some(&Type::String));
+                        self.require_same_type(
+                            &Type::String,
+                            &s_ty,
+                            args[0].span,
+                            "Int64::parse input",
+                        );
+                        return Type::Result(
+                            Box::new(Type::Int(IntType::I64)),
+                            Box::new(Type::Error),
+                        );
+                    }
+                    ("HashMap", "new") => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`HashMap::new` takes 0 arguments",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let kv = if type_args.len() == 2 {
+                            Some((
+                                self.type_arg_as_type(&type_args[0], span),
+                                self.type_arg_as_type(&type_args[1], span),
+                            ))
+                        } else if type_args.is_empty() {
+                            if let Some(Type::HashMap(k, v)) = expected {
+                                Some((k.as_ref().clone(), v.as_ref().clone()))
+                            } else {
+                                None
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`HashMap::new` requires 2 type arguments: `HashMap::<K, V>::new()`",
+                                span,
+                            ));
+                            return Type::Poison;
+                        };
+                        if let Some((k, v)) = kv {
+                            if !is_valid_hashmap_key(&k) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0313",
+                                        format!(
+                                            "type `{k}` cannot be used as a `HashMap` key; supported key types are `String`, `Int64`, `Bool`, and `Decimal`"
+                                        ),
+                                        span,
+                                    )
+                                    .with_help(
+                                        "use `String`, `Int64`, `Bool`, or `Decimal` as the map key type",
+                                    ),
+                                );
+                                return Type::Poison;
+                            }
+                            return Type::HashMap(Box::new(k), Box::new(v));
+                        }
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            "cannot infer key/value types for `HashMap::new`; specify `HashMap::<String, Decimal>::new()` or annotate the variable type",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
                     ("Vec", "new") => {
                         if !args.is_empty() {
                             self.diags.push(Diagnostic::error(
@@ -2643,7 +2764,109 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Dynamic String methods (VELO-SPEC-013)
+        // Deterministic HashMap<K, V> methods (VELO-SPEC-017)
+        if let Type::HashMap(k_ty, v_ty) = deref_recv {
+            let k_ty = k_ty.as_ref().clone();
+            let v_ty = v_ty.as_ref().clone();
+            match method.name.as_str() {
+                "len" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.len()` takes 0 arguments", span));
+                    }
+                    return Type::Int(IntType::I64);
+                }
+                "is_empty" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.is_empty()` takes 0 arguments", span));
+                    }
+                    return Type::Bool;
+                }
+                "contains_key" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", "`.contains_key(key)` expects 1 argument", span));
+                        return Type::Poison;
+                    }
+                    let got = self.check_expr(&args[0], Some(&k_ty));
+                    self.require_same_type(&k_ty, &got, args[0].span, "HashMap::contains_key key");
+                    return Type::Bool;
+                }
+                "get" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", "`.get(key)` expects 1 argument", span));
+                        return Type::Poison;
+                    }
+                    let got = self.check_expr(&args[0], Some(&k_ty));
+                    self.require_same_type(&k_ty, &got, args[0].span, "HashMap::get key");
+                    return Type::Option(Box::new(v_ty));
+                }
+                "keys" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.keys()` takes 0 arguments", span));
+                    }
+                    return Type::Vec(Box::new(k_ty));
+                }
+                "values" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.values()` takes 0 arguments", span));
+                    }
+                    return Type::Vec(Box::new(v_ty));
+                }
+                "insert" | "remove" => {
+                    let is_mut = match recv_mut_ref {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                            let sym = self.res.symbol(sym_id);
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                        }),
+                    };
+                    if !is_mut {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                format!(
+                                    "cannot call mutable method `{}` on immutable `HashMap`",
+                                    method.name
+                                ),
+                                receiver.span,
+                            )
+                            .with_help("declare the map as `let mut` or pass `&mut HashMap<K, V>`"),
+                        );
+                    }
+                    if method.name == "insert" {
+                        if args.len() != 2 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`.insert(key, value)` expects 2 arguments",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let gk = self.check_expr(&args[0], Some(&k_ty));
+                        self.require_same_type(&k_ty, &gk, args[0].span, "HashMap::insert key");
+                        let gv = self.check_expr(&args[1], Some(&v_ty));
+                        self.require_same_type(&v_ty, &gv, args[1].span, "HashMap::insert value");
+                        return Type::Unit;
+                    }
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.remove(key)` expects 1 argument",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    let gk = self.check_expr(&args[0], Some(&k_ty));
+                    self.require_same_type(&k_ty, &gk, args[0].span, "HashMap::remove key");
+                    return Type::Option(Box::new(v_ty));
+                }
+                _ => {}
+            }
+        }
+
+        // Dynamic String methods (VELO-SPEC-013, VELO-SPEC-017)
         if *deref_recv == Type::String {
             match method.name.as_str() {
                 "len" => {
@@ -2658,14 +2881,51 @@ impl<'a> Checker<'a> {
                     }
                     return Type::Bool;
                 }
-                "contains" => {
+                "contains" | "starts_with" | "ends_with" => {
                     if args.len() != 1 {
-                        self.diags.push(Diagnostic::error("E0303", "`.contains(sub)` expects 1 argument", span));
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!("`.{}(sub)` expects 1 argument", method.name),
+                            span,
+                        ));
                         return Type::Poison;
                     }
                     let sub_ty = self.check_expr(&args[0], Some(&Type::String));
-                    self.require_same_type(&Type::String, &sub_ty, args[0].span, "String::contains pattern");
+                    self.require_same_type(
+                        &Type::String,
+                        &sub_ty,
+                        args[0].span,
+                        "String pattern argument",
+                    );
                     return Type::Bool;
+                }
+                "trim" | "to_upper" | "to_lower" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!("`.{}()` takes 0 arguments", method.name),
+                            span,
+                        ));
+                    }
+                    return Type::String;
+                }
+                "split" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.split(sep)` expects 1 `String` argument",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    let sep_ty = self.check_expr(&args[0], Some(&Type::String));
+                    self.require_same_type(
+                        &Type::String,
+                        &sep_ty,
+                        args[0].span,
+                        "String::split separator",
+                    );
+                    return Type::Vec(Box::new(Type::String));
                 }
                 _ => {}
             }
@@ -3539,7 +3799,11 @@ impl<'a> Checker<'a> {
             | Type::Fn { .. }
             | Type::Poison => true,
             Type::Ref { mutable, .. } => !mutable,
-            Type::String | Type::DynamicMoney | Type::Vec(_) | Type::Named(_) => false,
+            Type::String
+            | Type::DynamicMoney
+            | Type::Vec(_)
+            | Type::HashMap(_, _)
+            | Type::Named(_) => false,
             Type::Option(inner) => self.is_type_copy_semantic(inner),
             Type::Result(ok, err) => {
                 self.is_type_copy_semantic(ok) && self.is_type_copy_semantic(err)
@@ -3605,6 +3869,10 @@ fn substitute_self_type(ty: &Type, self_ty: &Type) -> Type {
             inner: Box::new(substitute_self_type(inner, self_ty)),
         },
         Type::Vec(e) => Type::Vec(Box::new(substitute_self_type(e, self_ty))),
+        Type::HashMap(k, v) => Type::HashMap(
+            Box::new(substitute_self_type(k, self_ty)),
+            Box::new(substitute_self_type(v, self_ty)),
+        ),
         Type::Option(e) => Type::Option(Box::new(substitute_self_type(e, self_ty))),
         Type::Result(ok, err) => Type::Result(
             Box::new(substitute_self_type(ok, self_ty)),
@@ -3622,9 +3890,17 @@ fn contains_ref_type(ty: &Type) -> bool {
         Type::Ref { .. } | Type::Slice(_) => true,
         Type::Tuple(elems) => elems.iter().any(contains_ref_type),
         Type::Vec(elem) | Type::Option(elem) => contains_ref_type(elem),
+        Type::HashMap(k, v) => contains_ref_type(k) || contains_ref_type(v),
         Type::Result(ok, err) => contains_ref_type(ok) || contains_ref_type(err),
         _ => false,
     }
+}
+
+fn is_valid_hashmap_key(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::String | Type::Int(IntType::I64) | Type::Bool | Type::Decimal | Type::Poison
+    )
 }
 
 /// Strict Level-1 C-ABI boundary parameter types (VELO-SPEC-014, VELO-INTEROP-DEC-003).

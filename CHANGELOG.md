@@ -6,6 +6,14 @@
 
 ## `v0.3.0-dev` (In Progress on `feature/VELO-03`)
 
+### M14 — Deterministic `HashMap<K, V>`, `String` Primitives, Safe Parsing, and `std::text` (`VELO-SPEC-017`)
+- Added built-in deterministic insertion-ordered `HashMap<K, V>` (`HashMap::<K, V>::new()`, `HashMap::new()`, `.insert()`, `.get()`, `.contains_key()`, `.remove()`, `.len()`, `.is_empty()`, `.keys()`, `.values()`) across types, resolver, monomorphizer, semantic checker (`E0313` for unsupported key types), VELO IR + verifier, WASM runtime (`wasm_m14_runtime.rs`), and LLVM `VELO_ABI_V0_3` runtime (`runtime/ffi`).
+- Implemented identical 64-bit FNV-1a hashing and equality in both backends over `String`, `Int64`, `Bool`, and canonical normalized `Decimal` keys (so `1.0` and `1.00` address the exact same slot), with geometric compaction rehashing preserving strict insertion order.
+- Added deterministic `String` primitives (`.trim()`, `.starts_with()`, `.ends_with()`, `.to_upper()`, `.to_lower()`, `.split()`) borrowing operands without moving, plus strict explicit `Decimal::parse(s)` and `Int64::parse(s)` returning `Result<T, Error>` with `AbiStatus::InvalidFormat (5)` and `AbiStatus::Overflow (1)`.
+- Added pure-VELO `standard_library/core/text.velo` (`std::text`: `parse_decimal`, `parse_i64`, `is_blank`, `normalize_code`, `join`, `split_csv_line`, `parse_decimal_csv`).
+- Hardened CFG NLL liveness (`compiler/ownership/src/lib.rs`) to track `Borrow`/`BorrowField` reads of reference locals (closing an `E0403` borrow-conflict gap on method calls over `&HashMap`/`&Vec`).
+- Verified with `AT-21a..d`, `examples/hashmap_and_text.velo`, and bit-for-bit WASM vs LLVM Native parity at `O0` and `O1` (**101/101** workspace tests passing, 0 Clippy warnings).
+
 ### M13 — First-Class Functions, Capturing Closures, Combinators, and Safe Slices `&[T]` (`VELO-SPEC-016`)
 - Added `TokenKind::Pipe` (`|`), immutable slice types `&[T]`, function value types `fn(P1, ...) -> R`, range slicing `v[a..b]` / `s[a..b]`, and closure literals (`|x| ...`, `|a: T, b: U| -> R { ... }`, `|| ...`) across lexer, parser, module linker, monomorphizer, resolver (tracking free captures including nested closures), and semantic checker.
 - Implemented safe immutable slices (`&[T]`, `v.as_slice()`, `.len()`, `.is_empty()`, `.get()`, `s[i]`, `s[a..b]`, `for x in s`) with mandatory bounds checks trapping deterministically with `AbiStatus::IndexOutOfBounds (9)` in both backends and CFG/NLL borrow provenance (`E0403` on conflicting mutation, `E0404` on dangling return).

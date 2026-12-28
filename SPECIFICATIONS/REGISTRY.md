@@ -47,6 +47,7 @@
 | `VELO-SPEC-014` | 0.2.0 | Interoperabilidad Nivel 1 (`extern "C"`, `ffi.unsafe`, `--emit-c-header` y `--emit-web-bindings`) (Hito M11) | `VERIFIED` | `SPECIFICATIONS/INTEROPERABILITY/VELO-SPEC-014-interop-level1-ffi-bindings.md` |
 | `VELO-SPEC-015` | 0.3.0 | Generics Monomorfizados, `trait`, `impl Trait for Type` y Trait Bounds (Hito M12) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-015-generics-and-traits.md` |
 | `VELO-SPEC-016` | 0.3.0 | Funciones como Valores, Closures (`\|x\| ...`), Combinadores y Slices Seguros (`&[T]`) (Hito M13) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-016-functions-closures-slices.md` |
+| `VELO-SPEC-017` | 0.3.0 | `HashMap<K, V>` Determinista, Primitivas de `String`, Parsing Seguro y `std::text` (Hito M14) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-017-hashmap-and-std-text.md` |
 
 ---
 
@@ -85,10 +86,11 @@
 
 ---
 
-## 5. Matriz de Funcionalidades (`VELO v0.3.0-dev` — En progreso: M12–M13 Completados)
+## 5. Matriz de Funcionalidades (`VELO v0.3.0-dev` — En progreso: M12–M14 Completados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
 | Evolución aditiva `VELO_ABI_V0_3` (`0x0000_0300`) & `VELO IR v0.3.0` | `VELO-ADR-007` | `VERIFIED` | `velo-rt-abi` (`TaskCancelled=11`, `TaskFailed=12`) + `AT-01` + `AT-18` |
 | Generics monomorfizados (`struct`, `enum`, `fn`, `impl`), `trait`, `impl Trait for Type`, bounds y `*expr` | `VELO-SPEC-015` | `VERIFIED` | `AT-19a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, `impl` condicional `Boxed<T: Valued>`, `impl` en `Decimal`, `E0320`–`E0324`, Copy/Move `E0402`, efectos `E0501`, `match` `E0310`) + `examples/generics_and_traits.velo` |
 | Funciones como valores (`fn(P...) -> R`), closures (`\|x\| ...`, `\|\| ...`), combinadores (`.map`/`.filter`/`.fold`) y slices seguros (`&[T]`) | `VELO-SPEC-016` | `VERIFIED` | `AT-20a..d` (paridad bit-a-bit WASM `call_indirect` vs LLVM `%VeloFn`/`%VeloSlice` `O0`/`O1`, closures anidados y retornados, 5 traps `IndexOutOfBounds (9)`, NLL `E0403`/`E0404`, Move `E0402`, ref/slice `E0312`, pureza `E0501`) + `examples/closures_and_slices.velo` |
+| `HashMap<K, V>` determinista (FNV-1a 64-bit, orden de inserción), primitivas de `String`, `Decimal::parse`/`Int64::parse` y `std::text` | `VELO-SPEC-017` | `VERIFIED` | `AT-21a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, rehash con tombstones, claves `String`/`Int64`/`Bool`/`Decimal` canónico `1.0==1.00`, `AbiStatus::InvalidFormat (5)` / `Overflow (1)`, `E0313`, `E0401`–`E0403`, `W0101`) + `standard_library/core/text.velo` + `examples/hashmap_and_text.velo` |

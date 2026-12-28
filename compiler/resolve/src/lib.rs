@@ -91,6 +91,7 @@ const PRELUDE_VALUES: &[&str] = &[
     "DecimalError",
     "Error",
     "Vec",
+    "HashMap",
     "Int8",
     "Int16",
     "Int32",

@@ -287,6 +287,7 @@ impl FuncBody {
     pub fn i64_rem_u(&mut self) { self.code.push(0x82); }
     pub fn i64_and(&mut self) { self.code.push(0x83); }
     pub fn i64_or(&mut self) { self.code.push(0x84); }
+    pub fn i64_xor(&mut self) { self.code.push(0x85); }
     pub fn i64_shl(&mut self) { self.code.push(0x86); }
     pub fn i64_shr_u(&mut self) { self.code.push(0x88); }
 

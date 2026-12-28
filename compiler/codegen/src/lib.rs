@@ -6,6 +6,7 @@
 pub mod bindings;
 pub mod llvm;
 pub mod wasm_bin;
+mod wasm_m14_runtime;
 mod wasm_runtime;
 
 pub use bindings::{emit_c_header, emit_web_bindings};
@@ -203,6 +204,7 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::Result(_, _)
         | IrType::Option(_)
         | IrType::Vec(_)
+        | IrType::HashMap(_, _)
         | IrType::OpaquePtr
         | IrType::Struct(_)
         | IrType::Enum(_)
@@ -235,6 +237,7 @@ fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
         | IrType::Error
         | IrType::Result(_, _)
         | IrType::Vec(_)
+        | IrType::HashMap(_, _)
         | IrType::OpaquePtr => (4, 4),
         IrType::DynamicMoney => (16, 8),
         IrType::I64 | IrType::F64 | IrType::String | IrType::Slice(_) | IrType::Fn { .. } => (8, 8),
@@ -410,6 +413,7 @@ fn compile_function(
     }
 
     let tmp_ptr = param_count + b.add_local(ValType::I32);
+    let tmp_ptr2 = param_count + b.add_local(ValType::I32);
 
     let is_void_extern = func.extern_abi.is_some() && func.return_type == IrType::Unit;
 
@@ -426,6 +430,7 @@ fn compile_function(
         val_slots: &val_slots,
         nonzero_ints: &nonzero_ints,
         tmp_ptr,
+        tmp_ptr2,
     };
 
     if func.blocks.len() == 1 {
@@ -534,6 +539,7 @@ struct EmitCtx<'a> {
     val_slots: &'a HashMap<ValueId, (u32, IrType)>,
     nonzero_ints: &'a HashSet<ValueId>,
     tmp_ptr: u32,
+    tmp_ptr2: u32,
 }
 
 fn emit_inst(
@@ -955,6 +961,173 @@ fn emit_inst(
             b.local_get(get(*h));
             b.local_get(get(*n));
             b.call(rt.str_contains);
+            b.local_set(dst);
+        }
+        InstKind::StrTrim(s) => {
+            b.local_get(get(*s));
+            b.call(rt.str_trim);
+            b.local_set(dst);
+        }
+        InstKind::StrStartsWith(h, p) => {
+            b.local_get(get(*h));
+            b.local_get(get(*p));
+            b.call(rt.str_starts_with);
+            b.local_set(dst);
+        }
+        InstKind::StrEndsWith(h, s) => {
+            b.local_get(get(*h));
+            b.local_get(get(*s));
+            b.call(rt.str_ends_with);
+            b.local_set(dst);
+        }
+        InstKind::StrToUpper(s) => {
+            b.local_get(get(*s));
+            b.call(rt.str_to_upper);
+            b.local_set(dst);
+        }
+        InstKind::StrToLower(s) => {
+            b.local_get(get(*s));
+            b.call(rt.str_to_lower);
+            b.local_set(dst);
+        }
+        InstKind::StrSplit { str_val, sep } => {
+            b.local_get(get(*str_val));
+            b.local_get(get(*sep));
+            b.call(rt.str_split);
+            b.local_set(dst);
+        }
+        InstKind::DecParse(s) => {
+            b.local_get(get(*s));
+            b.call(rt.dec_parse);
+            b.local_set(dst);
+        }
+        InstKind::Int64Parse(s) => {
+            b.local_get(get(*s));
+            b.call(rt.i64_parse);
+            b.local_set(dst);
+        }
+
+        // Deterministic HashMap<K, V> (VELO-SPEC-017)
+        InstKind::MapNew => {
+            let (k_kind, v_ty) = match &inst.ty {
+                IrType::HashMap(k, v) => (k.hash_key_kind().unwrap_or(0), v.as_ref().clone()),
+                _ => (0, IrType::Unit),
+            };
+            let (v_sz, _) = wasm_type_layout(ctx.module, &v_ty);
+            b.i32_const(k_kind as i32);
+            b.i32_const(v_sz as i32);
+            b.call(rt.map_new);
+            b.local_set(dst);
+        }
+        InstKind::MapLen(m) => {
+            b.local_get(get(*m));
+            b.i32_load(2, 20);
+            b.i64_extend_i32_s();
+            b.local_set(dst);
+        }
+        InstKind::MapInsert { map, key, value } => {
+            let (k_slot, k_ty) = &val_slots[key];
+            let (v_slot, v_ty) = &val_slots[value];
+            b.local_get(get(*map));
+            b.local_get(*k_slot);
+            if ir_to_valtype(k_ty) == ValType::I32 {
+                b.i64_extend_i32_u();
+            }
+            b.call(rt.map_insert_slot);
+            b.local_set(ctx.tmp_ptr);
+
+            if v_ty.is_aggregate() {
+                let (v_sz, _) = wasm_type_layout(ctx.module, v_ty);
+                b.local_get(ctx.tmp_ptr);
+                b.local_get(*v_slot);
+                b.i32_const(v_sz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(ctx.tmp_ptr);
+                b.local_get(*v_slot);
+                match ir_to_valtype(v_ty) {
+                    ValType::I32 => b.i32_store(2, 0),
+                    ValType::I64 => b.i64_store(3, 0),
+                    ValType::F64 => b.f64_store(3, 0),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::MapContainsKey { map, key } => {
+            let (k_slot, k_ty) = &val_slots[key];
+            b.local_get(get(*map));
+            b.local_get(*k_slot);
+            if ir_to_valtype(k_ty) == ValType::I32 {
+                b.i64_extend_i32_u();
+            }
+            b.call(rt.map_find_entry);
+            b.i32_const(0);
+            b.i32_ge_s();
+            b.local_set(dst);
+        }
+        InstKind::MapGet { map, key } | InstKind::MapRemove { map, key } => {
+            let helper = if matches!(inst.kind, InstKind::MapGet { .. }) {
+                rt.map_get_val_ptr
+            } else {
+                rt.map_remove_val_ptr
+            };
+            let inner = match &inst.ty {
+                IrType::Option(v) => v.as_ref().clone(),
+                _ => IrType::Unit,
+            };
+            let (opt_sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+            let (val_sz, _) = wasm_type_layout(ctx.module, &inner);
+            let payload_off = wasm_option_payload_offset(ctx.module, &inner);
+            let (k_slot, k_ty) = &val_slots[key];
+
+            b.local_get(get(*map));
+            b.local_get(*k_slot);
+            if ir_to_valtype(k_ty) == ValType::I32 {
+                b.i64_extend_i32_u();
+            }
+            b.call(helper);
+            b.local_set(ctx.tmp_ptr2);
+
+            b.i32_const(opt_sz as i32);
+            b.call(rt.alloc);
+            b.local_set(ctx.tmp_ptr);
+
+            b.local_get(ctx.tmp_ptr2);
+            b.i32_eqz();
+            b.if_(BlockType::Empty);
+            b.local_get(ctx.tmp_ptr);
+            b.i32_const(0);
+            b.i32_store(2, 0);
+            b.else_();
+            b.local_get(ctx.tmp_ptr);
+            b.i32_const(1);
+            b.i32_store(2, 0);
+            b.local_get(ctx.tmp_ptr);
+            b.i32_const(payload_off as i32);
+            b.i32_add();
+            b.local_get(ctx.tmp_ptr2);
+            b.i32_const(val_sz as i32);
+            b.call(rt.mem_copy);
+            b.end();
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::MapKeys(m) => {
+            let key_ty = match &inst.ty {
+                IrType::Vec(k) => k.as_ref().clone(),
+                _ => IrType::I64,
+            };
+            let (key_sz, _) = wasm_type_layout(ctx.module, &key_ty);
+            b.local_get(get(*m));
+            b.i32_const(key_sz as i32);
+            b.call(rt.map_keys);
+            b.local_set(dst);
+        }
+        InstKind::MapValues(m) => {
+            b.local_get(get(*m));
+            b.call(rt.map_values);
             b.local_set(dst);
         }
 

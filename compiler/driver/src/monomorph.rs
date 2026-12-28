@@ -1550,6 +1550,38 @@ impl<'a> Monomorphizer<'a> {
                             ("Decimal", "from_i64") => {
                                 return Some(simple_type_expr("Decimal", expr.span));
                             }
+                            ("Decimal", "parse") => {
+                                return Some(ast::TypeExpr {
+                                    id: ast::NodeId(0),
+                                    kind: ast::TypeExprKind::Named {
+                                        path: vec![ast::Ident {
+                                            name: "Result".to_string(),
+                                            span: expr.span,
+                                        }],
+                                        args: vec![
+                                            ast::TypeArg::Type(simple_type_expr("Decimal", expr.span)),
+                                            ast::TypeArg::Type(simple_type_expr("Error", expr.span)),
+                                        ],
+                                    },
+                                    span: expr.span,
+                                });
+                            }
+                            ("Int64", "parse") => {
+                                return Some(ast::TypeExpr {
+                                    id: ast::NodeId(0),
+                                    kind: ast::TypeExprKind::Named {
+                                        path: vec![ast::Ident {
+                                            name: "Result".to_string(),
+                                            span: expr.span,
+                                        }],
+                                        args: vec![
+                                            ast::TypeArg::Type(simple_type_expr("Int64", expr.span)),
+                                            ast::TypeArg::Type(simple_type_expr("Error", expr.span)),
+                                        ],
+                                    },
+                                    span: expr.span,
+                                });
+                            }
                             ("Percentage", "new") => {
                                 return Some(simple_type_expr("Percentage", expr.span));
                             }
@@ -1562,6 +1594,19 @@ impl<'a> Monomorphizer<'a> {
                                     kind: ast::TypeExprKind::Named {
                                         path: vec![ast::Ident {
                                             name: "Vec".to_string(),
+                                            span: expr.span,
+                                        }],
+                                        args: type_args.clone(),
+                                    },
+                                    span: expr.span,
+                                });
+                            }
+                            ("HashMap", "new") if type_args.len() == 2 => {
+                                return Some(ast::TypeExpr {
+                                    id: ast::NodeId(0),
+                                    kind: ast::TypeExprKind::Named {
+                                        path: vec![ast::Ident {
+                                            name: "HashMap".to_string(),
                                             span: expr.span,
                                         }],
                                         args: type_args.clone(),
@@ -1597,8 +1642,63 @@ impl<'a> Monomorphizer<'a> {
                 }
                 match (base_name.as_str(), method.name.as_str()) {
                     (_, "len") => Some(simple_type_expr("Int64", expr.span)),
-                    (_, "is_empty" | "contains" | "is_some" | "is_none" | "is_ok" | "is_err") => {
-                        Some(simple_type_expr("Bool", expr.span))
+                    (
+                        _,
+                        "is_empty" | "contains" | "contains_key" | "starts_with" | "ends_with"
+                        | "is_some" | "is_none" | "is_ok" | "is_err",
+                    ) => Some(simple_type_expr("Bool", expr.span)),
+                    ("String", "trim" | "to_upper" | "to_lower") => {
+                        Some(simple_type_expr("String", expr.span))
+                    }
+                    ("String", "split") => Some(ast::TypeExpr {
+                        id: ast::NodeId(0),
+                        kind: ast::TypeExprKind::Named {
+                            path: vec![ast::Ident {
+                                name: "Vec".to_string(),
+                                span: expr.span,
+                            }],
+                            args: vec![ast::TypeArg::Type(simple_type_expr("String", expr.span))],
+                        },
+                        span: expr.span,
+                    }),
+                    ("HashMap", "keys") => extract_generic_arg_at(deref_type_expr(&rt), "HashMap", 0)
+                        .map(|k| ast::TypeExpr {
+                            id: ast::NodeId(0),
+                            kind: ast::TypeExprKind::Named {
+                                path: vec![ast::Ident {
+                                    name: "Vec".to_string(),
+                                    span: expr.span,
+                                }],
+                                args: vec![ast::TypeArg::Type(k)],
+                            },
+                            span: expr.span,
+                        }),
+                    ("HashMap", "values") => extract_generic_arg_at(deref_type_expr(&rt), "HashMap", 1)
+                        .map(|v| ast::TypeExpr {
+                            id: ast::NodeId(0),
+                            kind: ast::TypeExprKind::Named {
+                                path: vec![ast::Ident {
+                                    name: "Vec".to_string(),
+                                    span: expr.span,
+                                }],
+                                args: vec![ast::TypeArg::Type(v)],
+                            },
+                            span: expr.span,
+                        }),
+                    ("HashMap", "get" | "remove") => {
+                        extract_generic_arg_at(deref_type_expr(&rt), "HashMap", 1).map(|v| {
+                            ast::TypeExpr {
+                                id: ast::NodeId(0),
+                                kind: ast::TypeExprKind::Named {
+                                    path: vec![ast::Ident {
+                                        name: "Option".to_string(),
+                                        span: expr.span,
+                                    }],
+                                    args: vec![ast::TypeArg::Type(v)],
+                                },
+                                span: expr.span,
+                            }
+                        })
                     }
                     ("Money" | "DynamicMoney", "amount") => {
                         Some(simple_type_expr("Decimal", expr.span))

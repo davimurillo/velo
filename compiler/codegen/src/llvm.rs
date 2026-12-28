@@ -111,6 +111,22 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare ptr @velo_abi_v0_3_vec_data_ptr(ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_3_slice_check_bounds(i64, i64, i64)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_slice_elem_ptr(ptr, i64, i64, i64)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_3_str_trim(ptr, i64, ptr)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_3_str_starts_with(ptr, i64, ptr, i64)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_3_str_ends_with(ptr, i64, ptr, i64)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_3_str_to_upper(ptr, i64, ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_3_str_to_lower(ptr, i64, ptr)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_3_str_split(ptr, i64, ptr, i64)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_3_dec_parse(ptr, i64, ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_3_i64_parse(ptr, i64, ptr)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_3_map_new(i32, i64, i64)").unwrap();
+    writeln!(out, "declare i64 @velo_abi_v0_3_map_len(ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_3_map_insert(ptr, ptr, ptr)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_3_map_get_ptr(ptr, ptr)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_3_map_contains(ptr, ptr)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_3_map_remove_ptr(ptr, ptr)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_3_map_keys(ptr)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_3_map_values(ptr)").unwrap();
     for ext in &module.extern_functions {
         let ret_ty = if ext.return_type == IrType::Unit {
             "void".to_string()
@@ -221,7 +237,7 @@ fn llvm_type(ty: &IrType) -> String {
         IrType::Slice(_) => "%VeloSlice".to_string(),
         IrType::Fn { .. } => "%VeloFn".to_string(),
         IrType::DynamicMoney => "%VeloDynMoney".to_string(),
-        IrType::Vec(_) | IrType::OpaquePtr => "ptr".to_string(),
+        IrType::Vec(_) | IrType::HashMap(_, _) | IrType::OpaquePtr => "ptr".to_string(),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
             "%VeloDec".to_string()
         }
@@ -269,7 +285,9 @@ fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
         | IrType::RoundingMode
         | IrType::DecimalError
         | IrType::Error => (4, 4),
-        IrType::I64 | IrType::F64 | IrType::Vec(_) | IrType::OpaquePtr => (8, 8),
+        IrType::I64 | IrType::F64 | IrType::Vec(_) | IrType::HashMap(_, _) | IrType::OpaquePtr => {
+            (8, 8)
+        }
         IrType::String | IrType::Slice(_) | IrType::Fn { .. } => (16, 8),
         IrType::DynamicMoney => (40, 8),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
@@ -800,6 +818,197 @@ fn emit_function(
                     )
                     .unwrap();
                     writeln!(out, "  store i32 %t{found}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::StrTrim(s) | InstKind::StrToUpper(s) | InstKind::StrToLower(s) => {
+                    let callee = match inst.kind {
+                        InstKind::StrTrim(_) => "@velo_abi_v0_3_str_trim",
+                        InstKind::StrToUpper(_) => "@velo_abi_v0_3_str_to_upper",
+                        _ => "@velo_abi_v0_3_str_to_lower",
+                    };
+                    let sv = next_tmp();
+                    let sp = next_tmp();
+                    let sl = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloStr, ptr %val_{}", s.0).unwrap();
+                    writeln!(out, "  %t{sp} = extractvalue %VeloStr %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{sl} = extractvalue %VeloStr %t{sv}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  call void {callee}(ptr %t{sp}, i64 %t{sl}, ptr %val_{dst})"
+                    )
+                    .unwrap();
+                }
+                InstKind::StrStartsWith(h, sub) | InstKind::StrEndsWith(h, sub) => {
+                    let callee = if matches!(inst.kind, InstKind::StrStartsWith(_, _)) {
+                        "@velo_abi_v0_3_str_starts_with"
+                    } else {
+                        "@velo_abi_v0_3_str_ends_with"
+                    };
+                    let s1 = next_tmp();
+                    let p1 = next_tmp();
+                    let l1 = next_tmp();
+                    let s2 = next_tmp();
+                    let p2 = next_tmp();
+                    let l2 = next_tmp();
+                    let res = next_tmp();
+                    writeln!(out, "  %t{s1} = load %VeloStr, ptr %val_{}", h.0).unwrap();
+                    writeln!(out, "  %t{p1} = extractvalue %VeloStr %t{s1}, 0").unwrap();
+                    writeln!(out, "  %t{l1} = extractvalue %VeloStr %t{s1}, 1").unwrap();
+                    writeln!(out, "  %t{s2} = load %VeloStr, ptr %val_{}", sub.0).unwrap();
+                    writeln!(out, "  %t{p2} = extractvalue %VeloStr %t{s2}, 0").unwrap();
+                    writeln!(out, "  %t{l2} = extractvalue %VeloStr %t{s2}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{res} = call i32 {callee}(ptr %t{p1}, i64 %t{l1}, ptr %t{p2}, i64 %t{l2})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store i32 %t{res}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::StrSplit { str_val, sep } => {
+                    let s1 = next_tmp();
+                    let p1 = next_tmp();
+                    let l1 = next_tmp();
+                    let s2 = next_tmp();
+                    let p2 = next_tmp();
+                    let l2 = next_tmp();
+                    let vp = next_tmp();
+                    writeln!(out, "  %t{s1} = load %VeloStr, ptr %val_{}", str_val.0).unwrap();
+                    writeln!(out, "  %t{p1} = extractvalue %VeloStr %t{s1}, 0").unwrap();
+                    writeln!(out, "  %t{l1} = extractvalue %VeloStr %t{s1}, 1").unwrap();
+                    writeln!(out, "  %t{s2} = load %VeloStr, ptr %val_{}", sep.0).unwrap();
+                    writeln!(out, "  %t{p2} = extractvalue %VeloStr %t{s2}, 0").unwrap();
+                    writeln!(out, "  %t{l2} = extractvalue %VeloStr %t{s2}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{vp} = call ptr @velo_abi_v0_3_str_split(ptr %t{p1}, i64 %t{l1}, ptr %t{p2}, i64 %t{l2})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::DecParse(s) | InstKind::Int64Parse(s) => {
+                    let callee = if matches!(inst.kind, InstKind::DecParse(_)) {
+                        "@velo_abi_v0_3_dec_parse"
+                    } else {
+                        "@velo_abi_v0_3_i64_parse"
+                    };
+                    let sv = next_tmp();
+                    let sp = next_tmp();
+                    let sl = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloStr, ptr %val_{}", s.0).unwrap();
+                    writeln!(out, "  %t{sp} = extractvalue %VeloStr %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{sl} = extractvalue %VeloStr %t{sv}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  call void {callee}(ptr %t{sp}, i64 %t{sl}, ptr %val_{dst})"
+                    )
+                    .unwrap();
+                }
+
+                // Deterministic HashMap<K, V> via VELO_ABI_V0_3 runtime bridge
+                InstKind::MapNew => {
+                    let (k_kind, k_sz, v_sz) = match &inst.ty {
+                        IrType::HashMap(k, v) => (
+                            k.hash_key_kind().unwrap_or(0),
+                            llvm_type_size_align(module, k).0,
+                            llvm_type_size_align(module, v).0,
+                        ),
+                        _ => (0, 8, 8),
+                    };
+                    let mp = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{mp} = call ptr @velo_abi_v0_3_map_new(i32 {k_kind}, i64 {k_sz}, i64 {v_sz})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store ptr %t{mp}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::MapLen(m) => {
+                    let mp = next_tmp();
+                    let lv = next_tmp();
+                    writeln!(out, "  %t{mp} = load ptr, ptr %val_{}", m.0).unwrap();
+                    writeln!(out, "  %t{lv} = call i64 @velo_abi_v0_3_map_len(ptr %t{mp})").unwrap();
+                    writeln!(out, "  store i64 %t{lv}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::MapInsert { map, key, value } => {
+                    let mp = next_tmp();
+                    writeln!(out, "  %t{mp} = load ptr, ptr %val_{}", map.0).unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_3_map_insert(ptr %t{mp}, ptr %val_{}, ptr %val_{})",
+                        key.0, value.0
+                    )
+                    .unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::MapContainsKey { map, key } => {
+                    let mp = next_tmp();
+                    let res = next_tmp();
+                    writeln!(out, "  %t{mp} = load ptr, ptr %val_{}", map.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{res} = call i32 @velo_abi_v0_3_map_contains(ptr %t{mp}, ptr %val_{})",
+                        key.0
+                    )
+                    .unwrap();
+                    writeln!(out, "  store i32 %t{res}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::MapGet { map, key } | InstKind::MapRemove { map, key } => {
+                    let callee = if matches!(inst.kind, InstKind::MapGet { .. }) {
+                        "@velo_abi_v0_3_map_get_ptr"
+                    } else {
+                        "@velo_abi_v0_3_map_remove_ptr"
+                    };
+                    let elem_ty = match &inst.ty {
+                        IrType::Option(v) => llvm_type(v),
+                        _ => "i32".to_string(),
+                    };
+                    let mp = next_tmp();
+                    let ep = next_tmp();
+                    let is_null = next_tmp();
+                    let lbl = next_tmp();
+                    writeln!(out, "  %t{mp} = load ptr, ptr %val_{}", map.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr {callee}(ptr %t{mp}, ptr %val_{})",
+                        key.0
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{is_null} = icmp eq ptr %t{ep}, null").unwrap();
+                    writeln!(
+                        out,
+                        "  br i1 %t{is_null}, label %map_none_{lbl}, label %map_some_{lbl}"
+                    )
+                    .unwrap();
+                    writeln!(out, "map_none_{lbl}:").unwrap();
+                    writeln!(out, "  store {dst_ty} zeroinitializer, ptr %val_{dst}").unwrap();
+                    writeln!(out, "  br label %map_done_{lbl}").unwrap();
+                    writeln!(out, "map_some_{lbl}:").unwrap();
+                    let ev = next_tmp();
+                    let o1 = next_tmp();
+                    let o2 = next_tmp();
+                    writeln!(out, "  %t{ev} = load {elem_ty}, ptr %t{ep}").unwrap();
+                    writeln!(out, "  %t{o1} = insertvalue {dst_ty} zeroinitializer, i32 1, 0").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{o2} = insertvalue {dst_ty} %t{o1}, {elem_ty} %t{ev}, 1"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store {dst_ty} %t{o2}, ptr %val_{dst}").unwrap();
+                    writeln!(out, "  br label %map_done_{lbl}").unwrap();
+                    writeln!(out, "map_done_{lbl}:").unwrap();
+                }
+                InstKind::MapKeys(m) => {
+                    let mp = next_tmp();
+                    let vp = next_tmp();
+                    writeln!(out, "  %t{mp} = load ptr, ptr %val_{}", m.0).unwrap();
+                    writeln!(out, "  %t{vp} = call ptr @velo_abi_v0_3_map_keys(ptr %t{mp})").unwrap();
+                    writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::MapValues(m) => {
+                    let mp = next_tmp();
+                    let vp = next_tmp();
+                    writeln!(out, "  %t{mp} = load ptr, ptr %val_{}", m.0).unwrap();
+                    writeln!(out, "  %t{vp} = call ptr @velo_abi_v0_3_map_values(ptr %t{mp})").unwrap();
+                    writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
                 }
 
                 // Owned-Heap Vec<T> via VELO_ABI_V0_2 runtime bridge

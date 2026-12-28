@@ -214,7 +214,11 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
                 if let InstKind::LocalSet(lid, _) = inst.kind {
                     cur_l.remove(&lid);
                 }
-                if let InstKind::LocalGet(lid) | InstKind::FieldSet { local: lid, .. } = inst.kind {
+                if let InstKind::LocalGet(lid)
+                    | InstKind::FieldSet { local: lid, .. }
+                    | InstKind::Borrow { local: lid, .. }
+                    | InstKind::BorrowField { local: lid, .. } = inst.kind
+                {
                     cur_l.insert(lid);
                 }
                 for used_v in inst_used_values(inst) {
@@ -263,7 +267,11 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
             if let InstKind::LocalSet(lid, _) = inst.kind {
                 cur_l.remove(&lid);
             }
-            if let InstKind::LocalGet(lid) | InstKind::FieldSet { local: lid, .. } = inst.kind {
+            if let InstKind::LocalGet(lid)
+                | InstKind::FieldSet { local: lid, .. }
+                | InstKind::Borrow { local: lid, .. }
+                | InstKind::BorrowField { local: lid, .. } = inst.kind
+            {
                 cur_l.insert(lid);
             }
             for used_v in inst_used_values(inst) {
@@ -606,7 +614,8 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::LocalGet(_)
         | InstKind::Borrow { .. }
         | InstKind::BorrowField { .. }
-        | InstKind::MakeNone => Vec::new(),
+        | InstKind::MakeNone
+        | InstKind::MapNew => Vec::new(),
 
         InstKind::LocalSet(_, v)
         | InstKind::FieldGet { base: v, .. }
@@ -617,8 +626,16 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::EnumTag(v)
         | InstKind::EnumField { base: v, .. }
         | InstKind::StrLen(v)
+        | InstKind::StrTrim(v)
+        | InstKind::StrToUpper(v)
+        | InstKind::StrToLower(v)
+        | InstKind::DecParse(v)
+        | InstKind::Int64Parse(v)
         | InstKind::VecLen(v)
         | InstKind::VecPop(v)
+        | InstKind::MapLen(v)
+        | InstKind::MapKeys(v)
+        | InstKind::MapValues(v)
         | InstKind::DynamicMoneyCurrency(v)
         | InstKind::DynamicMoneyAmount(v)
         | InstKind::IntNeg(v)
@@ -665,15 +682,22 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::StrEq(a, b)
         | InstKind::StrConcat(a, b)
         | InstKind::StrContains(a, b)
+        | InstKind::StrStartsWith(a, b)
+        | InstKind::StrEndsWith(a, b)
+        | InstKind::StrSplit { str_val: a, sep: b }
         | InstKind::VecPush { vec: a, value: b }
         | InstKind::VecGet { vec: a, index: b }
         | InstKind::SliceGet { slice: a, index: b }
+        | InstKind::MapGet { map: a, key: b }
+        | InstKind::MapContainsKey { map: a, key: b }
+        | InstKind::MapRemove { map: a, key: b }
         | InstKind::MakeDynamicMoney {
             currency: a,
             amount: b,
         } => vec![*a, *b],
 
         InstKind::VecSet { vec, index, value } => vec![*vec, *index, *value],
+        InstKind::MapInsert { map, key, value } => vec![*map, *key, *value],
         InstKind::SliceFromVec { vec: a, start: b, end: c }
         | InstKind::SliceSub { slice: a, start: b, end: c } => vec![*a, *b, *c],
 
