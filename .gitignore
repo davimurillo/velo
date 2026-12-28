@@ -1,0 +1,24 @@
+# Build outputs
+/target/
+**/*.rs.bk
+*.wasm
+*.wat
+*.o
+*.a
+*.so
+*.dylib
+
+# Cargo lock for libraries (workspace binaries commit Cargo.lock when reproducible)
+# Keeping Cargo.lock tracked for reproducible builds of `velo`
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary outputs
+/tmp/
+*.log

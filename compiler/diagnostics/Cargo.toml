@@ -1,0 +1,11 @@
+[package]
+name = "velo-diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+velo-span = { path = "../span" }
+
+[lints]
+workspace = true

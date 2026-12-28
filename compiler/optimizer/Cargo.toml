@@ -1,0 +1,15 @@
+[package]
+name = "velo-optimizer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+velo-ir = { path = "../ir" }
+velo-rt-decimal = { path = "../../runtime/decimal" }
+
+[dev-dependencies]
+velo-span = { path = "../span" }
+
+[lints]
+workspace = true

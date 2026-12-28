@@ -1,0 +1,1357 @@
+//! Semantic analyzer and strict static type checker for VELO (VELO-SPEC-003, VELO-SPEC-004).
+//!
+//! Enforces:
+//! - Immutability by default (`E0401`)
+//! - Zero implicit numeric conversions (`E0302`)
+//! - Exact decimal literals and explicit division (`E0305`, `E0307`, `E0308`)
+//! - Compile-time currency incompatibility in `Money<C>` (`E0306`)
+//! - Mandatory `Result<T, E>` handling (`W0101`, elevatable via `--deny unused-result`)
+
+use std::collections::HashMap;
+use velo_ast::*;
+use velo_diagnostics::{Diagnostic, DiagnosticBag};
+use velo_resolve::{Resolution, SymbolId, SymbolKind};
+use velo_rt_decimal::{Decimal, RoundingMode};
+use velo_span::Span;
+use velo_types::{CurrencySym, FnSignature, IntType, Type};
+
+/// Output of semantic analysis and type checking, consumed by VELO IR lowering.
+#[derive(Debug, Default, Clone)]
+pub struct CheckedProgram {
+    pub expr_types: HashMap<NodeId, Type>,
+    pub symbol_types: HashMap<SymbolId, Type>,
+    pub fn_signatures: HashMap<String, FnSignature>,
+}
+
+/// Type-checks and semantically validates a parsed and resolved [`Program`].
+pub fn check_program(
+    program: &Program,
+    resolution: &Resolution,
+    diags: &mut DiagnosticBag,
+) -> CheckedProgram {
+    let mut checker = Checker {
+        res: resolution,
+        diags,
+        out: CheckedProgram::default(),
+        current_return: Type::Unit,
+        loop_depth: 0,
+    };
+    checker.check(program);
+    checker.out
+}
+
+struct Checker<'a> {
+    res: &'a Resolution,
+    diags: &'a mut DiagnosticBag,
+    out: CheckedProgram,
+    current_return: Type,
+    loop_depth: usize,
+}
+
+impl<'a> Checker<'a> {
+    fn check(&mut self, program: &Program) {
+        // Pass 1: collect all function signatures and top-level const types
+        for item in &program.items {
+            match item {
+                Item::Function(f) => {
+                    let params: Vec<Type> = f
+                        .params
+                        .iter()
+                        .map(|p| self.resolve_type_expr(&p.ty))
+                        .collect();
+                    let return_type = f
+                        .return_type
+                        .as_ref()
+                        .map(|t| self.resolve_type_expr(t))
+                        .unwrap_or(Type::Unit);
+                    let effects = f.effects.iter().map(|e| e.display_path()).collect();
+                    self.out.fn_signatures.insert(
+                        f.name.name.clone(),
+                        FnSignature {
+                            name: f.name.name.clone(),
+                            params,
+                            return_type,
+                            effects,
+                        },
+                    );
+                }
+                Item::Const(c) => {
+                    let ty = self.resolve_type_expr(&c.ty);
+                    if let Some(&sym_id) = self.res.node_symbols.get(&c.id) {
+                        self.out.symbol_types.insert(sym_id, ty);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Pass 2: check bodies
+        for item in &program.items {
+            match item {
+                Item::Function(f) => self.check_function(f),
+                Item::Const(c) => {
+                    let expected = self.resolve_type_expr(&c.ty);
+                    let actual = self.check_expr(&c.value, Some(&expected));
+                    self.require_same_type(&expected, &actual, c.value.span, "constant initializer");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn resolve_type_expr(&mut self, te: &TypeExpr) -> Type {
+        match &te.kind {
+            TypeExprKind::Reference { mutable, inner } => Type::Ref {
+                mutable: *mutable,
+                inner: Box::new(self.resolve_type_expr(inner)),
+            },
+            TypeExprKind::Tuple(elems) => {
+                if elems.is_empty() {
+                    Type::Unit
+                } else {
+                    Type::Tuple(elems.iter().map(|e| self.resolve_type_expr(e)).collect())
+                }
+            }
+            TypeExprKind::Named { path, args } => {
+                let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
+                match name {
+                    "Unit" => Type::Unit,
+                    "Never" => Type::Never,
+                    "Bool" => Type::Bool,
+                    "String" => Type::String,
+                    "Int8" => Type::Int(IntType::I8),
+                    "Int16" => Type::Int(IntType::I16),
+                    "Int32" => Type::Int(IntType::I32),
+                    "Int64" => Type::Int(IntType::I64),
+                    "UInt8" => Type::Int(IntType::U8),
+                    "UInt16" => Type::Int(IntType::U16),
+                    "UInt32" => Type::Int(IntType::U32),
+                    "UInt64" => Type::Int(IntType::U64),
+                    "Float32" => Type::Float32,
+                    "Float64" => Type::Float64,
+                    "BigDecimal" => Type::BigDecimal,
+                    "DynamicMoney" => Type::DynamicMoney,
+                    "Percentage" => Type::Percentage,
+                    "RoundingMode" => Type::RoundingMode,
+                    "DecimalError" => Type::DecimalError,
+                    "Error" => Type::Error,
+                    "Decimal" => {
+                        if args.is_empty() {
+                            Type::Decimal
+                        } else if args.len() == 2 {
+                            match (&args[0], &args[1]) {
+                                (TypeArg::IntConst(p, _), TypeArg::IntConst(s, _)) => {
+                                    let (p_u8, s_u8) = (*p as u8, *s as u8);
+                                    if *p <= 255
+                                        && *s <= 255
+                                        && Type::validate_decimal_fixed(p_u8, s_u8)
+                                    {
+                                        Type::DecimalFixed {
+                                            precision: p_u8,
+                                            scale: s_u8,
+                                        }
+                                    } else {
+                                        self.diags.push(Diagnostic::error(
+                                            "E0307",
+                                            format!(
+                                                "invalid Decimal<P, S> parameters: precision={p}, scale={s} (requires 1 <= P <= 38 and 0 <= S <= P)"
+                                            ),
+                                            te.span,
+                                        ));
+                                        Type::Poison
+                                    }
+                                }
+                                _ => {
+                                    self.diags.push(Diagnostic::error(
+                                        "E0307",
+                                        "Decimal<P, S> requires two integer parameters",
+                                        te.span,
+                                    ));
+                                    Type::Poison
+                                }
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0307",
+                                "Decimal expects either 0 parameters or `<P, S>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    "Result" => {
+                        if args.len() == 2 {
+                            let ok = self.type_arg_as_type(&args[0], te.span);
+                            let err = self.type_arg_as_type(&args[1], te.span);
+                            Type::Result(Box::new(ok), Box::new(err))
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`Result` requires 2 type arguments: `Result<T, E>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    "Option" => {
+                        if args.len() == 1 {
+                            let inner = self.type_arg_as_type(&args[0], te.span);
+                            Type::Option(Box::new(inner))
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`Option` requires 1 type argument: `Option<T>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    "Money" => {
+                        if args.len() == 1 {
+                            if let Some(cur) = extract_currency_arg(&args[0]) {
+                                Type::Money(cur)
+                            } else {
+                                self.diags.push(Diagnostic::error(
+                                    "E0306",
+                                    "`Money<C>` requires a currency identifier such as `USD` or `EUR`",
+                                    te.span,
+                                ));
+                                Type::Poison
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0306",
+                                "`Money` requires 1 currency parameter: `Money<USD>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    "Rate" => {
+                        if args.len() == 2 {
+                            match (extract_currency_arg(&args[0]), extract_currency_arg(&args[1])) {
+                                (Some(from), Some(to)) => Type::Rate { from, to },
+                                _ => {
+                                    self.diags.push(Diagnostic::error(
+                                        "E0306",
+                                        "`Rate<From, To>` requires two currency identifiers",
+                                        te.span,
+                                    ));
+                                    Type::Poison
+                                }
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0306",
+                                "`Rate` requires 2 currency parameters: `Rate<USD, EUR>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    other => {
+                        if self.res.top_level.contains_key(other) {
+                            Type::Named(other.to_string())
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0203",
+                                format!("undefined type `{other}`"),
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn type_arg_as_type(&mut self, arg: &TypeArg, fallback_span: Span) -> Type {
+        match arg {
+            TypeArg::Type(t) => self.resolve_type_expr(t),
+            TypeArg::IntConst(_, sp) => {
+                self.diags.push(Diagnostic::error(
+                    "E0301",
+                    "expected a type argument, found an integer constant",
+                    *sp,
+                ));
+                let _ = fallback_span;
+                Type::Poison
+            }
+        }
+    }
+
+    fn check_function(&mut self, func: &FunctionDecl) {
+        let sig = self
+            .out
+            .fn_signatures
+            .get(&func.name.name)
+            .cloned()
+            .expect("function signature registered in pass 1");
+
+        for (param, p_ty) in func.params.iter().zip(sig.params.iter()) {
+            if let Some(&sym_id) = self.res.node_symbols.get(&param.id) {
+                self.out.symbol_types.insert(sym_id, p_ty.clone());
+            }
+        }
+
+        let prev_ret = std::mem::replace(&mut self.current_return, sig.return_type.clone());
+        let body_ty = self.check_block(&func.body, Some(&sig.return_type));
+        self.current_return = prev_ret;
+
+        // If function returns non-Unit and block does not end with a return/Never, verify tail matches
+        if sig.return_type != Type::Unit
+            && body_ty != Type::Never
+            && !body_ty.is_poison()
+            && !sig.return_type.is_poison()
+            && body_ty != sig.return_type
+        {
+            self.diags.push(Diagnostic::error(
+                "E0304",
+                format!(
+                    "function `{}` expects return type `{}`, found `{}`",
+                    func.name.name, sig.return_type, body_ty
+                ),
+                func.body.span,
+            ));
+        }
+    }
+
+    fn check_block(&mut self, block: &Block, expected: Option<&Type>) -> Type {
+        let mut diverges = false;
+        for stmt in &block.stmts {
+            if self.check_stmt(stmt) {
+                diverges = true;
+            }
+        }
+        if let Some(tail) = &block.tail {
+            let ty = self.check_expr(tail, expected);
+            if diverges { Type::Never } else { ty }
+        } else if diverges {
+            Type::Never
+        } else {
+            Type::Unit
+        }
+    }
+
+    /// Returns `true` if the statement unconditionally diverges (e.g. `return`).
+    fn check_stmt(&mut self, stmt: &Stmt) -> bool {
+        match &stmt.kind {
+            StmtKind::Let {
+                name, ty, init, ..
+            } => {
+                let annotated = ty.as_ref().map(|t| self.resolve_type_expr(t));
+                let init_ty = self.check_expr(init, annotated.as_ref());
+                let final_ty = if let Some(exp) = annotated {
+                    self.require_same_type(&exp, &init_ty, init.span, "variable initializer");
+                    exp
+                } else {
+                    init_ty.clone()
+                };
+
+                if name.is_none() {
+                    // `let _ = expr` MUST STILL WARN on unused Result (VELO-ADR-004 / DEC-05)!
+                    if final_ty.is_result() {
+                        self.diags.push(
+                            Diagnostic::warning(
+                                "W0101",
+                                format!("unused `Result` value of type `{final_ty}` discarded with `_`"),
+                                stmt.span,
+                            )
+                            .with_help("handle the `Result` or discard it explicitly with `discard(...)`"),
+                        );
+                    }
+                } else if let Some(&sym_id) = self.res.node_symbols.get(&stmt.id) {
+                    self.out.symbol_types.insert(sym_id, final_ty);
+                }
+                false
+            }
+            StmtKind::Assign { target, value } => {
+                if let Some(&sym_id) = self.res.node_symbols.get(&stmt.id) {
+                    let sym = self.res.symbol(sym_id);
+                    match sym.kind {
+                        SymbolKind::Local { mutable: true } => {}
+                        SymbolKind::Local { mutable: false } | SymbolKind::Param => {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0401",
+                                    format!("cannot assign to immutable variable `{}`", target.name),
+                                    target.span,
+                                )
+                                .with_label(sym.span, "declared as immutable here")
+                                .with_help(format!("declare as `let mut {}` to allow mutation", target.name)),
+                            );
+                        }
+                        _ => {
+                            self.diags.push(Diagnostic::error(
+                                "E0401",
+                                format!("`{}` is not a mutable variable", target.name),
+                                target.span,
+                            ));
+                        }
+                    }
+                    let target_ty = self
+                        .out
+                        .symbol_types
+                        .get(&sym_id)
+                        .cloned()
+                        .unwrap_or(Type::Poison);
+                    let val_ty = self.check_expr(value, Some(&target_ty));
+                    self.require_same_type(&target_ty, &val_ty, value.span, "assignment");
+                } else {
+                    let _ = self.check_expr(value, None);
+                }
+                false
+            }
+            StmtKind::Return(expr) => {
+                let expected = self.current_return.clone();
+                match expr {
+                    Some(e) => {
+                        let actual = self.check_expr(e, Some(&expected));
+                        self.require_same_type(&expected, &actual, e.span, "return value");
+                    }
+                    None => {
+                        self.require_same_type(&expected, &Type::Unit, stmt.span, "return value");
+                    }
+                }
+                true
+            }
+            StmtKind::Discard(expr) => {
+                // Explicit intentional discard: allowed for any expression (including Result) without W0101
+                let _ = self.check_expr(expr, None);
+                false
+            }
+            StmtKind::Assert { cond, message } => {
+                let cond_ty = self.check_expr(cond, Some(&Type::Bool));
+                self.require_same_type(&Type::Bool, &cond_ty, cond.span, "assert condition");
+                if let Some(m) = message {
+                    let msg_ty = self.check_expr(m, Some(&Type::String));
+                    self.require_same_type(&Type::String, &msg_ty, m.span, "assert message");
+                }
+                false
+            }
+            StmtKind::While { cond, body } => {
+                let cond_ty = self.check_expr(cond, Some(&Type::Bool));
+                self.require_same_type(&Type::Bool, &cond_ty, cond.span, "while condition");
+                self.loop_depth += 1;
+                let _ = self.check_block(body, Some(&Type::Unit));
+                self.loop_depth -= 1;
+                false
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                if self.loop_depth == 0 {
+                    self.diags.push(Diagnostic::error(
+                        "E0301",
+                        "`break` or `continue` used outside of a loop",
+                        stmt.span,
+                    ));
+                }
+                true
+            }
+            StmtKind::Expr(expr) => {
+                let ty = self.check_expr(expr, None);
+                if ty.is_result() {
+                    self.diags.push(
+                        Diagnostic::warning(
+                            "W0101",
+                            format!("unused `Result` value of type `{ty}` must be handled"),
+                            expr.span,
+                        )
+                        .with_help("bind and handle the result, or explicitly discard it with `discard(...)` or `.discard()`"),
+                    );
+                }
+                ty == Type::Never
+            }
+        }
+    }
+
+    fn check_expr(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        let ty = self.check_expr_inner(expr, expected);
+        self.out.expr_types.insert(expr.id, ty.clone());
+        ty
+    }
+
+    fn check_expr_inner(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        match &expr.kind {
+            ExprKind::Error => Type::Poison,
+            ExprKind::Literal(lit) => self.check_literal(lit, expected, expr.span),
+            ExprKind::Path { segments, type_args } => self.check_path(expr.id, segments, type_args, expr.span),
+            ExprKind::Unary { op, operand } => {
+                let inner = self.check_expr(operand, expected);
+                if inner.is_poison() {
+                    return Type::Poison;
+                }
+                match op {
+                    UnaryOp::Neg => {
+                        if inner.is_numeric_decimal()
+                            || inner.is_float()
+                            || matches!(inner, Type::Int(it) if it.is_signed())
+                        {
+                            inner
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("unary `-` cannot be applied to `{inner}`"),
+                                expr.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    UnaryOp::Not => {
+                        self.require_same_type(&Type::Bool, &inner, operand.span, "logical negation");
+                        Type::Bool
+                    }
+                    UnaryOp::Ref => Type::Ref {
+                        mutable: false,
+                        inner: Box::new(inner),
+                    },
+                    UnaryOp::RefMut => Type::Ref {
+                        mutable: true,
+                        inner: Box::new(inner),
+                    },
+                }
+            }
+            ExprKind::Binary { op, lhs, rhs } => self.check_binary(*op, lhs, rhs, expected, expr.span),
+            ExprKind::Call { callee, args } => self.check_call(callee, args, expected, expr.span),
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => self.check_method_call(receiver, method, args, expr.span),
+            ExprKind::Field { receiver, .. } => {
+                let _ = self.check_expr(receiver, None);
+                Type::Poison
+            }
+            ExprKind::Cast {
+                expr: inner,
+                target,
+            } => {
+                let src_ty = self.check_expr(inner, None);
+                let dst_ty = self.resolve_type_expr(target);
+                if src_ty.is_poison() || dst_ty.is_poison() {
+                    return Type::Poison;
+                }
+                if src_ty == dst_ty {
+                    return dst_ty;
+                }
+                // Explicit `as` conversions permitted between integers, Int -> Decimal, and Float32 <-> Float64
+                let allowed = (src_ty.is_int() && dst_ty.is_int())
+                    || (src_ty.is_int() && dst_ty == Type::Decimal)
+                    || (src_ty.is_float() && dst_ty.is_float());
+                if !allowed {
+                    self.diags.push(Diagnostic::error(
+                        "E0302",
+                        format!("explicit cast from `{src_ty}` to `{dst_ty}` is not permitted"),
+                        expr.span,
+                    ));
+                    return Type::Poison;
+                }
+                dst_ty
+            }
+            ExprKind::Try(inner) => {
+                let inner_ty = self.check_expr(inner, None);
+                match inner_ty {
+                    Type::Result(ok, err) => {
+                        if let Type::Result(_, ret_err) = &self.current_return {
+                            let expected_err = ret_err.as_ref().clone();
+                            self.require_same_type(&expected_err, &err, expr.span, "`?` error propagation");
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0304",
+                                "`?` operator can only be used inside a function returning `Result`",
+                                expr.span,
+                            ));
+                        }
+                        *ok
+                    }
+                    Type::Poison => Type::Poison,
+                    other => {
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            format!("`?` operator requires `Result<T, E>`, found `{other}`"),
+                            expr.span,
+                        ));
+                        Type::Poison
+                    }
+                }
+            }
+            ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let cond_ty = self.check_expr(cond, Some(&Type::Bool));
+                self.require_same_type(&Type::Bool, &cond_ty, cond.span, "`if` condition");
+                let then_ty = self.check_block(then_branch, expected);
+                if let Some(eb) = else_branch {
+                    let else_ty = self.check_expr(eb, expected.or(Some(&then_ty)));
+                    if then_ty == Type::Never {
+                        else_ty
+                    } else if else_ty == Type::Never {
+                        then_ty
+                    } else {
+                        self.require_same_type(&then_ty, &else_ty, eb.span, "`else` branch");
+                        then_ty
+                    }
+                } else {
+                    Type::Unit
+                }
+            }
+            ExprKind::Block(b) => self.check_block(b, expected),
+        }
+    }
+
+    fn check_literal(&mut self, lit: &Literal, expected: Option<&Type>, span: Span) -> Type {
+        match lit {
+            Literal::Unit => Type::Unit,
+            Literal::Bool(_) => Type::Bool,
+            Literal::String(_) => Type::String,
+            Literal::Float32(_) => Type::Float32,
+            Literal::Float64(_) => Type::Float64,
+            Literal::Int { raw, radix, suffix } => {
+                let parsed = i128::from_str_radix(raw, *radix);
+                let val = match parsed {
+                    Ok(v) => v,
+                    Err(_) => {
+                        self.diags.push(Diagnostic::error(
+                            "E0308",
+                            format!("integer literal `{raw}` is out of range"),
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                };
+                if let Some(suf) = suffix {
+                    let it = map_ast_int_suffix(*suf);
+                    if !it.fits_i128(val) {
+                        self.diags.push(Diagnostic::error(
+                            "E0308",
+                            format!("integer literal `{raw}` does not fit in `{}`", it.as_str()),
+                            span,
+                        ));
+                    }
+                    return Type::Int(it);
+                }
+                // Contextual integer unification (compile-time literal typing, NOT runtime coercion)
+                if let Some(Type::Int(it)) = expected {
+                    if !it.fits_i128(val) {
+                        self.diags.push(Diagnostic::error(
+                            "E0308",
+                            format!("integer literal `{raw}` does not fit in `{}`", it.as_str()),
+                            span,
+                        ));
+                    }
+                    return Type::Int(*it);
+                }
+                if !IntType::I64.fits_i128(val) {
+                    self.diags.push(Diagnostic::error(
+                        "E0308",
+                        format!("integer literal `{raw}` overflows default `Int64`"),
+                        span,
+                    ));
+                }
+                Type::Int(IntType::I64)
+            }
+            Literal::Decimal(raw) => {
+                let dec = match Decimal::parse_str(raw) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        self.diags.push(Diagnostic::error(
+                            "E0308",
+                            format!("decimal literal `{raw}` is invalid or out of 38-digit precision ({e:?})"),
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                };
+                match expected {
+                    Some(Type::DecimalFixed { precision, scale }) => {
+                        if dec.validate_fixed(*precision, *scale).is_err() {
+                            self.diags.push(Diagnostic::error(
+                                "E0308",
+                                format!("decimal literal `{raw}` does not fit exactly in `Decimal<{precision}, {scale}>` without precision loss"),
+                                span,
+                            ));
+                        }
+                        Type::DecimalFixed {
+                            precision: *precision,
+                            scale: *scale,
+                        }
+                    }
+                    Some(Type::BigDecimal) => Type::BigDecimal,
+                    Some(Type::Float32) | Some(Type::Float64) => {
+                        // NEVER implicitly materialize an exact decimal literal as a binary float!
+                        Type::Decimal
+                    }
+                    _ => Type::Decimal,
+                }
+            }
+        }
+    }
+
+    fn check_path(
+        &mut self,
+        node_id: NodeId,
+        segments: &[Ident],
+        _type_args: &[TypeArg],
+        span: Span,
+    ) -> Type {
+        if segments.len() == 2 && segments[0].name == "RoundingMode" {
+            if RoundingMode::from_name(&segments[1].name).is_some() {
+                return Type::RoundingMode;
+            }
+            self.diags.push(Diagnostic::error(
+                "E0201",
+                format!("unknown RoundingMode variant `{}`", segments[1].name),
+                segments[1].span,
+            ));
+            return Type::Poison;
+        }
+        if segments.len() == 2 && segments[0].name == "DecimalError" {
+            return Type::DecimalError;
+        }
+        if segments.len() == 1 {
+            if let Some(&sym_id) = self.res.node_symbols.get(&node_id) {
+                if let Some(ty) = self.out.symbol_types.get(&sym_id) {
+                    return ty.clone();
+                }
+                let sym = self.res.symbol(sym_id);
+                if sym.kind == SymbolKind::Builtin {
+                    return Type::Named(sym.name.clone());
+                }
+                if sym.kind == SymbolKind::Function {
+                    return Type::Named(sym.name.clone());
+                }
+            }
+            return Type::Poison;
+        }
+        let _ = span;
+        Type::Poison
+    }
+
+    fn check_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Type {
+        // Logical operators require Bool operands
+        if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            let lt = self.check_expr(lhs, Some(&Type::Bool));
+            let rt = self.check_expr(rhs, Some(&Type::Bool));
+            self.require_same_type(&Type::Bool, &lt, lhs.span, "logical operand");
+            self.require_same_type(&Type::Bool, &rt, rhs.span, "logical operand");
+            return Type::Bool;
+        }
+
+        // Propagate expected numeric type if arithmetic
+        let operand_hint = match op {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => expected,
+            _ => None,
+        };
+        let lt = self.check_expr(lhs, operand_hint);
+        let rt = self.check_expr(rhs, if lt.is_poison() { operand_hint } else { Some(&lt) });
+
+        if lt.is_poison() || rt.is_poison() {
+            return Type::Poison;
+        }
+
+        // Specific financial safety check: Money<C1> vs Money<C2>
+        if let (Type::Money(c1), Type::Money(c2)) = (&lt, &rt) {
+            if c1 != c2 {
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0306",
+                        format!("currency mismatch: cannot combine `Money<{}>` and `Money<{}>`", c1.0, c2.0),
+                        span,
+                    )
+                    .with_help(format!("convert explicitly using a `Rate<{}, {}>` and explicit `RoundingMode`", c2.0, c1.0)),
+                );
+                return Type::Poison;
+            }
+            return match op {
+                BinaryOp::Add | BinaryOp::Sub => lt,
+                BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => Type::Bool,
+                BinaryOp::Div => {
+                    self.diags.push(Diagnostic::error(
+                        "E0305",
+                        "direct `/` division is prohibited on monetary/decimal types; specify precision and rounding explicitly",
+                        span,
+                    ));
+                    Type::Poison
+                }
+                _ => {
+                    self.diags.push(Diagnostic::error(
+                        "E0301",
+                        format!("operator `{op:?}` is not valid on `Money<{}>`", c1.0),
+                        span,
+                    ));
+                    Type::Poison
+                }
+            };
+        }
+
+        // Zero implicit conversions between distinct types!
+        if lt != rt {
+            let is_numeric_mix = (lt.is_int() || lt.is_numeric_decimal() || lt.is_float())
+                && (rt.is_int() || rt.is_numeric_decimal() || rt.is_float());
+            let code = if is_numeric_mix { "E0302" } else { "E0301" };
+            let mut diag = Diagnostic::error(
+                code,
+                format!("type mismatch: cannot apply `{op:?}` to `{lt}` and `{rt}` (implicit conversions are prohibited)"),
+                span,
+            );
+            if (lt.is_numeric_decimal() && rt.is_float()) || (lt.is_float() && rt.is_numeric_decimal()) {
+                diag = diag.with_help("VELO forbids mixing exact `Decimal` with binary `Float32`/`Float64`");
+            }
+            self.diags.push(diag);
+            return Type::Poison;
+        }
+
+        // Prohibition of `/` on Decimal types (VELO-ADR-003 / DEC-03)
+        if op == BinaryOp::Div && lt.is_numeric_decimal() {
+            self.diags.push(
+                Diagnostic::error(
+                    "E0305",
+                    format!("operator `/` is prohibited on `{lt}` to prevent silent non-terminating truncation"),
+                    span,
+                )
+                .with_help("use `.div_exact(rhs)` or `.div_round(rhs, scale, RoundingMode::HALF_EVEN)`"),
+            );
+            return Type::Poison;
+        }
+
+        match op {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                if lt.is_int() || lt.is_numeric_decimal() || lt.is_float() {
+                    lt
+                } else {
+                    self.diags.push(Diagnostic::error(
+                        "E0301",
+                        format!("arithmetic operator `{op:?}` cannot be applied to `{lt}`"),
+                        span,
+                    ));
+                    Type::Poison
+                }
+            }
+            BinaryOp::Eq | BinaryOp::Ne => Type::Bool,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                if lt.is_int() || lt.is_numeric_decimal() || lt.is_float() {
+                    Type::Bool
+                } else {
+                    self.diags.push(Diagnostic::error(
+                        "E0301",
+                        format!("ordering comparison cannot be applied to `{lt}`"),
+                        span,
+                    ));
+                    Type::Poison
+                }
+            }
+            BinaryOp::And | BinaryOp::Or => unreachable!(),
+        }
+    }
+
+    fn check_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Type {
+        if let ExprKind::Path { segments, type_args } = &callee.kind {
+            // Single-segment builtins and user functions
+            if segments.len() == 1 {
+                let name = segments[0].name.as_str();
+                match name {
+                    "print" | "println" => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let arg_ty = self.check_expr(&args[0], None);
+                            if !arg_ty.is_poison()
+                                && !matches!(
+                                    arg_ty,
+                                    Type::String
+                                        | Type::Int(_)
+                                        | Type::Decimal
+                                        | Type::DecimalFixed { .. }
+                                        | Type::Bool
+                                        | Type::Money(_)
+                                )
+                            {
+                                self.diags.push(Diagnostic::error(
+                                    "E0301",
+                                    format!("`{name}` does not support values of type `{arg_ty}`"),
+                                    args[0].span,
+                                ));
+                            }
+                        }
+                        return Type::Unit;
+                    }
+                    "Ok" => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`Ok` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let ok_hint = match expected {
+                            Some(Type::Result(ok, _)) => Some(ok.as_ref()),
+                            _ => None,
+                        };
+                        let ok_ty = self.check_expr(&args[0], ok_hint);
+                        let err_ty = match expected {
+                            Some(Type::Result(_, err)) => err.as_ref().clone(),
+                            _ => Type::Error,
+                        };
+                        return Type::Result(Box::new(ok_ty), Box::new(err_ty));
+                    }
+                    "Err" => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`Err` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let err_hint = match expected {
+                            Some(Type::Result(_, err)) => Some(err.as_ref()),
+                            _ => None,
+                        };
+                        let err_ty = self.check_expr(&args[0], err_hint);
+                        let ok_ty = match expected {
+                            Some(Type::Result(ok, _)) => ok.as_ref().clone(),
+                            _ => Type::Unit,
+                        };
+                        return Type::Result(Box::new(ok_ty), Box::new(err_ty));
+                    }
+                    "Error" => {
+                        for a in args {
+                            let _ = self.check_expr(a, None);
+                        }
+                        return Type::Error;
+                    }
+                    _ => {
+                        if let Some(sig) = self.out.fn_signatures.get(name).cloned() {
+                            if args.len() != sig.params.len() {
+                                self.diags.push(Diagnostic::error(
+                                    "E0303",
+                                    format!(
+                                        "function `{name}` expects {} argument(s), found {}",
+                                        sig.params.len(),
+                                        args.len()
+                                    ),
+                                    span,
+                                ));
+                            }
+                            for (arg, expected_param) in args.iter().zip(sig.params.iter()) {
+                                let actual = self.check_expr(arg, Some(expected_param));
+                                self.require_same_type(expected_param, &actual, arg.span, "function argument");
+                            }
+                            return sig.return_type;
+                        }
+                    }
+                }
+            }
+
+            // Associated constructors: `Decimal::from_i64(n)`, `Money::<USD>::new(d)`, `Rate::<USD, EUR>::new(d)`
+            if segments.len() == 2 {
+                match (segments[0].name.as_str(), segments[1].name.as_str()) {
+                    ("Decimal", "from_i64") => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Decimal::from_i64` expects 1 argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let a = self.check_expr(&args[0], Some(&Type::Int(IntType::I64)));
+                        self.require_same_type(&Type::Int(IntType::I64), &a, args[0].span, "Decimal::from_i64 argument");
+                        return Type::Decimal;
+                    }
+                    ("Money", "new") => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Money::new` expects 1 `Decimal` argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let amt = self.check_expr(&args[0], Some(&Type::Decimal));
+                        self.require_same_type(&Type::Decimal, &amt, args[0].span, "Money::new amount");
+                        let currency = type_args
+                            .first()
+                            .and_then(extract_currency_arg)
+                            .or_else(|| match expected {
+                                Some(Type::Money(c)) => Some(c.clone()),
+                                _ => None,
+                            });
+                        if let Some(c) = currency {
+                            return Type::Money(c);
+                        }
+                        self.diags.push(Diagnostic::error(
+                            "E0306",
+                            "cannot infer currency for `Money::new`; specify `Money::<USD>::new(...)` or annotate the variable type",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    ("Rate", "new") => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Rate::new` expects 1 `Decimal` argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let amt = self.check_expr(&args[0], Some(&Type::Decimal));
+                        self.require_same_type(&Type::Decimal, &amt, args[0].span, "Rate::new factor");
+                        if type_args.len() == 2
+                            && let (Some(from), Some(to)) = (
+                                extract_currency_arg(&type_args[0]),
+                                extract_currency_arg(&type_args[1]),
+                            )
+                        {
+                            return Type::Rate { from, to };
+                        }
+                        if let Some(Type::Rate { from, to }) = expected {
+                            return Type::Rate {
+                                from: from.clone(),
+                                to: to.clone(),
+                            };
+                        }
+                        self.diags.push(Diagnostic::error(
+                            "E0306",
+                            "cannot infer currencies for `Rate::new`; specify `Rate::<USD, EUR>::new(...)`",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let _ = self.check_expr(callee, None);
+        for a in args {
+            let _ = self.check_expr(a, None);
+        }
+        self.diags.push(Diagnostic::error(
+            "E0301",
+            "callee is not a known callable function",
+            callee.span,
+        ));
+        Type::Poison
+    }
+
+    fn check_method_call(
+        &mut self,
+        receiver: &Expr,
+        method: &Ident,
+        args: &[Expr],
+        span: Span,
+    ) -> Type {
+        let recv_ty = self.check_expr(receiver, None);
+        if recv_ty.is_poison() {
+            for a in args {
+                let _ = self.check_expr(a, None);
+            }
+            return Type::Poison;
+        }
+
+        match (&recv_ty, method.name.as_str()) {
+            // Explicit discard method on Result<T, E> (VELO-ADR-004)
+            (Type::Result(_, _), "discard") => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        "`.discard()` takes 0 arguments",
+                        span,
+                    ));
+                }
+                Type::Unit
+            }
+            (Type::Result(_, _), "is_ok" | "is_err") => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        format!("`.{}()` takes 0 arguments", method.name),
+                        span,
+                    ));
+                }
+                Type::Bool
+            }
+            (Type::Result(ok, _), "unwrap") => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        "`.unwrap()` takes 0 arguments",
+                        span,
+                    ));
+                }
+                ok.as_ref().clone()
+            }
+            // Exact decimal methods (VELO-SPEC-004)
+            (Type::Decimal, "div_exact") => {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        "`.div_exact(rhs)` expects 1 argument",
+                        span,
+                    ));
+                    return Type::Poison;
+                }
+                let rhs_ty = self.check_expr(&args[0], Some(&Type::Decimal));
+                self.require_same_type(&Type::Decimal, &rhs_ty, args[0].span, "div_exact divisor");
+                Type::Result(Box::new(Type::Decimal), Box::new(Type::DecimalError))
+            }
+            (Type::Decimal, "div_round") => {
+                if args.len() != 3 {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        "`.div_round(rhs, scale, mode)` expects 3 arguments",
+                        span,
+                    ));
+                    return Type::Poison;
+                }
+                let rhs_ty = self.check_expr(&args[0], Some(&Type::Decimal));
+                self.require_same_type(&Type::Decimal, &rhs_ty, args[0].span, "div_round divisor");
+                let scale_ty = self.check_expr(&args[1], Some(&Type::Int(IntType::I64)));
+                if !matches!(scale_ty, Type::Int(IntType::I64) | Type::Int(IntType::U8) | Type::Poison) {
+                    self.diags.push(Diagnostic::error(
+                        "E0301",
+                        format!("scale argument must be `Int64` or `UInt8`, found `{scale_ty}`"),
+                        args[1].span,
+                    ));
+                }
+                let mode_ty = self.check_expr(&args[2], Some(&Type::RoundingMode));
+                self.require_same_type(&Type::RoundingMode, &mode_ty, args[2].span, "rounding mode");
+                Type::Result(Box::new(Type::Decimal), Box::new(Type::DecimalError))
+            }
+            (Type::Decimal, "round") => {
+                if args.len() != 2 {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        "`.round(scale, mode)` expects 2 arguments",
+                        span,
+                    ));
+                    return Type::Poison;
+                }
+                let scale_ty = self.check_expr(&args[0], Some(&Type::Int(IntType::I64)));
+                if !matches!(scale_ty, Type::Int(IntType::I64) | Type::Int(IntType::U8) | Type::Poison) {
+                    self.diags.push(Diagnostic::error(
+                        "E0301",
+                        format!("scale argument must be `Int64` or `UInt8`, found `{scale_ty}`"),
+                        args[0].span,
+                    ));
+                }
+                let mode_ty = self.check_expr(&args[1], Some(&Type::RoundingMode));
+                self.require_same_type(&Type::RoundingMode, &mode_ty, args[1].span, "rounding mode");
+                Type::Result(Box::new(Type::Decimal), Box::new(Type::DecimalError))
+            }
+            // Financial Money<C> methods
+            (Type::Money(_), "amount") => {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        "`.amount()` takes 0 arguments",
+                        span,
+                    ));
+                }
+                Type::Decimal
+            }
+            (Type::Money(from_cur), "convert") => {
+                if args.len() != 3 {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        "`.convert(rate, scale, mode)` expects 3 arguments",
+                        span,
+                    ));
+                    return Type::Poison;
+                }
+                let rate_ty = self.check_expr(&args[0], None);
+                let scale_ty = self.check_expr(&args[1], Some(&Type::Int(IntType::I64)));
+                if !matches!(scale_ty, Type::Int(IntType::I64) | Type::Int(IntType::U8) | Type::Poison) {
+                    self.diags.push(Diagnostic::error(
+                        "E0301",
+                        format!("scale argument must be `Int64` or `UInt8`, found `{scale_ty}`"),
+                        args[1].span,
+                    ));
+                }
+                let mode_ty = self.check_expr(&args[2], Some(&Type::RoundingMode));
+                self.require_same_type(&Type::RoundingMode, &mode_ty, args[2].span, "rounding mode");
+
+                match rate_ty {
+                    Type::Rate { from, to } => {
+                        if from != *from_cur {
+                            self.diags.push(Diagnostic::error(
+                                "E0306",
+                                format!(
+                                    "cannot apply `Rate<{}, {}>` to `Money<{}>`",
+                                    from.0, to.0, from_cur.0
+                                ),
+                                args[0].span,
+                            ));
+                            return Type::Poison;
+                        }
+                        Type::Result(Box::new(Type::Money(to)), Box::new(Type::DecimalError))
+                    }
+                    Type::Poison => Type::Poison,
+                    other => {
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            format!("expected `Rate<{}, To>`, found `{other}`", from_cur.0),
+                            args[0].span,
+                        ));
+                        Type::Poison
+                    }
+                }
+            }
+            _ => {
+                for a in args {
+                    let _ = self.check_expr(a, None);
+                }
+                self.diags.push(Diagnostic::error(
+                    "E0301",
+                    format!("no method `{}` found for type `{recv_ty}`", method.name),
+                    method.span,
+                ));
+                Type::Poison
+            }
+        }
+    }
+
+    fn require_same_type(&mut self, expected: &Type, actual: &Type, span: Span, context: &str) {
+        if expected.is_poison() || actual.is_poison() || *actual == Type::Never {
+            return;
+        }
+        if expected != actual {
+            let is_numeric_mismatch = (expected.is_int()
+                || expected.is_numeric_decimal()
+                || expected.is_float())
+                && (actual.is_int() || actual.is_numeric_decimal() || actual.is_float());
+            let code = if is_numeric_mismatch { "E0302" } else { "E0301" };
+            self.diags.push(Diagnostic::error(
+                code,
+                format!("mismatched types in {context}: expected `{expected}`, found `{actual}`"),
+                span,
+            ));
+        }
+    }
+}
+
+fn extract_currency_arg(arg: &TypeArg) -> Option<CurrencySym> {
+    if let TypeArg::Type(t) = arg
+        && let TypeExprKind::Named { path, args } = &t.kind
+        && path.len() == 1
+        && args.is_empty()
+    {
+        return Some(CurrencySym(path[0].name.clone()));
+    }
+    None
+}
+
+fn map_ast_int_suffix(s: IntLitSuffix) -> IntType {
+    match s {
+        IntLitSuffix::I8 => IntType::I8,
+        IntLitSuffix::I16 => IntType::I16,
+        IntLitSuffix::I32 => IntType::I32,
+        IntLitSuffix::I64 => IntType::I64,
+        IntLitSuffix::U8 => IntType::U8,
+        IntLitSuffix::U16 => IntType::U16,
+        IntLitSuffix::U32 => IntType::U32,
+        IntLitSuffix::U64 => IntType::U64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use velo_diagnostics::DiagnosticPolicy;
+    use velo_lexer::lex;
+    use velo_parser::parse;
+    use velo_resolve::resolve_program;
+    use velo_span::FileId;
+
+    fn run_check(src: &str, policy: DiagnosticPolicy) -> DiagnosticBag {
+        let mut diags = DiagnosticBag::new(policy);
+        let tokens = lex(FileId(0), src, &mut diags);
+        let prog = parse(&tokens, &mut diags);
+        let res = resolve_program(&prog, &mut diags);
+        let _ = check_program(&prog, &res, &mut diags);
+        diags
+    }
+
+    #[test]
+    fn rejects_mutation_of_immutable_binding() {
+        let d = run_check("fn main() -> Unit {\nlet x = 1\nx = 2\n}", DiagnosticPolicy::default());
+        assert!(d.items().iter().any(|x| x.code == "E0401"));
+    }
+
+    #[test]
+    fn rejects_implicit_int_and_decimal_float_conversions() {
+        let d = run_check(
+            "fn main() -> Unit {\nlet a: Int32 = 1\nlet b: Int64 = a\nlet c = 0.1 + 0.2f64\n}",
+            DiagnosticPolicy::default(),
+        );
+        let e0302: Vec<_> = d.items().iter().filter(|x| x.code == "E0302").collect();
+        assert_eq!(e0302.len(), 2);
+    }
+
+    #[test]
+    fn rejects_currency_mismatch_at_compile_time() {
+        let d = run_check(
+            "fn main() -> Unit {\nlet a = Money::<USD>::new(10.00)\nlet b = Money::<EUR>::new(5.00)\nlet c = a + b\n}",
+            DiagnosticPolicy::default(),
+        );
+        assert!(d.items().iter().any(|x| x.code == "E0306"));
+    }
+
+    #[test]
+    fn rejects_bare_slash_on_decimal() {
+        let d = run_check(
+            "fn main() -> Unit {\nlet a = 1.0\nlet b = 3.0\nlet c = a / b\n}",
+            DiagnosticPolicy::default(),
+        );
+        assert!(d.items().iter().any(|x| x.code == "E0305"));
+    }
+
+    #[test]
+    fn warns_and_denies_unused_result_but_allows_explicit_discard() {
+        let src = r#"
+fn work() -> Result<Unit, Error> {
+    return Ok(())
+}
+fn main() -> Unit {
+    work()
+    let _ = work()
+    discard(work())
+    work().discard()
+}
+"#;
+        let d_warn = run_check(src, DiagnosticPolicy::default());
+        assert_eq!(d_warn.warning_count(), 2);
+        assert!(!d_warn.has_errors());
+
+        let d_deny = run_check(
+            src,
+            DiagnosticPolicy {
+                deny_unused_result: true,
+                deny_warnings: false,
+            },
+        );
+        assert_eq!(d_deny.error_count(), 2);
+    }
+}

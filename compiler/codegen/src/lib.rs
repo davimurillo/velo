@@ -1,0 +1,618 @@
+//! Code generation backends for VELO (VELO-ADR-002).
+//!
+//! Defines the backend-independent [`CodegenBackend`] trait and implements the
+//! first official compiled backend: WebAssembly Core + WASI Preview 1.
+
+pub mod wasm_bin;
+mod wasm_runtime;
+
+use std::collections::HashMap;
+use velo_diagnostics::Diagnostic;
+use velo_ir::{CmpOp, FuncId, InstKind, IrFunction, IrModule, IrType, Terminator, ValueId};
+use velo_rt_abi::AbiStatus;
+use velo_span::Span;
+use wasm_bin::{BlockType, FuncBody, ValType, WasmModule};
+use wasm_runtime::{RuntimeFuncs, StaticData, emit_runtime};
+
+/// Target architecture / output format supported by VELO codegen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Wasm32Wasi,
+}
+
+/// Abstract backend interface isolating VELO IR from target code generation.
+pub trait CodegenBackend {
+    fn target(&self) -> Target;
+    fn compile(&self, module: &IrModule) -> Result<Vec<u8>, Diagnostic>;
+}
+
+/// Official WebAssembly + WASI Preview 1 backend (VELO-ADR-002).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WasmWasiBackend;
+
+impl CodegenBackend for WasmWasiBackend {
+    fn target(&self) -> Target {
+        Target::Wasm32Wasi
+    }
+
+    fn compile(&self, ir: &IrModule) -> Result<Vec<u8>, Diagnostic> {
+        let mut wasm = WasmModule::new(16); // 1 MiB initial isolated sandbox linear memory
+        let mut static_data = StaticData::new(&mut wasm);
+
+        // Intern all IR module strings into static linear memory
+        let mut ir_strings: Vec<(i32, i32)> = Vec::with_capacity(ir.strings.len());
+        for s in &ir.strings {
+            ir_strings.push(static_data.intern(&mut wasm, s.as_bytes()));
+        }
+
+        let heap_start = ((static_data.next_offset + 15) & !15).max(0x1000) as i32;
+        let rt = emit_runtime(&mut wasm, &static_data, heap_start);
+
+        // Reserve all user IR functions
+        let mut ir_to_wasm_fn: HashMap<FuncId, u32> = HashMap::new();
+        for func in &ir.functions {
+            let params: Vec<ValType> = func.params.iter().map(|(_, ty)| ir_to_valtype(ty)).collect();
+            let results = vec![ir_to_valtype(&func.return_type)];
+            let widx = wasm.reserve_func(params, results);
+            ir_to_wasm_fn.insert(func.id, widx);
+        }
+
+        // Reserve WASI `_start () -> ()` entry wrapper
+        let start_fn = wasm.reserve_func(vec![], vec![]);
+
+        // Emit all user IR functions
+        for func in &ir.functions {
+            let widx = ir_to_wasm_fn[&func.id];
+            let body = compile_function(func, &rt, &ir_to_wasm_fn, &ir_strings)?;
+            wasm.set_func_body(widx, body);
+        }
+
+        // Emit `_start` invoking `main` and checking Result exit status
+        {
+            let mut b = FuncBody::new();
+            if let Some(entry_id) = ir.entry {
+                let entry_func = &ir.functions[entry_id.0 as usize];
+                let wasm_main = ir_to_wasm_fn[&entry_id];
+                b.call(wasm_main);
+                match &entry_func.return_type {
+                    IrType::Result(_, _) => {
+                        let res = b.add_local(ValType::I32);
+                        b.local_set(res);
+                        b.local_get(res);
+                        b.i32_load(2, 0);
+                        b.if_(BlockType::Empty);
+                        b.local_get(res);
+                        b.i32_load(2, 4);
+                        b.call(rt.trap);
+                        b.end();
+                    }
+                    _ => {
+                        b.drop_();
+                    }
+                }
+            }
+            wasm.set_func_body(start_fn, b);
+        }
+
+        wasm.export_memory("memory", 0);
+        wasm.export_func("_start", start_fn);
+        Ok(wasm.finish())
+    }
+}
+
+fn ir_to_valtype(ty: &IrType) -> ValType {
+    match ty {
+        IrType::Unit
+        | IrType::Bool
+        | IrType::Decimal
+        | IrType::DecimalFixed { .. }
+        | IrType::Money(_)
+        | IrType::Rate { .. }
+        | IrType::RoundingMode
+        | IrType::DecimalError
+        | IrType::Error
+        | IrType::Result(_, _) => ValType::I32,
+        IrType::I64 | IrType::String => ValType::I64,
+        IrType::F64 => ValType::F64,
+    }
+}
+
+fn compile_function(
+    func: &IrFunction,
+    rt: &RuntimeFuncs,
+    fn_map: &HashMap<FuncId, u32>,
+    strings: &[(i32, i32)],
+) -> Result<FuncBody, Diagnostic> {
+    let mut b = FuncBody::new();
+    let param_count = func.params.len() as u32;
+
+    // Allocate WASM locals for all IR locals
+    let mut local_slots: Vec<u32> = Vec::with_capacity(func.locals.len());
+    for loc in &func.locals {
+        let slot = param_count + b.add_local(ir_to_valtype(&loc.ty));
+        local_slots.push(slot);
+    }
+
+    // Allocate WASM locals for all SSA ValueIds across all blocks
+    let mut val_slots: HashMap<ValueId, (u32, IrType)> = HashMap::new();
+    for bb in &func.blocks {
+        for inst in &bb.instructions {
+            let slot = param_count + b.add_local(ir_to_valtype(&inst.ty));
+            val_slots.insert(inst.result, (slot, inst.ty.clone()));
+        }
+    }
+
+    if func.blocks.len() == 1 {
+        let bb = &func.blocks[0];
+        for inst in &bb.instructions {
+            emit_inst(&mut b, inst, rt, fn_map, strings, &local_slots, &val_slots)?;
+        }
+        match &bb.terminator {
+            Some(Terminator::Return(v)) => {
+                let (slot, _) = &val_slots[v];
+                b.local_get(*slot);
+                b.return_();
+            }
+            Some(Terminator::Trap(status)) => {
+                b.i32_const(*status as i32);
+                b.call(rt.trap);
+                b.unreachable();
+            }
+            _ => {
+                return Err(Diagnostic::error(
+                    "E0902",
+                    format!("single-block function `{}` ended with branch/jump", func.name),
+                    Span::DUMMY,
+                ));
+            }
+        }
+        return Ok(b);
+    }
+
+    // Multi-block CFG -> structured WASM state machine dispatcher:
+    // pc = 0; loop { block_n { ... block_0 { br_table 0..n (pc) } <bb0> } <bb1> ... }
+    let pc = param_count + b.add_local(ValType::I32);
+    b.i32_const(0);
+    b.local_set(pc);
+
+    let n = func.blocks.len();
+    b.loop_(BlockType::Empty); // outer dispatch loop
+    for _ in 0..n {
+        b.block(BlockType::Empty);
+    }
+    b.local_get(pc);
+    let targets: Vec<u32> = (0..n as u32).collect();
+    b.br_table(&targets, 0);
+
+    for (idx, bb) in func.blocks.iter().enumerate() {
+        b.end(); // closes block for bb_{idx}
+        for inst in &bb.instructions {
+            emit_inst(&mut b, inst, rt, fn_map, strings, &local_slots, &val_slots)?;
+        }
+        // Depth to jump back to outer dispatch loop from handler idx:
+        // There are (n - 1 - idx) outer blocks still open, plus the loop itself -> depth = (n - 1 - idx)
+        let loop_depth = (n - 1 - idx) as u32;
+        match &bb.terminator {
+            Some(Terminator::Return(v)) => {
+                let (slot, _) = &val_slots[v];
+                b.local_get(*slot);
+                b.return_();
+            }
+            Some(Terminator::Jump(target)) => {
+                b.i32_const(target.0 as i32);
+                b.local_set(pc);
+                b.br(loop_depth);
+            }
+            Some(Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            }) => {
+                let (c_slot, _) = &val_slots[cond];
+                b.i32_const(then_bb.0 as i32);
+                b.i32_const(else_bb.0 as i32);
+                b.local_get(*c_slot);
+                b.select();
+                b.local_set(pc);
+                b.br(loop_depth);
+            }
+            Some(Terminator::Trap(status)) => {
+                b.i32_const(*status as i32);
+                b.call(rt.trap);
+                b.unreachable();
+            }
+            None => {
+                b.unreachable();
+            }
+        }
+    }
+    b.end(); // close dispatch loop
+    b.unreachable();
+    Ok(b)
+}
+
+fn emit_inst(
+    b: &mut FuncBody,
+    inst: &velo_ir::Instruction,
+    rt: &RuntimeFuncs,
+    fn_map: &HashMap<FuncId, u32>,
+    strings: &[(i32, i32)],
+    local_slots: &[u32],
+    val_slots: &HashMap<ValueId, (u32, IrType)>,
+) -> Result<(), Diagnostic> {
+    let dst = val_slots[&inst.result].0;
+    let get = |v: ValueId| val_slots[&v].0;
+
+    match &inst.kind {
+        InstKind::ConstUnit => {
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::ConstBool(v) => {
+            b.i32_const(if *v { 1 } else { 0 });
+            b.local_set(dst);
+        }
+        InstKind::ConstInt(v) => {
+            b.i64_const(*v);
+            b.local_set(dst);
+        }
+        InstKind::ConstDecimal(d) => {
+            let (neg, mag, scale) = d.into_sign_magnitude();
+            b.i64_const(mag as u64 as i64);
+            b.i64_const((mag >> 64) as u64 as i64);
+            b.i32_const(scale as i32);
+            b.i32_const(if neg { 1 } else { 0 });
+            b.call(rt.dec_new);
+            b.local_set(dst);
+        }
+        InstKind::ConstFloat64(bits) => {
+            b.f64_const(*bits);
+            b.local_set(dst);
+        }
+        InstKind::ConstString(sid) => {
+            let (ptr, len) = strings[sid.0 as usize];
+            let packed = ((len as u64) << 32) | (ptr as u32 as u64);
+            b.i64_const(packed as i64);
+            b.local_set(dst);
+        }
+        InstKind::ConstRoundingMode(mode) => {
+            b.i32_const(*mode as i32);
+            b.local_set(dst);
+        }
+        InstKind::ConstError(code) => {
+            b.i32_const(*code);
+            b.local_set(dst);
+        }
+        InstKind::ParamGet(idx) => {
+            b.local_get(*idx);
+            b.local_set(dst);
+        }
+        InstKind::LocalGet(lid) => {
+            b.local_get(local_slots[lid.0 as usize]);
+            b.local_set(dst);
+        }
+        InstKind::LocalSet(lid, val) => {
+            b.local_get(get(*val));
+            b.local_set(local_slots[lid.0 as usize]);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+
+        // Integer ops
+        InstKind::IntAdd(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_add();
+            b.local_set(dst);
+        }
+        InstKind::IntSub(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_sub();
+            b.local_set(dst);
+        }
+        InstKind::IntMul(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_mul();
+            b.local_set(dst);
+        }
+        InstKind::IntDiv(l, r) => {
+            b.local_get(get(*r));
+            b.i64_eqz();
+            b.if_(BlockType::Empty);
+            b.i32_const(AbiStatus::DivisionByZero as i32);
+            b.call(rt.trap);
+            b.end();
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_div_s();
+            b.local_set(dst);
+        }
+        InstKind::IntRem(l, r) => {
+            b.local_get(get(*r));
+            b.i64_eqz();
+            b.if_(BlockType::Empty);
+            b.i32_const(AbiStatus::DivisionByZero as i32);
+            b.call(rt.trap);
+            b.end();
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_rem_s();
+            b.local_set(dst);
+        }
+        InstKind::IntNeg(v) => {
+            b.i64_const(0);
+            b.local_get(get(*v));
+            b.i64_sub();
+            b.local_set(dst);
+        }
+        InstKind::IntCmp(op, l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            match op {
+                CmpOp::Eq => b.i64_eq(),
+                CmpOp::Ne => b.i64_ne(),
+                CmpOp::Lt => b.i64_lt_s(),
+                CmpOp::Le => b.i64_le_s(),
+                CmpOp::Gt => b.i64_gt_s(),
+                CmpOp::Ge => b.i64_ge_s(),
+            }
+            b.local_set(dst);
+        }
+
+        // Exact Decimal128 ops (ZERO floats!)
+        InstKind::DecAdd(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i32_const(0);
+            b.call(rt.dec_add_sub);
+            b.local_set(dst);
+        }
+        InstKind::DecSub(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i32_const(1);
+            b.call(rt.dec_add_sub);
+            b.local_set(dst);
+        }
+        InstKind::DecMul(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.call(rt.dec_mul);
+            b.local_set(dst);
+        }
+        InstKind::DecDivExact(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.call(rt.dec_div_exact);
+            b.local_set(dst);
+        }
+        InstKind::DecDivRound {
+            lhs,
+            rhs,
+            scale,
+            mode,
+        } => {
+            b.local_get(get(*lhs));
+            b.local_get(get(*rhs));
+            b.local_get(get(*scale));
+            b.i32_wrap_i64();
+            b.local_get(get(*mode));
+            b.call(rt.dec_div_round);
+            b.local_set(dst);
+        }
+        InstKind::DecRound { val, scale, mode } => {
+            b.local_get(get(*val));
+            b.local_get(get(*scale));
+            b.i32_wrap_i64();
+            b.local_get(get(*mode));
+            b.call(rt.dec_round);
+            b.local_set(dst);
+        }
+        InstKind::DecNeg(v) => {
+            b.local_get(get(*v));
+            b.call(rt.dec_neg);
+            b.local_set(dst);
+        }
+        InstKind::DecCmp(op, l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.call(rt.dec_cmp);
+            b.i32_const(0);
+            match op {
+                CmpOp::Eq => b.i32_eq(),
+                CmpOp::Ne => b.i32_ne(),
+                CmpOp::Lt => b.i32_lt_s(),
+                CmpOp::Le => b.i32_le_s(),
+                CmpOp::Gt => b.i32_gt_s(),
+                CmpOp::Ge => b.i32_ge_s(),
+            }
+            b.local_set(dst);
+        }
+        InstKind::DecFromI64(v) => {
+            b.local_get(get(*v));
+            b.call(rt.dec_from_i64);
+            b.local_set(dst);
+        }
+
+        // Explicit Float64 ops
+        InstKind::FloatAdd(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.f64_add();
+            b.local_set(dst);
+        }
+        InstKind::FloatSub(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.f64_sub();
+            b.local_set(dst);
+        }
+        InstKind::FloatMul(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.f64_mul();
+            b.local_set(dst);
+        }
+        InstKind::FloatDiv(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.f64_div();
+            b.local_set(dst);
+        }
+        InstKind::FloatNeg(v) => {
+            b.local_get(get(*v));
+            b.f64_neg();
+            b.local_set(dst);
+        }
+        InstKind::FloatCmp(op, l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            match op {
+                CmpOp::Eq => b.f64_eq(),
+                CmpOp::Ne => b.f64_ne(),
+                CmpOp::Lt => b.f64_lt(),
+                CmpOp::Le => b.f64_le(),
+                CmpOp::Gt => b.f64_gt(),
+                CmpOp::Ge => b.f64_ge(),
+            }
+            b.local_set(dst);
+        }
+
+        // Bool ops
+        InstKind::BoolNot(v) => {
+            b.local_get(get(*v));
+            b.i32_eqz();
+            b.local_set(dst);
+        }
+        InstKind::BoolEq(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i32_eq();
+            b.local_set(dst);
+        }
+        InstKind::BoolNe(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i32_ne();
+            b.local_set(dst);
+        }
+
+        // Result<T, E>
+        InstKind::MakeOk(val) => {
+            let (vslot, vty) = &val_slots[val];
+            b.local_get(*vslot);
+            if ir_to_valtype(vty) == ValType::I32 {
+                b.i64_extend_i32_u();
+            }
+            b.call(rt.res_ok);
+            b.local_set(dst);
+        }
+        InstKind::MakeErr(val) => {
+            let (vslot, vty) = &val_slots[val];
+            b.local_get(*vslot);
+            if ir_to_valtype(vty) == ValType::I64 {
+                b.i32_wrap_i64();
+            }
+            b.call(rt.res_err);
+            b.local_set(dst);
+        }
+        InstKind::ResultIsOk(res) => {
+            b.local_get(get(*res));
+            b.i32_load(2, 0);
+            b.i32_eqz();
+            b.local_set(dst);
+        }
+        InstKind::ResultIsErr(res) => {
+            b.local_get(get(*res));
+            b.i32_load(2, 0);
+            b.i32_const(0);
+            b.i32_ne();
+            b.local_set(dst);
+        }
+        InstKind::ResultUnwrap(res) => {
+            b.local_get(get(*res));
+            b.call(rt.res_unwrap);
+            if ir_to_valtype(&inst.ty) == ValType::I32 {
+                b.i32_wrap_i64();
+            }
+            b.local_set(dst);
+        }
+
+        // Financial Money<C> & Rate<From, To> (zero-overhead wrapper over Decimal ptr)
+        InstKind::MakeMoney { amount, .. }
+        | InstKind::MoneyAmount(amount)
+        | InstKind::MakeRate { factor: amount, .. } => {
+            b.local_get(get(*amount));
+            b.local_set(dst);
+        }
+        InstKind::MoneyConvert {
+            money,
+            rate,
+            scale,
+            mode,
+        } => {
+            // raw = money * rate; rounded = round(raw, scale, mode) -> Result<Money<To>, DecimalError>
+            b.local_get(get(*money));
+            b.local_get(get(*rate));
+            b.call(rt.dec_mul);
+            b.local_get(get(*scale));
+            b.i32_wrap_i64();
+            b.local_get(get(*mode));
+            b.call(rt.dec_round);
+            b.local_set(dst);
+        }
+
+        // Calls & I/O
+        InstKind::Call { callee, args } => {
+            for a in args {
+                b.local_get(get(*a));
+            }
+            b.call(fn_map[callee]);
+            b.local_set(dst);
+        }
+        InstKind::PrintStr(v) => {
+            b.local_get(get(*v));
+            b.call(rt.print_str);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::PrintInt(v) => {
+            b.local_get(get(*v));
+            b.call(rt.print_i64);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::PrintDec(v) => {
+            b.local_get(get(*v));
+            b.call(rt.print_dec);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::PrintBool(v) => {
+            b.local_get(get(*v));
+            b.call(rt.print_bool);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::Assert { cond, msg } => {
+            b.local_get(get(*cond));
+            b.i32_eqz();
+            b.if_(BlockType::Empty);
+            if let Some(sid) = msg {
+                let (ptr, len) = strings[sid.0 as usize];
+                b.i32_const(2); // stderr
+                b.i32_const(ptr);
+                b.i32_const(len);
+                b.call(rt.write_fd);
+            }
+            b.i32_const(AbiStatus::AssertionFailed as i32);
+            b.call(rt.trap);
+            b.end();
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+    }
+    Ok(())
+}

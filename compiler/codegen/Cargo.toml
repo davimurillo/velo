@@ -1,0 +1,15 @@
+[package]
+name = "velo-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+velo-span = { path = "../span" }
+velo-diagnostics = { path = "../diagnostics" }
+velo-ir = { path = "../ir" }
+velo-rt-abi = { path = "../../runtime/abi" }
+velo-rt-decimal = { path = "../../runtime/decimal" }
+
+[lints]
+workspace = true

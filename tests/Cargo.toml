@@ -1,0 +1,37 @@
+[package]
+name = "velo-acceptance-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[test]]
+name = "precision_acceptance"
+path = "precision/decimal_acceptance.rs"
+
+[[test]]
+name = "semantics_acceptance"
+path = "semantics/semantics_acceptance.rs"
+
+[[test]]
+name = "negative_acceptance"
+path = "negative/negative_cases.rs"
+
+[[test]]
+name = "integration_acceptance"
+path = "integration/cli_and_ir_acceptance.rs"
+
+[dependencies]
+velo-diagnostics = { path = "../compiler/diagnostics" }
+velo-driver = { path = "../compiler/driver" }
+velo-ir = { path = "../compiler/ir" }
+velo-optimizer = { path = "../compiler/optimizer" }
+velo-rt-abi = { path = "../runtime/abi" }
+velo-rt-decimal = { path = "../runtime/decimal" }
+velo-span = { path = "../compiler/span" }
+
+[lints]
+workspace = true
