@@ -408,7 +408,66 @@ impl<'a> Resolver<'a> {
                     self.resolve_expr(eb);
                 }
             }
+            ExprKind::Match { scrutinee, arms } => {
+                self.resolve_expr(scrutinee);
+                for arm in arms {
+                    self.push_scope();
+                    self.resolve_pattern(&arm.pattern);
+                    self.resolve_expr(&arm.body);
+                    self.pop_scope();
+                }
+            }
             ExprKind::Block(b) => self.resolve_block(b),
+        }
+    }
+
+    fn resolve_pattern(&mut self, pat: &Pattern) {
+        match &pat.kind {
+            PatternKind::Wildcard
+            | PatternKind::Bool(_)
+            | PatternKind::Int(_)
+            | PatternKind::String(_)
+            | PatternKind::None => {}
+            PatternKind::Some(b)
+            | PatternKind::Ok(b)
+            | PatternKind::Err(b)
+            | PatternKind::Binding(b) => {
+                if let Some(id_tok) = &b.name {
+                    let sym_id = self.define_in_current_scope(
+                        id_tok.name.clone(),
+                        SymbolKind::Local { mutable: false },
+                        id_tok.span,
+                        true,
+                    );
+                    self.res.node_symbols.insert(b.id, sym_id);
+                }
+            }
+            PatternKind::Variant {
+                enum_name,
+                bindings,
+                ..
+            } => {
+                if let Some(sym_id) = self.lookup(&enum_name.name) {
+                    self.res.node_symbols.insert(pat.id, sym_id);
+                } else {
+                    self.diags.push(Diagnostic::error(
+                        "E0203",
+                        format!("undefined enum `{}` in match pattern", enum_name.name),
+                        enum_name.span,
+                    ));
+                }
+                for b in bindings {
+                    if let Some(id_tok) = &b.name {
+                        let sym_id = self.define_in_current_scope(
+                            id_tok.name.clone(),
+                            SymbolKind::Local { mutable: false },
+                            id_tok.span,
+                            true,
+                        );
+                        self.res.node_symbols.insert(b.id, sym_id);
+                    }
+                }
+            }
         }
     }
 }

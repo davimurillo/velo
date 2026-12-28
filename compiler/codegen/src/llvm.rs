@@ -53,9 +53,34 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
             .unwrap();
         }
     }
+    for e in &module.enums {
+        let words = llvm_enum_payload_words(module, e.id);
+        if words == 0 {
+            writeln!(out, "%VeloEnum_{} = type {{ i32 }}", e.id.0).unwrap();
+        } else {
+            writeln!(
+                out,
+                "%VeloEnum_{} = type {{ i32, i32, [{words} x i64] }}",
+                e.id.0
+            )
+            .unwrap();
+        }
+        for (v_idx, v) in e.variants.iter().enumerate() {
+            if !v.fields.is_empty() {
+                let ftys: Vec<String> = v.fields.iter().map(llvm_type).collect();
+                writeln!(
+                    out,
+                    "%VeloEnum_{}_v{v_idx} = type {{ i32, i32, {} }}",
+                    e.id.0,
+                    ftys.join(", ")
+                )
+                .unwrap();
+            }
+        }
+    }
     writeln!(out).unwrap();
 
-    // External VELO_ABI_V0_1 runtime declarations (linked from libvelo_rt_ffi.a)
+    // External VELO_ABI_V0_1 + VELO_ABI_V0_2 runtime declarations (linked from libvelo_rt_ffi.a)
     writeln!(out, "declare void @velo_abi_v0_1_trap(i32) noreturn").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_print_str(ptr, i64)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_print_i64(i64)").unwrap();
@@ -71,6 +96,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare void @velo_abi_v0_1_dec_div_exact(ptr, ptr, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_dec_div_round(ptr, ptr, i32, i32, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_dec_round(ptr, i32, i32, ptr)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_2_str_eq(ptr, i64, ptr, i64)").unwrap();
     writeln!(out).unwrap();
 
     // Emit global string literals
@@ -157,6 +183,8 @@ fn llvm_type(ty: &IrType) -> String {
             "%VeloDec".to_string()
         }
         IrType::Struct(sid) => format!("%VeloStruct_{}", sid.0),
+        IrType::Enum(eid) => format!("%VeloEnum_{}", eid.0),
+        IrType::Option(inner) => format!("{{ i32, {} }}", llvm_type(inner)),
         IrType::Tuple(elems) => {
             if elems.is_empty() {
                 "i32".to_string()
@@ -180,6 +208,108 @@ fn llvm_type(ty: &IrType) -> String {
             }
         }
     }
+}
+
+fn llvm_align_up(off: usize, align: usize) -> usize {
+    if align <= 1 {
+        off
+    } else {
+        (off + align - 1) & !(align - 1)
+    }
+}
+
+/// Conservative exact 64-bit ABI `(size, align)` of an LLVM IR type for enum payload sizing.
+fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
+    match ty {
+        IrType::Unit
+        | IrType::Bool
+        | IrType::RoundingMode
+        | IrType::DecimalError
+        | IrType::Error => (4, 4),
+        IrType::I64 | IrType::F64 => (8, 8),
+        IrType::String => (16, 8),
+        IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
+            (24, 8)
+        }
+        IrType::Ref { inner, .. } => {
+            if inner.is_aggregate() {
+                (8, 8)
+            } else {
+                llvm_type_size_align(module, inner)
+            }
+        }
+        IrType::Option(inner) => {
+            let (isz, ial) = llvm_type_size_align(module, inner);
+            let max_al = ial.max(4);
+            let off = llvm_align_up(4, ial) + isz;
+            (llvm_align_up(off, max_al), max_al)
+        }
+        IrType::Result(ok, _) => {
+            let (osz, oal) = llvm_type_size_align(module, ok);
+            let max_al = oal.max(4);
+            let off = llvm_align_up(8, oal) + osz;
+            (llvm_align_up(off, max_al), max_al)
+        }
+        IrType::Struct(sid) => {
+            let Some(def) = module.structs.get(sid.0 as usize) else {
+                return (1, 1);
+            };
+            if def.fields.is_empty() {
+                return (1, 1);
+            }
+            let mut off = 0usize;
+            let mut max_al = 1usize;
+            for (_, fty) in &def.fields {
+                let (sz, al) = llvm_type_size_align(module, fty);
+                off = llvm_align_up(off, al) + sz;
+                max_al = max_al.max(al);
+            }
+            (llvm_align_up(off, max_al), max_al)
+        }
+        IrType::Tuple(elems) => {
+            if elems.is_empty() {
+                return (4, 4);
+            }
+            let mut off = 0usize;
+            let mut max_al = 1usize;
+            for fty in elems {
+                let (sz, al) = llvm_type_size_align(module, fty);
+                off = llvm_align_up(off, al) + sz;
+                max_al = max_al.max(al);
+            }
+            (llvm_align_up(off, max_al), max_al)
+        }
+        IrType::Enum(eid) => {
+            let words = llvm_enum_payload_words(module, *eid);
+            if words == 0 {
+                (4, 4)
+            } else {
+                (8 + words * 8, 8)
+            }
+        }
+    }
+}
+
+fn llvm_enum_payload_words(module: &IrModule, eid: velo_ir::EnumId) -> usize {
+    let Some(def) = module.enums.get(eid.0 as usize) else {
+        return 0;
+    };
+    let mut max_payload_bytes = 0usize;
+    for v in &def.variants {
+        if v.fields.is_empty() {
+            continue;
+        }
+        let mut off = 8usize; // payload always starts at byte 8 (`{ i32, i32, ... }`)
+        let mut max_al = 8usize;
+        for fty in &v.fields {
+            let (sz, al) = llvm_type_size_align(module, fty);
+            off = llvm_align_up(off, al) + sz;
+            max_al = max_al.max(al);
+        }
+        let total = llvm_align_up(off, max_al);
+        max_payload_bytes = max_payload_bytes.max(total - 8);
+    }
+    max_payload_bytes.div_ceil(8)
 }
 
 fn emit_function(
@@ -540,6 +670,166 @@ fn emit_function(
                     writeln!(out, "  %t{t3} = icmp {pred} i32 %t{t1}, %t{t2}").unwrap();
                     writeln!(out, "  %t{t4} = zext i1 %t{t3} to i32").unwrap();
                     writeln!(out, "  store i32 %t{t4}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::StrEq(l, r) => {
+                    let s1 = next_tmp();
+                    let p1 = next_tmp();
+                    let l1 = next_tmp();
+                    let s2 = next_tmp();
+                    let p2 = next_tmp();
+                    let l2 = next_tmp();
+                    let eq = next_tmp();
+                    writeln!(out, "  %t{s1} = load %VeloStr, ptr %val_{}", l.0).unwrap();
+                    writeln!(out, "  %t{p1} = extractvalue %VeloStr %t{s1}, 0").unwrap();
+                    writeln!(out, "  %t{l1} = extractvalue %VeloStr %t{s1}, 1").unwrap();
+                    writeln!(out, "  %t{s2} = load %VeloStr, ptr %val_{}", r.0).unwrap();
+                    writeln!(out, "  %t{p2} = extractvalue %VeloStr %t{s2}, 0").unwrap();
+                    writeln!(out, "  %t{l2} = extractvalue %VeloStr %t{s2}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{eq} = call i32 @velo_abi_v0_2_str_eq(ptr %t{p1}, i64 %t{l1}, ptr %t{p2}, i64 %t{l2})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store i32 %t{eq}, ptr %val_{dst}").unwrap();
+                }
+
+                // First-class Option<T> (`{ i32, T }` where 0 = None, 1 = Some)
+                InstKind::MakeNone => {
+                    writeln!(out, "  store {dst_ty} zeroinitializer, ptr %val_{dst}").unwrap();
+                }
+                InstKind::MakeSome(val) => {
+                    let vty = llvm_type(&val_types[val]);
+                    let tv = next_tmp();
+                    let t1 = next_tmp();
+                    let t2 = next_tmp();
+                    writeln!(out, "  %t{tv} = load {vty}, ptr %val_{}", val.0).unwrap();
+                    writeln!(out, "  %t{t1} = insertvalue {dst_ty} zeroinitializer, i32 1, 0").unwrap();
+                    writeln!(out, "  %t{t2} = insertvalue {dst_ty} %t{t1}, {vty} %t{tv}, 1").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{t2}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::OptionIsSome(opt) => {
+                    let oty = &val_types[opt];
+                    let base_ptr = if matches!(oty, IrType::Ref { .. }) {
+                        let tp = next_tmp();
+                        writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", opt.0).unwrap();
+                        format!("%t{tp}")
+                    } else {
+                        format!("%val_{}", opt.0)
+                    };
+                    let ttag = next_tmp();
+                    let tcmp = next_tmp();
+                    let tres = next_tmp();
+                    writeln!(out, "  %t{ttag} = load i32, ptr {base_ptr}").unwrap();
+                    writeln!(out, "  %t{tcmp} = icmp ne i32 %t{ttag}, 0").unwrap();
+                    writeln!(out, "  %t{tres} = zext i1 %t{tcmp} to i32").unwrap();
+                    writeln!(out, "  store i32 %t{tres}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::OptionUnwrap(opt) => {
+                    let oty = &val_types[opt];
+                    let (base_ptr, opt_agg_ty) = match oty {
+                        IrType::Ref { inner, .. } => {
+                            let tp = next_tmp();
+                            writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", opt.0).unwrap();
+                            (format!("%t{tp}"), llvm_type(inner))
+                        }
+                        other => (format!("%val_{}", opt.0), llvm_type(other)),
+                    };
+                    let ttag = next_tmp();
+                    let tis_none = next_tmp();
+                    let lbl = next_tmp();
+                    writeln!(out, "  %t{ttag} = load i32, ptr {base_ptr}").unwrap();
+                    writeln!(out, "  %t{tis_none} = icmp eq i32 %t{ttag}, 0").unwrap();
+                    writeln!(
+                        out,
+                        "  br i1 %t{tis_none}, label %opt_fail_{lbl}, label %opt_ok_{lbl}"
+                    )
+                    .unwrap();
+                    writeln!(out, "opt_fail_{lbl}:").unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_1_trap(i32 {})",
+                        AbiStatus::UnwrapNone as i32
+                    )
+                    .unwrap();
+                    writeln!(out, "  unreachable").unwrap();
+                    writeln!(out, "opt_ok_{lbl}:").unwrap();
+                    let fp = next_tmp();
+                    let fv = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{fp} = getelementptr {opt_agg_ty}, ptr {base_ptr}, i32 0, i32 1"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{fv} = load {dst_ty}, ptr %t{fp}").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{fv}, ptr %val_{dst}").unwrap();
+                }
+
+                // Algebraic Enums (ADT tagged union: tag:i32 @ 0 + payload @ byte 8)
+                InstKind::EnumNew {
+                    enum_id,
+                    variant,
+                    fields,
+                } => {
+                    writeln!(out, "  store {dst_ty} zeroinitializer, ptr %val_{dst}").unwrap();
+                    writeln!(out, "  store i32 {variant}, ptr %val_{dst}").unwrap();
+                    for (i, fv) in fields.iter().enumerate() {
+                        let fty = llvm_type(&val_types[fv]);
+                        let fp = next_tmp();
+                        let tl = next_tmp();
+                        writeln!(
+                            out,
+                            "  %t{fp} = getelementptr %VeloEnum_{}_v{variant}, ptr %val_{dst}, i32 0, i32 {}",
+                            enum_id.0,
+                            2 + i
+                        )
+                        .unwrap();
+                        writeln!(out, "  %t{tl} = load {fty}, ptr %val_{}", fv.0).unwrap();
+                        writeln!(out, "  store {fty} %t{tl}, ptr %t{fp}").unwrap();
+                    }
+                }
+                InstKind::EnumTag(v) => {
+                    let base_ptr = if matches!(val_types[v], IrType::Ref { .. }) {
+                        let tp = next_tmp();
+                        writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", v.0).unwrap();
+                        format!("%t{tp}")
+                    } else {
+                        format!("%val_{}", v.0)
+                    };
+                    let t1 = next_tmp();
+                    let t2 = next_tmp();
+                    writeln!(out, "  %t{t1} = load i32, ptr {base_ptr}").unwrap();
+                    writeln!(out, "  %t{t2} = zext i32 %t{t1} to i64").unwrap();
+                    writeln!(out, "  store i64 %t{t2}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::EnumField {
+                    base,
+                    variant,
+                    field_index,
+                } => {
+                    let bty = &val_types[base];
+                    let (base_ptr, eid) = match bty {
+                        IrType::Ref { inner, .. } => {
+                            let tp = next_tmp();
+                            writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", base.0).unwrap();
+                            let IrType::Enum(eid) = inner.as_ref() else {
+                                unreachable!("verified enum_field target");
+                            };
+                            (format!("%t{tp}"), *eid)
+                        }
+                        IrType::Enum(eid) => (format!("%val_{}", base.0), *eid),
+                        _ => unreachable!("verified enum_field target"),
+                    };
+                    let fp = next_tmp();
+                    let fv = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{fp} = getelementptr %VeloEnum_{}_v{variant}, ptr {base_ptr}, i32 0, i32 {}",
+                        eid.0,
+                        2 + field_index
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{fv} = load {dst_ty}, ptr %t{fp}").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{fv}, ptr %val_{dst}").unwrap();
                 }
 
                 // Result<T, E> — unified generic `{ i32, i32, T }` (and `%VeloDecRes` for decimals)

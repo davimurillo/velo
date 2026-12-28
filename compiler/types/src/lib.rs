@@ -89,6 +89,7 @@ pub enum Type {
     },
     Tuple(Vec<Type>),
     Struct(String),
+    Enum(String),
     Named(String),
     /// Sentinel type used only after emitting a diagnostic to avoid error cascades.
     Poison,
@@ -155,7 +156,7 @@ impl fmt::Display for Type {
                 }
                 f.write_str(")")
             }
-            Self::Struct(n) | Self::Named(n) => f.write_str(n),
+            Self::Struct(n) | Self::Enum(n) | Self::Named(n) => f.write_str(n),
             Self::Poison => f.write_str("<error>"),
         }
     }
@@ -175,6 +176,20 @@ pub struct FnSignature {
 pub struct StructInfo {
     pub name: String,
     pub fields: Vec<(String, Type)>,
+}
+
+/// Variant definition inside a nominal `enum` (VELO-SPEC-011).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumVariantInfo {
+    pub name: String,
+    pub fields: Vec<Type>,
+}
+
+/// Nominal algebraic enum definition metadata (VELO-SPEC-011).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumInfo {
+    pub name: String,
+    pub variants: Vec<EnumVariantInfo>,
 }
 
 /// Receiver discipline for methods inside `impl TypeName` blocks.

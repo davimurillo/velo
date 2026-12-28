@@ -45,6 +45,7 @@ pub struct RuntimeFuncs {
     pub alloc: u32,
     pub mem_copy: u32,
     pub mem_clone: u32,
+    pub str_eq: u32,
     pub write_fd: u32,
     pub trap: u32,
     pub print_str: u32,
@@ -151,6 +152,7 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
         alloc: module.reserve_func(vec![ValType::I32], vec![ValType::I32]),
         mem_copy: module.reserve_func(vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
         mem_clone: module.reserve_func(vec![ValType::I32, ValType::I32], vec![ValType::I32]),
+        str_eq: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
         write_fd: module.reserve_func(vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
         trap: module.reserve_func(vec![ValType::I32], vec![]),
         print_str: module.reserve_func(vec![ValType::I64], vec![]),
@@ -208,6 +210,7 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
     build_alloc(module, &rt);
     build_mem_copy(module, &rt);
     build_mem_clone(module, &rt);
+    build_str_eq(module, &rt);
     build_write_fd(module, &rt);
     build_trap(module, &rt, data);
     build_print_str(module, &rt);
@@ -385,6 +388,77 @@ fn build_mem_clone(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.call(rt.mem_copy);
     b.local_get(dst);
     m.set_func_body(rt.mem_clone, b);
+}
+
+fn build_str_eq(m: &mut WasmModule, rt: &RuntimeFuncs) {
+    // params: 0=a (packed ptr|len<<32), 1=b (packed ptr|len<<32) -> i32 (1 if equal, 0 otherwise)
+    let mut b = FuncBody::new();
+    let len_a = 2 + b.add_local(ValType::I32);
+    let len_b = 2 + b.add_local(ValType::I32);
+    let ptr_a = 2 + b.add_local(ValType::I32);
+    let ptr_b = 2 + b.add_local(ValType::I32);
+    let i = 2 + b.add_local(ValType::I32);
+
+    b.local_get(0);
+    b.i64_const(32);
+    b.i64_shr_u();
+    b.i32_wrap_i64();
+    b.local_set(len_a);
+
+    b.local_get(1);
+    b.i64_const(32);
+    b.i64_shr_u();
+    b.i32_wrap_i64();
+    b.local_set(len_b);
+
+    b.local_get(len_a);
+    b.local_get(len_b);
+    b.i32_ne();
+    b.if_(BlockType::Empty);
+    b.i32_const(0);
+    b.return_();
+    b.end();
+
+    b.local_get(0);
+    b.i32_wrap_i64();
+    b.local_set(ptr_a);
+    b.local_get(1);
+    b.i32_wrap_i64();
+    b.local_set(ptr_b);
+
+    b.i32_const(0);
+    b.local_set(i);
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(i);
+    b.local_get(len_a);
+    b.i32_ge_u();
+    b.br_if(1);
+
+    b.local_get(ptr_a);
+    b.local_get(i);
+    b.i32_add();
+    b.i32_load8_u(0, 0);
+    b.local_get(ptr_b);
+    b.local_get(i);
+    b.i32_add();
+    b.i32_load8_u(0, 0);
+    b.i32_ne();
+    b.if_(BlockType::Empty);
+    b.i32_const(0);
+    b.return_();
+    b.end();
+
+    b.local_get(i);
+    b.i32_const(1);
+    b.i32_add();
+    b.local_set(i);
+    b.br(0);
+    b.end();
+    b.end();
+
+    b.i32_const(1);
+    m.set_func_body(rt.str_eq, b);
 }
 
 fn build_write_fd(m: &mut WasmModule, rt: &RuntimeFuncs) {

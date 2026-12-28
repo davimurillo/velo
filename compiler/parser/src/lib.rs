@@ -1220,6 +1220,7 @@ impl<'a> Parser<'a> {
                 first
             }
             TokenKind::KwIf => self.parse_if_expr(),
+            TokenKind::KwMatch => self.parse_match_expr(),
             TokenKind::LBrace => {
                 if let Some(b) = self.parse_block() {
                     let span = b.span;
@@ -1411,6 +1412,248 @@ impl<'a> Parser<'a> {
                 else_branch,
             },
             span: start.merge(end),
+        }
+    }
+
+    fn parse_match_expr(&mut self) -> Expr {
+        let start = self.bump().span; // 'match'
+        let prev_allow = self.allow_struct_lit;
+        self.allow_struct_lit = false;
+        let scrutinee = self.parse_expr(0);
+        self.allow_struct_lit = prev_allow;
+        self.skip_newlines();
+        let _ = self.expect(TokenKind::LBrace, "`{` after `match` expression");
+        self.skip_separators();
+
+        let mut arms = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let before = self.pos;
+            let pattern = self.parse_pattern();
+            self.skip_newlines();
+            let _ = self.expect(TokenKind::FatArrow, "`=>` in match arm");
+            self.skip_newlines();
+            let body = self.parse_expr(0);
+            let arm_span = pattern.span.merge(body.span);
+            arms.push(MatchArm {
+                id: self.alloc_id(),
+                pattern,
+                body,
+                span: arm_span,
+            });
+            if *self.peek_kind() == TokenKind::Comma {
+                self.bump();
+            }
+            self.skip_separators();
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        let end = self
+            .expect(TokenKind::RBrace, "`}`")
+            .unwrap_or(self.current().span);
+        Expr {
+            id: self.alloc_id(),
+            kind: ExprKind::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            span: start.merge(end),
+        }
+    }
+
+    fn parse_pattern_binding(&mut self) -> PatternBinding {
+        match self.peek_kind().clone() {
+            TokenKind::Underscore => {
+                let span = self.bump().span;
+                PatternBinding {
+                    id: self.alloc_id(),
+                    name: None,
+                    span,
+                }
+            }
+            TokenKind::Ident(name) => {
+                let span = self.bump().span;
+                PatternBinding {
+                    id: self.alloc_id(),
+                    name: Some(Ident { name, span }),
+                    span,
+                }
+            }
+            other => {
+                let span = self.current().span;
+                self.diags.push(Diagnostic::error(
+                    "E0101",
+                    format!("expected pattern binding or `_`, found `{other:?}`"),
+                    span,
+                ));
+                PatternBinding {
+                    id: self.alloc_id(),
+                    name: None,
+                    span,
+                }
+            }
+        }
+    }
+
+    fn parse_pattern(&mut self) -> Pattern {
+        match self.peek_kind().clone() {
+            TokenKind::Underscore => {
+                let span = self.bump().span;
+                Pattern {
+                    id: self.alloc_id(),
+                    kind: PatternKind::Wildcard,
+                    span,
+                }
+            }
+            TokenKind::KwTrue => {
+                let span = self.bump().span;
+                Pattern {
+                    id: self.alloc_id(),
+                    kind: PatternKind::Bool(true),
+                    span,
+                }
+            }
+            TokenKind::KwFalse => {
+                let span = self.bump().span;
+                Pattern {
+                    id: self.alloc_id(),
+                    kind: PatternKind::Bool(false),
+                    span,
+                }
+            }
+            TokenKind::Minus => {
+                let start = self.bump().span;
+                if let TokenKind::IntLiteral { raw, radix, .. } = self.peek_kind().clone() {
+                    let end = self.bump().span;
+                    let v = i64::from_str_radix(&raw, radix).unwrap_or(0).wrapping_neg();
+                    Pattern {
+                        id: self.alloc_id(),
+                        kind: PatternKind::Int(v),
+                        span: start.merge(end),
+                    }
+                } else {
+                    self.diags.push(Diagnostic::error(
+                        "E0101",
+                        "expected integer literal after `-` in pattern",
+                        start,
+                    ));
+                    Pattern {
+                        id: self.alloc_id(),
+                        kind: PatternKind::Wildcard,
+                        span: start,
+                    }
+                }
+            }
+            TokenKind::IntLiteral { raw, radix, .. } => {
+                let span = self.bump().span;
+                let v = i64::from_str_radix(&raw, radix).unwrap_or(0);
+                Pattern {
+                    id: self.alloc_id(),
+                    kind: PatternKind::Int(v),
+                    span,
+                }
+            }
+            TokenKind::StringLiteral(s) => {
+                let span = self.bump().span;
+                Pattern {
+                    id: self.alloc_id(),
+                    kind: PatternKind::String(s),
+                    span,
+                }
+            }
+            TokenKind::Ident(name) => {
+                let start = self.bump().span;
+                let ident = Ident {
+                    name: name.clone(),
+                    span: start,
+                };
+                if *self.peek_kind() == TokenKind::ColonColon {
+                    self.bump();
+                    let variant = self.parse_ident("enum variant name").unwrap_or(Ident {
+                        name: String::new(),
+                        span: start,
+                    });
+                    let mut end = variant.span;
+                    let mut bindings = Vec::new();
+                    if *self.peek_kind() == TokenKind::LParen {
+                        self.bump();
+                        self.skip_newlines();
+                        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                            bindings.push(self.parse_pattern_binding());
+                            self.skip_newlines();
+                            if *self.peek_kind() == TokenKind::Comma {
+                                self.bump();
+                                self.skip_newlines();
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Some(rp) = self.expect(TokenKind::RParen, "`)`") {
+                            end = rp;
+                        }
+                    }
+                    return Pattern {
+                        id: self.alloc_id(),
+                        kind: PatternKind::Variant {
+                            enum_name: ident,
+                            variant,
+                            bindings,
+                        },
+                        span: start.merge(end),
+                    };
+                }
+                if name == "None" {
+                    return Pattern {
+                        id: self.alloc_id(),
+                        kind: PatternKind::None,
+                        span: start,
+                    };
+                }
+                if matches!(name.as_str(), "Some" | "Ok" | "Err")
+                    && *self.peek_kind() == TokenKind::LParen
+                {
+                    self.bump();
+                    self.skip_newlines();
+                    let bind = self.parse_pattern_binding();
+                    self.skip_newlines();
+                    let end = self.expect(TokenKind::RParen, "`)`").unwrap_or(bind.span);
+                    let kind = match name.as_str() {
+                        "Some" => PatternKind::Some(bind),
+                        "Ok" => PatternKind::Ok(bind),
+                        _ => PatternKind::Err(bind),
+                    };
+                    return Pattern {
+                        id: self.alloc_id(),
+                        kind,
+                        span: start.merge(end),
+                    };
+                }
+                Pattern {
+                    id: self.alloc_id(),
+                    kind: PatternKind::Binding(PatternBinding {
+                        id: self.alloc_id(),
+                        name: Some(ident),
+                        span: start,
+                    }),
+                    span: start,
+                }
+            }
+            other => {
+                let span = self.current().span;
+                self.diags.push(Diagnostic::error(
+                    "E0101",
+                    format!("expected match pattern, found `{other:?}`"),
+                    span,
+                ));
+                if !matches!(other, TokenKind::Eof | TokenKind::RBrace | TokenKind::FatArrow) {
+                    self.bump();
+                }
+                Pattern {
+                    id: self.alloc_id(),
+                    kind: PatternKind::Wildcard,
+                    span,
+                }
+            }
         }
     }
 }
