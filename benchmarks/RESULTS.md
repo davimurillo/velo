@@ -1,4 +1,4 @@
-# VELO — Reproducible Benchmarks (WASM/WASI + LLVM Native)
+# VELO — Reproducible Benchmarks (`v0.2.0` — WASM/WASI + LLVM Native)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`RESULTS.es.md`)](RESULTS.es.md)
 >
@@ -7,19 +7,19 @@
 ## Measurement Environment
 
 - **Hardware / OS:** Apple Silicon `arm64` — `macOS 27.3`
-- **VELO:** `v0.1.0` (`--release`), measured across **both official backends**:
+- **VELO:** **`v0.2.0`** (`--release`, `VELO_ABI_V0_2`), measured across **both official backends**:
   - `wasm32-wasi` (*Default Deny* sandbox executed via `wasmtime 52.0.1`)
   - `native` (VELO IR → LLVM IR → `clang -O2` + `libvelo_rt_ffi.a` over `#![no_std]` `velo-rt-decimal`)
 - **Baselines:** C (Apple `clang 21.0.0 -O3`), Rust (`rustc 1.101.0 -O`), Bun (`1.4.4`), Node.js (`v24.14.1`), Python (`3.12.7` + `decimal.Decimal` C `libmpdec`).
-- **Methodology:** 1 warmup run + 5 timed wall-clock runs (including process startup), asserting identical output across all languages.
+- **Methodology:** 1 warmup run + 5 timed wall-clock runs (including process startup; Wasmtime startup median `7.03 ms`), asserting identical output across all languages.
 
-## Compilation & Binary Sizes
+## Compilation & Binary Sizes (`v0.2.0`)
 
 | Program | WASM (`velo build`) | LLVM Native (`velo build --target native`) |
 |---|---|---|
-| `benchmarks/int_loop/bench.velo` | `4,891 bytes` (~5 KB) | `97.20 ms` · Static `arm64` Mach-O (`1.52 MB` with runtime) |
-| `benchmarks/decimal_ledger/bench.velo` | `10.08 ms` · `4,997 bytes` | `79.36 ms` · `arm64` Mach-O |
-| `benchmarks/decimal_rounding/bench.velo` | `8.00 ms` · `5,008 bytes` | `78.65 ms` · `arm64` Mach-O |
+| `benchmarks/int_loop/bench.velo` | `5,501 bytes` (~5.5 KB) | `75.53 ms` · Static `arm64` Mach-O (`1.52 MB` with runtime) |
+| `benchmarks/decimal_ledger/bench.velo` | `9.45 ms` · `5,607 bytes` | `87.21 ms` · `arm64` Mach-O |
+| `benchmarks/decimal_rounding/bench.velo` | `7.77 ms` · `5,618 bytes` | `93.18 ms` · `arm64` Mach-O |
 
 ---
 
@@ -27,13 +27,13 @@
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative |
 |---|---:|---:|---:|---:|
-| Rust (`rustc -O`) | **79.78** | 79.64 | 81.63 | `1.00×` |
-| C (Apple `clang -O3`) | **80.89** | 79.61 | 81.12 | `1.01×` |
-| **VELO (LLVM Native `--target native`)** | **81.46** | 80.24 | 82.10 | **`1.02×`** |
-| **VELO (WASM/WASI + Wasmtime)** | **95.50** | 94.44 | 95.90 | **`1.20×`** |
-| Bun 1.4.4 (JSC JIT) | 671.86 | 669.55 | 941.99 | `8.42×` |
-| Python 3.12 (CPython) | 1614.46 | 1602.89 | 1817.57 | `20.24×` |
-| Node.js v24 (V8 JIT) | 2921.26 | 2893.96 | 3059.70 | `36.62×` |
+| Rust (`rustc -O`) | **83.51** | 82.49 | 84.19 | `1.00×` |
+| **VELO v0.2 (LLVM Native `--target native`)** | **84.12** | 83.06 | 85.99 | **`1.01×`** |
+| C (Apple `clang -O3`) | **89.18** | 83.41 | 90.32 | `1.07×` |
+| **VELO v0.2 (WASM/WASI + Wasmtime)** | **99.21** | 98.02 | 99.86 | **`1.19×`** |
+| Bun 1.4.4 (JSC JIT) | 682.76 | 681.01 | 940.24 | `8.18×` |
+| Python 3.12 (CPython) | 1616.79 | 1599.15 | 1677.68 | `19.36×` |
+| Node.js v24 (V8 JIT) | 2955.45 | 2901.75 | 3354.66 | `35.39×` |
 
 ---
 
@@ -43,12 +43,12 @@
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative |
 |---|---:|---:|---:|---:|
-| C (`-O3`, manual fixed-scale `__int128`) | **6.44** | 6.15 | 9.36 | `1.00×` |
-| **VELO (WASM/WASI, native 128-bit `Decimal`)** | **9.35** | 8.54 | 12.05 | **`1.45×`** |
-| **VELO (LLVM Native `--target native`)** | **9.60** | 7.30 | 13.92 | **`1.49×`** |
-| Bun 1.4.4 (manual fixed-scale `BigInt`) | 12.09 | 11.43 | 12.47 | `1.88×` |
-| Python 3.12 (`decimal.Decimal` C `libmpdec`) | 31.67 | 29.25 | 32.33 | `4.92×` |
-| Node.js v24 (manual fixed-scale `BigInt`) | 90.24 | 85.86 | 135.97 | `14.01×` |
+| C (`-O3`, manual fixed-scale `__int128`) | **6.99** | 5.30 | 9.98 | `1.00×` |
+| **VELO v0.2 (WASM/WASI, native 128-bit `Decimal`)** | **8.26** | 7.37 | 11.67 | **`1.18×`** |
+| **VELO v0.2 (LLVM Native `--target native`)** | **9.07** | 8.09 | 14.63 | **`1.30×`** |
+| Bun 1.4.4 (manual fixed-scale `BigInt`) | 11.31 | 10.98 | 11.71 | `1.62×` |
+| Python 3.12 (`decimal.Decimal` C `libmpdec`) | 30.75 | 29.39 | 31.72 | `4.40×` |
+| Node.js v24 (manual fixed-scale `BigInt`) | 121.27 | 87.88 | 124.55 | `17.36×` |
 
 ---
 
@@ -56,18 +56,18 @@
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative |
 |---|---:|---:|---:|---:|
-| **VELO (LLVM Native `--target native`)** | **5.51** | 4.40 | 9.56 | **`1.00×`** |
-| **VELO (WASM/WASI, `div_round HALF_EVEN`)** | **6.92** | 6.30 | 7.71 | **`1.26×`** |
-| Bun 1.4.4 (manual `BigInt` `HALF_EVEN`) | 10.69 | 10.12 | 11.33 | `1.94×` |
-| Python 3.12 (`decimal.Decimal` `ROUND_HALF_EVEN`) | 29.75 | 28.70 | 30.73 | `5.40×` |
-| Node.js v24 (manual `BigInt` `HALF_EVEN`) | 89.86 | 89.12 | 93.64 | `16.31×` |
+| **VELO v0.2 (WASM/WASI, `div_round HALF_EVEN`)** | **7.69** | 7.10 | 8.62 | **`1.00×`** |
+| **VELO v0.2 (LLVM Native `--target native`)** | **8.97** | 7.06 | 12.42 | **`1.17×`** |
+| Bun 1.4.4 (manual `BigInt` `HALF_EVEN`) | 9.57 | 9.31 | 10.14 | `1.24×` |
+| Python 3.12 (`decimal.Decimal` `ROUND_HALF_EVEN`) | 28.44 | 28.10 | 28.99 | `3.70×` |
+| Node.js v24 (manual `BigInt` `HALF_EVEN`) | 87.51 | 85.46 | 89.56 | `11.38×` |
 
 ---
 
-## Cumulative Performance Progression (Pre-Optimization → Multi-Backend)
+## Cumulative Performance Progression (`v0.1` Initial → `v0.2.0` Multi-Backend)
 
-| Benchmark | Initial VELO WASM | Optimized VELO WASM | VELO LLVM Native |
+| Benchmark | Initial VELO WASM (`v0.1`) | VELO `v0.2.0` WASM | VELO `v0.2.0` LLVM Native |
 |---|---:|---:|---:|
-| `i64` loop (20M) | `93.88 ms` | `95.50 ms` | **`81.46 ms`** (`1.02×` of Rust/C) |
-| Decimal ledger (50k tx) | `237.44 ms` | **`9.35 ms`** | **`9.60 ms`** (min `7.30 ms`) |
-| `/ 3` `HALF_EVEN` (20k) | `103.39 ms` | `6.92 ms` | **`5.51 ms`** (`1.00×`, #1) |
+| `i64` loop (20M) | `93.88 ms` | `99.21 ms` | **`84.12 ms`** (`1.01×` of Rust) |
+| Decimal ledger (50k tx) | `237.44 ms` | **`8.26 ms`** (`1.18×` of manual C) | **`9.07 ms`** |
+| `/ 3` `HALF_EVEN` (20k) | `103.39 ms` | **`7.69 ms`** (`1.00×`, #1) | **`8.97 ms`** (min `7.06 ms`) |

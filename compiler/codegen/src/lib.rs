@@ -3,15 +3,19 @@
 //! Defines the backend-independent [`CodegenBackend`] trait and implements the
 //! first official compiled backend: WebAssembly Core + WASI Preview 1.
 
+pub mod bindings;
 pub mod llvm;
 pub mod wasm_bin;
 mod wasm_runtime;
 
+pub use bindings::{emit_c_header, emit_web_bindings};
 pub use llvm::LlvmIrBackend;
 
 use std::collections::{HashMap, HashSet};
 use velo_diagnostics::Diagnostic;
-use velo_ir::{CmpOp, FuncId, InstKind, IrFunction, IrModule, IrType, Terminator, ValueId};
+use velo_ir::{
+    CmpOp, ExternFuncId, FuncId, InstKind, IrFunction, IrModule, IrType, Terminator, ValueId,
+};
 use velo_rt_abi::AbiStatus;
 use velo_span::Span;
 use wasm_bin::{BlockType, FuncBody, ValType, WasmModule};
@@ -50,13 +54,31 @@ impl CodegenBackend for WasmWasiBackend {
         }
 
         let heap_start = ((static_data.next_offset + 15) & !15).max(0x1000) as i32;
+
+        // Register all `extern "C"` imports into WASM `"env"` namespace BEFORE any defined functions
+        let mut ext_to_wasm_fn: HashMap<ExternFuncId, u32> = HashMap::new();
+        for ext in &ir.extern_functions {
+            let params: Vec<ValType> = ext.params.iter().map(|(_, ty)| ir_to_valtype(ty)).collect();
+            let results = if ext.return_type == IrType::Unit {
+                Vec::new()
+            } else {
+                vec![ir_to_valtype(&ext.return_type)]
+            };
+            let widx = wasm.add_import_func("env", &ext.link_name, params, results);
+            ext_to_wasm_fn.insert(ext.id, widx);
+        }
+
         let rt = emit_runtime(&mut wasm, &static_data, heap_start);
 
         // Reserve all user IR functions
         let mut ir_to_wasm_fn: HashMap<FuncId, u32> = HashMap::new();
         for func in &ir.functions {
             let params: Vec<ValType> = func.params.iter().map(|(_, ty)| ir_to_valtype(ty)).collect();
-            let results = vec![ir_to_valtype(&func.return_type)];
+            let results = if func.extern_abi.is_some() && func.return_type == IrType::Unit {
+                Vec::new()
+            } else {
+                vec![ir_to_valtype(&func.return_type)]
+            };
             let widx = wasm.reserve_func(params, results);
             ir_to_wasm_fn.insert(func.id, widx);
         }
@@ -67,7 +89,8 @@ impl CodegenBackend for WasmWasiBackend {
         // Emit all user IR functions
         for func in &ir.functions {
             let widx = ir_to_wasm_fn[&func.id];
-            let body = compile_function(ir, func, &rt, &ir_to_wasm_fn, &ir_strings)?;
+            let body =
+                compile_function(ir, func, &rt, &ir_to_wasm_fn, &ext_to_wasm_fn, &ir_strings)?;
             wasm.set_func_body(widx, body);
         }
 
@@ -90,6 +113,7 @@ impl CodegenBackend for WasmWasiBackend {
                         b.call(rt.trap);
                         b.end();
                     }
+                    IrType::Unit if entry_func.extern_abi.is_some() => {}
                     _ => {
                         b.drop_();
                     }
@@ -101,8 +125,8 @@ impl CodegenBackend for WasmWasiBackend {
         wasm.export_memory("memory", 0);
         wasm.export_func("_start", start_fn);
         for func in &ir.functions {
-            if func.is_pub && func.name != "_start" {
-                wasm.export_func(&func.name, ir_to_wasm_fn[&func.id]);
+            if (func.is_pub || func.extern_abi.is_some()) && func.export_name() != "_start" {
+                wasm.export_func(func.export_name(), ir_to_wasm_fn[&func.id]);
             }
         }
         Ok(wasm.finish())
@@ -297,6 +321,7 @@ fn compile_function(
     func: &IrFunction,
     rt: &RuntimeFuncs,
     fn_map: &HashMap<FuncId, u32>,
+    ext_map: &HashMap<ExternFuncId, u32>,
     strings: &[(i32, i32)],
 ) -> Result<FuncBody, Diagnostic> {
     let mut b = FuncBody::new();
@@ -326,11 +351,14 @@ fn compile_function(
 
     let tmp_ptr = param_count + b.add_local(ValType::I32);
 
+    let is_void_extern = func.extern_abi.is_some() && func.return_type == IrType::Unit;
+
     let ctx = EmitCtx {
         module,
         func,
         rt,
         fn_map,
+        ext_map,
         strings,
         local_slots: &local_slots,
         val_slots: &val_slots,
@@ -345,8 +373,10 @@ fn compile_function(
         }
         match &bb.terminator {
             Some(Terminator::Return(v)) => {
-                let (slot, _) = &val_slots[v];
-                b.local_get(*slot);
+                if !is_void_extern {
+                    let (slot, _) = &val_slots[v];
+                    b.local_get(*slot);
+                }
                 b.return_();
             }
             Some(Terminator::Trap(status)) => {
@@ -390,8 +420,10 @@ fn compile_function(
         let loop_depth = (n - 1 - idx) as u32;
         match &bb.terminator {
             Some(Terminator::Return(v)) => {
-                let (slot, _) = &val_slots[v];
-                b.local_get(*slot);
+                if !is_void_extern {
+                    let (slot, _) = &val_slots[v];
+                    b.local_get(*slot);
+                }
                 b.return_();
             }
             Some(Terminator::Jump(target)) => {
@@ -432,6 +464,7 @@ struct EmitCtx<'a> {
     func: &'a IrFunction,
     rt: &'a RuntimeFuncs,
     fn_map: &'a HashMap<FuncId, u32>,
+    ext_map: &'a HashMap<ExternFuncId, u32>,
     strings: &'a [(i32, i32)],
     local_slots: &'a [u32],
     val_slots: &'a HashMap<ValueId, (u32, IrType)>,
@@ -1327,6 +1360,21 @@ fn emit_inst(
                 b.local_get(get(*a));
             }
             b.call(fn_map[callee]);
+            let callee_fn = &ctx.module.functions[callee.0 as usize];
+            if callee_fn.extern_abi.is_some() && callee_fn.return_type == IrType::Unit {
+                b.i32_const(0);
+            }
+            b.local_set(dst);
+        }
+        InstKind::ExternCall { callee, args } => {
+            for a in args {
+                b.local_get(get(*a));
+            }
+            b.call(ctx.ext_map[callee]);
+            let ext_fn = &ctx.module.extern_functions[callee.0 as usize];
+            if ext_fn.return_type == IrType::Unit {
+                b.i32_const(0);
+            }
             b.local_set(dst);
         }
         InstKind::PrintStr(v) => {

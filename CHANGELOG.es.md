@@ -4,7 +4,14 @@
 
 ---
 
-## `v0.2.0-dev` (En progreso en `feature/VELO-02`)
+## `v0.2.0` (Verificado — Hitos M7–M11)
+
+### M11 — Interoperabilidad Nivel 1 (`extern "C"`, `--emit-c-header`, `--emit-web-bindings`) y Cierre `v0.2.0` (`VELO-SPEC-014`)
+- Se implementaron importaciones `extern "C" { ... }` y exportaciones sin mangling `pub extern "C" fn ...` de extremo a extremo (lexer, parser, enlazador de módulos, resolver, semántica, IR, WASM con importaciones `"env"` y LLVM Nativo omitiendo `@main` en bibliotecas `.o`).
+- Se impusieron contratos estrictos de frontera FFI Nivel 1: ABIs no soportadas emiten `E0601`; tipos no FFI-safe al cruzar `extern "C"` emiten `E0602` (permitiendo `Int64`, `Float64`, `Bool` como `velo_bool_t`/`int32_t` y `Unit`/`void`).
+- Se integró el efecto *Default Deny* `ffi.unsafe` para llamadas `extern "C"` (`E0501`) restringido exclusivamente a `--profile systems` (`E0502`), habilitando además `unsafe` como segmento válido de rutas de efecto en el parser.
+- Se añadieron `--emit-c-header <ruta.h>` (cabecera C99/C++11 con guardas y `VELO_ABI_VERSION`), `--emit-web-bindings <ruta>` (ES Module `.mjs` cero dependencias + `.d.ts` TypeScript), `--link <archivo.c|o|a>` repetible y salida de archivo objeto `.o` en `--target native`.
+- Se elevó la versión del workspace y la CLI a **`0.2.0`**, se añadieron `examples/interop/` (`c_helper.c`, `c_calls.velo`, `velo_exports.velo`), se verificaron ejecuciones reales en C99 (`-std=c99 -Wall -Wextra -Werror`) y Node.js v24 en `AT-18a..c`, y se actualizaron los benchmarks reproducibles de `v0.2.0` (**87/87** pruebas en verde, 0 advertencias de Clippy).
 
 ### M10 — Colecciones Seguras (`Vec<T>`), Bucles `for`, `String` Dinámico, `Percentage`, `DynamicMoney` y `runtime/memory` (`VELO-SPEC-013`)
 - Se implementó `Vec<T>` dinámico seguro (`[a, b, c]`, `[]`, `Vec::<T>::new()`, `.push()`, `.pop()`, `.get()`, `.len()`, `.is_empty()`) con verificación obligatoria de límites en `v[i]` y `v[i] = x` que detiene determinísticamente con `AbiStatus::IndexOutOfBounds (9)` en ambos backends (WASM y LLVM Nativo).

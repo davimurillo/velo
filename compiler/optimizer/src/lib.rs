@@ -138,10 +138,13 @@ mod tests {
             strings: vec![],
             structs: vec![],
             enums: vec![],
+            extern_functions: vec![],
             entry: Some(FuncId(0)),
             functions: vec![IrFunction {
                 id: FuncId(0),
                 is_pub: false,
+                extern_abi: None,
+                link_name: None,
                 name: "main".into(),
                 params: vec![],
                 return_type: IrType::Decimal,

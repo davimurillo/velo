@@ -17,6 +17,9 @@ pub const VELO_IR_VERSION: (u16, u16, u16) = (0, 2, 0);
 pub struct FuncId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExternFuncId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StructId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -253,8 +256,22 @@ pub struct IrModule {
     pub strings: Vec<String>,
     pub structs: Vec<IrStructDef>,
     pub enums: Vec<IrEnumDef>,
+    pub extern_functions: Vec<IrExternFunction>,
     pub functions: Vec<IrFunction>,
     pub entry: Option<FuncId>,
+}
+
+/// Foreign ABI function declaration imported via `extern "C" { ... }` (VELO-SPEC-014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrExternFunction {
+    pub id: ExternFuncId,
+    pub is_pub: bool,
+    pub name: String,
+    pub link_name: String,
+    pub abi: String,
+    pub params: Vec<(String, IrType)>,
+    pub return_type: IrType,
+    pub span: Span,
 }
 
 impl IrModule {
@@ -330,12 +347,21 @@ pub struct IrLocal {
 pub struct IrFunction {
     pub id: FuncId,
     pub is_pub: bool,
+    pub extern_abi: Option<String>,
+    pub link_name: Option<String>,
     pub name: String,
     pub params: Vec<(String, IrType)>,
     pub return_type: IrType,
     pub effects: Vec<String>,
     pub locals: Vec<IrLocal>,
     pub blocks: Vec<BasicBlock>,
+}
+
+impl IrFunction {
+    /// Returns the unmangled export / link symbol name for C-ABI or WASM exports.
+    pub fn export_name(&self) -> &str {
+        self.link_name.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -503,6 +529,10 @@ pub enum InstKind {
         callee: FuncId,
         args: Vec<ValueId>,
     },
+    ExternCall {
+        callee: ExternFuncId,
+        args: Vec<ValueId>,
+    },
     PrintStr(ValueId),
     PrintInt(ValueId),
     PrintDec(ValueId),
@@ -586,12 +616,53 @@ pub fn lower_program(
         });
     }
 
+    let mut extern_functions = Vec::new();
+    let mut extern_fn_ids: HashMap<String, ExternFuncId> = HashMap::new();
+    for item in &program.items {
+        if let ast::Item::ExternBlock(blk) = item {
+            for ef in &blk.functions {
+                if let Some(sig) = checked.extern_fns.get(&ef.name.name) {
+                    let id = ExternFuncId(extern_functions.len() as u32);
+                    extern_fn_ids.insert(ef.name.name.clone(), id);
+                    let params = ef
+                        .params
+                        .iter()
+                        .zip(sig.params.iter())
+                        .map(|(p, ty)| {
+                            (
+                                p.name.name.clone(),
+                                IrType::from_velo_type(ty, &struct_ids, &enum_ids),
+                            )
+                        })
+                        .collect();
+                    let return_type =
+                        IrType::from_velo_type(&sig.return_type, &struct_ids, &enum_ids);
+                    let link_name = ef
+                        .link_name
+                        .clone()
+                        .unwrap_or_else(|| ef.name.name.clone());
+                    extern_functions.push(IrExternFunction {
+                        id,
+                        is_pub: ef.is_pub,
+                        name: ef.name.name.clone(),
+                        link_name,
+                        abi: blk.abi.clone(),
+                        params,
+                        return_type,
+                        span: ef.span,
+                    });
+                }
+            }
+        }
+    }
+
     let mut module = IrModule {
         ir_version: VELO_IR_VERSION,
         name: module_name.into(),
         strings: Vec::new(),
         structs,
         enums,
+        extern_functions,
         functions: Vec::new(),
         entry: None,
     };
@@ -634,6 +705,7 @@ pub fn lower_program(
                     &struct_ids,
                     &enum_ids,
                     &fn_ids,
+                    &extern_fn_ids,
                 );
             }
             ast::Item::Impl(imp) => {
@@ -650,6 +722,7 @@ pub fn lower_program(
                             &struct_ids,
                             &enum_ids,
                             &fn_ids,
+                            &extern_fn_ids,
                         );
                     }
                 }
@@ -672,6 +745,7 @@ fn lower_one_function(
     struct_ids: &HashMap<String, StructId>,
     enum_ids: &HashMap<String, EnumId>,
     fn_ids: &HashMap<String, FuncId>,
+    extern_fn_ids: &HashMap<String, ExternFuncId>,
 ) {
     let sig = &checked.fn_signatures[canonical_name];
     let ret_ty = IrType::from_velo_type(&sig.return_type, struct_ids, enum_ids);
@@ -682,6 +756,7 @@ fn lower_one_function(
         struct_ids,
         enum_ids,
         fn_ids,
+        extern_fn_ids,
         fn_return_ty: ret_ty.clone(),
         locals: Vec::new(),
         sym_to_local: HashMap::new(),
@@ -724,6 +799,8 @@ fn lower_one_function(
     module.functions.push(IrFunction {
         id: func_id,
         is_pub: f.is_pub && !canonical_name.contains("::"),
+        extern_abi: f.extern_abi.as_ref().map(|(abi, _)| abi.clone()),
+        link_name: f.link_name.clone(),
         name: canonical_name.to_string(),
         params,
         return_type: ret_ty,
@@ -740,6 +817,7 @@ struct FnLowerer<'a> {
     struct_ids: &'a HashMap<String, StructId>,
     enum_ids: &'a HashMap<String, EnumId>,
     fn_ids: &'a HashMap<String, FuncId>,
+    extern_fn_ids: &'a HashMap<String, ExternFuncId>,
     fn_return_ty: IrType,
     locals: Vec<IrLocal>,
     sym_to_local: HashMap<SymbolId, LocalId>,
@@ -1471,6 +1549,16 @@ impl<'a> FnLowerer<'a> {
                                         ir_ty,
                                         InstKind::Call {
                                             callee: fid,
+                                            args: arg_vals,
+                                        },
+                                        expr.span,
+                                    );
+                                }
+                                if let Some(&eid) = self.extern_fn_ids.get(name) {
+                                    return self.emit(
+                                        ir_ty,
+                                        InstKind::ExternCall {
+                                            callee: eid,
                                             args: arg_vals,
                                         },
                                         expr.span,
@@ -3343,6 +3431,34 @@ fn verify_inst(
                 });
             }
         }
+        InstKind::ExternCall { callee, args } => {
+            if let Some(ext_fn) = module.extern_functions.get(callee.0 as usize) {
+                if args.len() != ext_fn.params.len() {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("extern call arity mismatch to `{}`", ext_fn.name),
+                    });
+                }
+                for (a, (_, pt)) in args.iter().zip(ext_fn.params.iter()) {
+                    if let Some(at) = require_val(func, *a, val_types, errors)
+                        && at != pt
+                    {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "extern call argument type mismatch to `{}`: expected `{pt}`, found `{at}`",
+                                ext_fn.name
+                            ),
+                        });
+                    }
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("extern call target ExternFuncId({}) out of bounds", callee.0),
+                });
+            }
+        }
         InstKind::Assert { cond, .. } => {
             if let Some(ct) = require_val(func, *cond, val_types, errors)
                 && *ct != IrType::Bool
@@ -3397,7 +3513,20 @@ impl fmt::Display for IrModule {
             }
             writeln!(f, " }}")?;
         }
+        for ext in &self.extern_functions {
+            write!(f, "extern \"{}\" fn @{}(", ext.abi, ext.link_name)?;
+            for (i, (pn, pt)) in ext.params.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{pn}: {pt}")?;
+            }
+            writeln!(f, ") -> {}", ext.return_type)?;
+        }
         for func in &self.functions {
+            if let Some(abi) = &func.extern_abi {
+                write!(f, "extern \"{abi}\" ")?;
+            }
             write!(f, "fn @{}(", func.name)?;
             for (i, (pn, pt)) in func.params.iter().enumerate() {
                 if i > 0 {
@@ -3464,10 +3593,13 @@ fn main() -> Result<Unit, Error> effects [io.stdout] {
             strings: vec![],
             structs: vec![],
             enums: vec![],
+            extern_functions: vec![],
             entry: Some(FuncId(0)),
             functions: vec![IrFunction {
                 id: FuncId(0),
                 is_pub: false,
+                extern_abi: None,
+                link_name: None,
                 name: "main".into(),
                 params: vec![],
                 return_type: IrType::Unit,

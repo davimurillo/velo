@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "velo-acceptance-tests"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-diagnostics",
  "velo-driver",
@@ -17,14 +17,14 @@ dependencies = [
 
 [[package]]
 name = "velo-ast"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-span",
 ]
 
 [[package]]
 name = "velo-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-diagnostics",
  "velo-driver",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "velo-codegen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-diagnostics",
  "velo-ir",
@@ -47,14 +47,14 @@ dependencies = [
 
 [[package]]
 name = "velo-diagnostics"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-span",
 ]
 
 [[package]]
 name = "velo-driver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-ast",
  "velo-codegen",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "velo-effects"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-diagnostics",
  "velo-ir",
@@ -86,11 +86,11 @@ dependencies = [
 
 [[package]]
 name = "velo-fmt"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "velo-ir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-ast",
  "velo-diagnostics",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "velo-lexer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-diagnostics",
  "velo-span",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "velo-optimizer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-ir",
  "velo-rt-decimal",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "velo-ownership"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-diagnostics",
  "velo-ir",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "velo-parser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-ast",
  "velo-diagnostics",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "velo-resolve"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-ast",
  "velo-diagnostics",
@@ -157,25 +157,25 @@ dependencies = [
 
 [[package]]
 name = "velo-rt-abi"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "velo-rt-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-rt-abi",
 ]
 
 [[package]]
 name = "velo-rt-decimal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-rt-abi",
 ]
 
 [[package]]
 name = "velo-rt-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-rt-abi",
  "velo-rt-decimal",
@@ -183,15 +183,15 @@ dependencies = [
 
 [[package]]
 name = "velo-rt-io"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "velo-rt-memory"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "velo-semantic"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-ast",
  "velo-diagnostics",
@@ -205,15 +205,15 @@ dependencies = [
 
 [[package]]
 name = "velo-span"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "velo-types"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "velo-rt-decimal",
 ]
 
 [[package]]
 name = "velo-vpm"
-version = "0.1.0"
+version = "0.2.0"

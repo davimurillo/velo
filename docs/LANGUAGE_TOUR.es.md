@@ -1,4 +1,4 @@
-# Recorrido del Lenguaje VELO (`v0.2.0-dev` — Verificado hasta M10)
+# Recorrido del Lenguaje VELO (`v0.2.0` — Verificado M0–M11)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 
@@ -135,7 +135,29 @@ assert(gross.add(DynamicMoney::new("EUR", 1.00)).is_err())
 
 ---
 
-## 6. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
+## 6. Interoperabilidad Nivel 1: `extern "C"`, `ffi.unsafe`, Headers C y Bindings Web (`VELO-SPEC-014`)
+
+- **Fronteras Estrictas (`E0601`/`E0602`):** Las fronteras `extern "C"` Nivel 1 solo admiten tipos escalares ABI-exactos (`Int64` ↔ `int64_t`/`bigint`, `Float64` ↔ `double`/`number`, `Bool` ↔ `velo_bool_t`/`int32_t`, y `Unit` ↔ `void`). Cualquier tipo no FFI-safe (`String`, `Vec<T>`, `Decimal`, `Result`, etc.) se rechaza en compilación con `E0602`.
+- **Capacidad FFI *Default Deny* (`E0501`/`E0502`):** Llamar a funciones importadas vía `extern "C"` exige declarar `effects [ffi.unsafe]` y compilar con `--profile systems`.
+- **Exportando el motor decimal exacto de VELO a C y Web/JS:**
+
+```velo
+extern "C" {
+    fn c_apply_bps_fee(cents: Int64, bps: Int64) -> Int64
+}
+
+pub extern "C" fn velo_verify_exact_tax(net_cents: Int64, tax_bps: Int64, expected_cents: Int64) -> Bool {
+    let net = Decimal::from_i64(net_cents).div_exact(100.0).unwrap()
+    let rate = Decimal::from_i64(tax_bps).div_exact(10000.0).unwrap()
+    let computed = (net * rate).round(2, RoundingMode::HALF_EVEN).unwrap()
+    let expected = Decimal::from_i64(expected_cents).div_exact(100.0).unwrap()
+    return computed == expected
+}
+```
+
+---
+
+## 7. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
 
 - **Inmutabilidad por defecto:** `let` es inmutable (`E0401`); usa `let mut` para mutar.
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).

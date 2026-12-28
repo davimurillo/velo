@@ -50,6 +50,7 @@ pub enum TokenKind {
     KwDiscard,
     KwAssert,
     KwConst,
+    KwExtern,
     KwUnsafe,
     KwProfile,
 
@@ -522,6 +523,7 @@ impl<'a> Lexer<'a> {
             "discard" => TokenKind::KwDiscard,
             "assert" => TokenKind::KwAssert,
             "const" => TokenKind::KwConst,
+            "extern" => TokenKind::KwExtern,
             "unsafe" => TokenKind::KwUnsafe,
             "profile" => TokenKind::KwProfile,
             "_" => TokenKind::Underscore,

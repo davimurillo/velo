@@ -56,6 +56,10 @@ path = "integration/modules_stdlib_vpm_acceptance.rs"
 name = "collections_acceptance"
 path = "semantics/collections_strings_for_acceptance.rs"
 
+[[test]]
+name = "interop_acceptance"
+path = "integration/interop_level1_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

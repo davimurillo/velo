@@ -1,4 +1,4 @@
-# VELO Language Tour (`v0.2.0-dev` — Verified through M10)
+# VELO Language Tour (`v0.2.0` — Verified M0–M11)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`LANGUAGE_TOUR.es.md`)](LANGUAGE_TOUR.es.md)
 
@@ -135,7 +135,29 @@ assert(gross.add(DynamicMoney::new("EUR", 1.00)).is_err())
 
 ---
 
-## 6. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 6. Level-1 Interoperability: `extern "C"`, `ffi.unsafe`, C Headers & Web Bindings (`VELO-SPEC-014`)
+
+- **Strict Boundaries (`E0601`/`E0602`):** Level-1 `extern "C"` boundaries accept only ABI-exact scalar types (`Int64` ↔ `int64_t`/`bigint`, `Float64` ↔ `double`/`number`, `Bool` ↔ `velo_bool_t`/`int32_t`, and `Unit` ↔ `void`). Non-FFI-safe types (`String`, `Vec<T>`, `Decimal`, `Result`, etc.) are rejected at compile time with `E0602`.
+- **Default-Deny FFI Capability (`E0501`/`E0502`):** Calling imported `extern "C"` functions requires `effects [ffi.unsafe]` and compiling with `--profile systems`.
+- **Exporting VELO's exact decimal engine to C and Web/JS:**
+
+```velo
+extern "C" {
+    fn c_apply_bps_fee(cents: Int64, bps: Int64) -> Int64
+}
+
+pub extern "C" fn velo_verify_exact_tax(net_cents: Int64, tax_bps: Int64, expected_cents: Int64) -> Bool {
+    let net = Decimal::from_i64(net_cents).div_exact(100.0).unwrap()
+    let rate = Decimal::from_i64(tax_bps).div_exact(10000.0).unwrap()
+    let computed = (net * rate).round(2, RoundingMode::HALF_EVEN).unwrap()
+    let expected = Decimal::from_i64(expected_cents).div_exact(100.0).unwrap()
+    return computed == expected
+}
+```
+
+---
+
+## 7. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

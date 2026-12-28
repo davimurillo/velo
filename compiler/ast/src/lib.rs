@@ -37,11 +37,36 @@ pub struct Program {
 pub enum Item {
     Import(ImportDecl),
     Function(FunctionDecl),
+    ExternBlock(ExternBlockDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
     Impl(ImplDecl),
     Const(ConstDecl),
     TypeAlias(TypeAliasDecl),
+}
+
+/// Foreign ABI declaration block (`extern "C" { fn foo(x: Int64) -> Int64 }`, VELO-SPEC-014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternBlockDecl {
+    pub id: NodeId,
+    pub is_pub: bool,
+    pub abi: String,
+    pub abi_span: Span,
+    pub functions: Vec<ExternFnDecl>,
+    pub span: Span,
+}
+
+/// Single foreign function signature inside an `extern "C" { ... }` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternFnDecl {
+    pub id: NodeId,
+    pub is_pub: bool,
+    pub name: Ident,
+    /// Original unmangled foreign symbol name across multi-file linking.
+    pub link_name: Option<String>,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeExpr>,
+    pub span: Span,
 }
 
 /// Module import declaration (`import std::finance { compute_tax }` or `import billing::tax as tx`).
@@ -84,6 +109,10 @@ pub enum ReceiverKind {
 pub struct FunctionDecl {
     pub id: NodeId,
     pub is_pub: bool,
+    /// Optional foreign ABI export (`extern "C" fn ...`, VELO-SPEC-014).
+    pub extern_abi: Option<(String, Span)>,
+    /// Original unmangled C-ABI link name preserved across multi-file module linking.
+    pub link_name: Option<String>,
     pub name: Ident,
     pub type_params: Vec<Ident>,
     pub params: Vec<Param>,

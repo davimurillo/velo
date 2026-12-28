@@ -13,6 +13,7 @@ pub struct SymbolId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolKind {
     Function,
+    ExternFunction,
     Param,
     Local { mutable: bool },
     Struct,
@@ -183,6 +184,18 @@ impl<'a> Resolver<'a> {
                     );
                     self.res.node_symbols.insert(f.id, id);
                     self.res.top_level.insert(f.name.name.clone(), id);
+                }
+                Item::ExternBlock(blk) => {
+                    for ef in &blk.functions {
+                        let id = self.define_in_current_scope(
+                            ef.name.name.clone(),
+                            SymbolKind::ExternFunction,
+                            ef.name.span,
+                            false,
+                        );
+                        self.res.node_symbols.insert(ef.id, id);
+                        self.res.top_level.insert(ef.name.name.clone(), id);
+                    }
                 }
                 Item::Struct(s) => {
                     let id = self.define_in_current_scope(

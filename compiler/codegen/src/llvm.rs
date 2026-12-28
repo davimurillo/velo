@@ -105,6 +105,21 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare void @velo_abi_v0_2_vec_push(ptr, ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_2_vec_elem_ptr(ptr, i64)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_2_vec_pop_ptr(ptr)").unwrap();
+    for ext in &module.extern_functions {
+        let ret_ty = if ext.return_type == IrType::Unit {
+            "void".to_string()
+        } else {
+            llvm_type(&ext.return_type)
+        };
+        let params: Vec<String> = ext.params.iter().map(|(_, t)| llvm_type(t)).collect();
+        writeln!(
+            out,
+            "declare {ret_ty} @{}({})",
+            ext.link_name,
+            params.join(", ")
+        )
+        .unwrap();
+    }
     writeln!(out).unwrap();
 
     // Emit global string literals
@@ -122,11 +137,18 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         writeln!(out).unwrap();
     }
 
-    // Emit all user functions (including `impl` methods sanitized `Type::m` -> `Type__m`)
+    // Emit all user functions (`extern "C" fn` uses unmangled C symbol; internal VELO uses `@velo_fn_*`)
     let fn_names: HashMap<FuncId, String> = module
         .functions
         .iter()
-        .map(|f| (f.id, format!("@velo_fn_{}", f.name.replace("::", "__"))))
+        .map(|f| {
+            let sym = if f.extern_abi.is_some() {
+                format!("@{}", f.export_name())
+            } else {
+                format!("@velo_fn_{}", f.name.replace("::", "__"))
+            };
+            (f.id, sym)
+        })
         .collect();
 
     for func in &module.functions {
@@ -134,10 +156,11 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         writeln!(out).unwrap();
     }
 
-    // Emit native C `main() -> i32` wrapper invoking `@velo_fn_main`
-    writeln!(out, "define i32 @main() {{").unwrap();
-    writeln!(out, "entry:").unwrap();
+    // Emit native C `main() -> i32` wrapper ONLY when the VELO module defines `fn main()`
+    // (pure library modules exporting `pub extern "C" fn` link directly into external C/Rust hosts!)
     if let Some(entry_id) = module.entry {
+        writeln!(out, "define i32 @main() {{").unwrap();
+        writeln!(out, "entry:").unwrap();
         let entry_fn = &module.functions[entry_id.0 as usize];
         let ret_ty = llvm_type(&entry_fn.return_type);
         let sym = &fn_names[&entry_id];
@@ -154,15 +177,17 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
                 writeln!(out, "ok:").unwrap();
                 writeln!(out, "  ret i32 0").unwrap();
             }
+            IrType::Unit if entry_fn.extern_abi.is_some() => {
+                writeln!(out, "  call void {sym}()").unwrap();
+                writeln!(out, "  ret i32 0").unwrap();
+            }
             _ => {
                 writeln!(out, "  %_ignored = call {ret_ty} {sym}()").unwrap();
                 writeln!(out, "  ret i32 0").unwrap();
             }
         }
-    } else {
-        writeln!(out, "  ret i32 0").unwrap();
+        writeln!(out, "}}").unwrap();
     }
-    writeln!(out, "}}").unwrap();
 
     out
 }
@@ -329,7 +354,12 @@ fn emit_function(
     fn_names: &HashMap<FuncId, String>,
     out: &mut String,
 ) {
-    let ret_ty = llvm_type(&func.return_type);
+    let is_void_extern = func.extern_abi.is_some() && func.return_type == IrType::Unit;
+    let ret_ty = if is_void_extern {
+        "void".to_string()
+    } else {
+        llvm_type(&func.return_type)
+    };
     write!(out, "define {ret_ty} {}(", fn_names[&func.id]).unwrap();
     for (i, (_, ty)) in func.params.iter().enumerate() {
         if i > 0 {
@@ -1168,16 +1198,63 @@ fn emit_function(
                         writeln!(out, "  %t{ta} = load {aty}, ptr %val_{}", a.0).unwrap();
                         loaded.push((aty, ta));
                     }
-                    let tr = next_tmp();
-                    write!(out, "  %t{tr} = call {dst_ty} {}(", fn_names[callee]).unwrap();
-                    for (i, (aty, ta)) in loaded.iter().enumerate() {
-                        if i > 0 {
-                            write!(out, ", ").unwrap();
+                    let callee_fn = &module.functions[callee.0 as usize];
+                    let callee_void =
+                        callee_fn.extern_abi.is_some() && callee_fn.return_type == IrType::Unit;
+                    if callee_void {
+                        write!(out, "  call void {}(", fn_names[callee]).unwrap();
+                        for (i, (aty, ta)) in loaded.iter().enumerate() {
+                            if i > 0 {
+                                write!(out, ", ").unwrap();
+                            }
+                            write!(out, "{aty} %t{ta}").unwrap();
                         }
-                        write!(out, "{aty} %t{ta}").unwrap();
+                        writeln!(out, ")").unwrap();
+                        writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                    } else {
+                        let tr = next_tmp();
+                        write!(out, "  %t{tr} = call {dst_ty} {}(", fn_names[callee]).unwrap();
+                        for (i, (aty, ta)) in loaded.iter().enumerate() {
+                            if i > 0 {
+                                write!(out, ", ").unwrap();
+                            }
+                            write!(out, "{aty} %t{ta}").unwrap();
+                        }
+                        writeln!(out, ")").unwrap();
+                        writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
                     }
-                    writeln!(out, ")").unwrap();
-                    writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ExternCall { callee, args } => {
+                    let ext_fn = &module.extern_functions[callee.0 as usize];
+                    let mut loaded = Vec::with_capacity(args.len());
+                    for a in args {
+                        let aty = llvm_type(&val_types[a]);
+                        let ta = next_tmp();
+                        writeln!(out, "  %t{ta} = load {aty}, ptr %val_{}", a.0).unwrap();
+                        loaded.push((aty, ta));
+                    }
+                    if ext_fn.return_type == IrType::Unit {
+                        write!(out, "  call void @{}(", ext_fn.link_name).unwrap();
+                        for (i, (aty, ta)) in loaded.iter().enumerate() {
+                            if i > 0 {
+                                write!(out, ", ").unwrap();
+                            }
+                            write!(out, "{aty} %t{ta}").unwrap();
+                        }
+                        writeln!(out, ")").unwrap();
+                        writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                    } else {
+                        let tr = next_tmp();
+                        write!(out, "  %t{tr} = call {dst_ty} @{}(", ext_fn.link_name).unwrap();
+                        for (i, (aty, ta)) in loaded.iter().enumerate() {
+                            if i > 0 {
+                                write!(out, ", ").unwrap();
+                            }
+                            write!(out, "{aty} %t{ta}").unwrap();
+                        }
+                        writeln!(out, ")").unwrap();
+                        writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
+                    }
                 }
                 InstKind::PrintStr(v) => {
                     let ts = next_tmp();
@@ -1233,9 +1310,13 @@ fn emit_function(
 
         match &bb.terminator {
             Some(Terminator::Return(v)) => {
-                let t = next_tmp();
-                writeln!(out, "  %t{t} = load {ret_ty}, ptr %val_{}", v.0).unwrap();
-                writeln!(out, "  ret {ret_ty} %t{t}").unwrap();
+                if is_void_extern {
+                    writeln!(out, "  ret void").unwrap();
+                } else {
+                    let t = next_tmp();
+                    writeln!(out, "  %t{t} = load {ret_ty}, ptr %val_{}", v.0).unwrap();
+                    writeln!(out, "  ret {ret_ty} %t{t}").unwrap();
+                }
             }
             Some(Terminator::Jump(target)) => {
                 writeln!(out, "  br label %bb{}", target.0).unwrap();

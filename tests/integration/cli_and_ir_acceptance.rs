@@ -34,7 +34,7 @@ fn at_01_velo_doctor_reports_toolchain_and_abi() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("velo 0.1.0"));
+    assert!(stdout.contains("velo 0.2.0"));
     assert!(stdout.contains("0x00000200"));
     assert!(stdout.contains("wasmtime"));
 }
@@ -119,6 +119,7 @@ fn at_13_velo_ir_verifier_rejects_corrupted_ir() {
         strings: vec![],
         structs: vec![],
         enums: vec![],
+        extern_functions: vec![],
         functions: vec![],
         entry: None,
     };
@@ -129,6 +130,8 @@ fn at_13_velo_ir_verifier_rejects_corrupted_ir() {
     bad_ver.functions.push(IrFunction {
         id: FuncId(0),
         is_pub: false,
+        extern_abi: None,
+        link_name: None,
         name: "corrupt".into(),
         params: vec![],
         return_type: IrType::Decimal,

@@ -1,4 +1,4 @@
-# Getting Started — VELO (`v0.2.0-dev`)
+# Getting Started — VELO (`v0.2.0`)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`GETTING_STARTED.es.md`)](GETTING_STARTED.es.md)
 
@@ -91,11 +91,22 @@ import fx_kit { usd_to_pen }
 
 ---
 
-## 5. Browser HTML + WebAssembly Integration
-
-Any top-level `pub fn` is automatically exported in the compiled `.wasm` binary:
+## 5. Level-1 C-ABI & WebAssembly Interoperability (`VELO-SPEC-014`)
 
 ```zsh
+# 1. VELO calling native C99 (requires `--profile systems` and `effects [ffi.unsafe]`)
+./target/debug/velo run --target native --profile systems \
+  --link examples/interop/c_helper.c examples/interop/c_calls.velo
+
+# 2. C99/C++/Rust calling a VELO library via generated `.h` header and `.o` object
+./target/debug/velo build --target native --emit-c-header velo_exports.h \
+  examples/interop/velo_exports.velo -o velo_exports.o
+
+# 3. JavaScript/TypeScript & Browser calling VELO via generated `.mjs` + `.d.ts` bindings
+./target/debug/velo build --emit-web-bindings ./web_out \
+  examples/interop/velo_exports.velo -o ./web_out/velo_exports.wasm
+
+# Interactive HTML + WebAssembly demo
 ./target/debug/velo build examples/web/invoice.velo -o examples/web/invoice.wasm
 python3 -m http.server 8080 --directory examples/web
 # Open http://localhost:8080 (or open examples/web/index.html directly)
@@ -114,7 +125,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Regression Suite & Reproducible Benchmarks
 
 ```zsh
-# Full compiler, runtime, ownership, effects, modules, collections, WASM/LLVM parity, and VPM test suite (84 tests)
+# Full compiler, runtime, ownership, effects, modules, collections, C/WASM interop, parity, and VPM test suite (87 tests)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
