@@ -46,6 +46,11 @@ pub struct RuntimeFuncs {
     pub mem_copy: u32,
     pub mem_clone: u32,
     pub str_eq: u32,
+    pub str_concat: u32,
+    pub str_contains: u32,
+    pub vec_new: u32,
+    pub vec_ensure_cap: u32,
+    pub vec_elem_ptr: u32,
     pub write_fd: u32,
     pub trap: u32,
     pub print_str: u32,
@@ -153,6 +158,11 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
         mem_copy: module.reserve_func(vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
         mem_clone: module.reserve_func(vec![ValType::I32, ValType::I32], vec![ValType::I32]),
         str_eq: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
+        str_concat: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I64]),
+        str_contains: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
+        vec_new: module.reserve_func(vec![ValType::I32, ValType::I32], vec![ValType::I32]),
+        vec_ensure_cap: module.reserve_func(vec![ValType::I32, ValType::I32], vec![]),
+        vec_elem_ptr: module.reserve_func(vec![ValType::I32, ValType::I64], vec![ValType::I32]),
         write_fd: module.reserve_func(vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
         trap: module.reserve_func(vec![ValType::I32], vec![]),
         print_str: module.reserve_func(vec![ValType::I64], vec![]),
@@ -211,6 +221,9 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
     build_mem_copy(module, &rt);
     build_mem_clone(module, &rt);
     build_str_eq(module, &rt);
+    build_str_concat(module, &rt);
+    build_str_contains(module, &rt);
+    build_vec_helpers(module, &rt);
     build_write_fd(module, &rt);
     build_trap(module, &rt, data);
     build_print_str(module, &rt);
@@ -459,6 +472,291 @@ fn build_str_eq(m: &mut WasmModule, rt: &RuntimeFuncs) {
 
     b.i32_const(1);
     m.set_func_body(rt.str_eq, b);
+}
+
+fn build_str_concat(m: &mut WasmModule, rt: &RuntimeFuncs) {
+    // params: 0=a, 1=b (packed ptr|len<<32) -> packed concatenated string
+    let mut b = FuncBody::new();
+    let la = 2 + b.add_local(ValType::I32);
+    let lb = 2 + b.add_local(ValType::I32);
+    let total = 2 + b.add_local(ValType::I32);
+    let out = 2 + b.add_local(ValType::I32);
+
+    b.local_get(0);
+    b.i64_const(32);
+    b.i64_shr_u();
+    b.i32_wrap_i64();
+    b.local_set(la);
+
+    b.local_get(1);
+    b.i64_const(32);
+    b.i64_shr_u();
+    b.i32_wrap_i64();
+    b.local_set(lb);
+
+    b.local_get(la);
+    b.local_get(lb);
+    b.i32_add();
+    b.local_tee(total);
+    b.call(rt.alloc);
+    b.local_set(out);
+
+    b.local_get(out);
+    b.local_get(0);
+    b.i32_wrap_i64();
+    b.local_get(la);
+    b.call(rt.mem_copy);
+
+    b.local_get(out);
+    b.local_get(la);
+    b.i32_add();
+    b.local_get(1);
+    b.i32_wrap_i64();
+    b.local_get(lb);
+    b.call(rt.mem_copy);
+
+    // pack ((total as u64) << 32) | (out as u32 as u64)
+    b.local_get(total);
+    b.i64_extend_i32_u();
+    b.i64_const(32);
+    b.i64_shl();
+    b.local_get(out);
+    b.i64_extend_i32_u();
+    b.i64_or();
+    m.set_func_body(rt.str_concat, b);
+}
+
+fn build_str_contains(m: &mut WasmModule, rt: &RuntimeFuncs) {
+    // params: 0=hay, 1=needle -> i32 (1 if found, 0 otherwise)
+    let mut b = FuncBody::new();
+    let hl = 2 + b.add_local(ValType::I32);
+    let nl = 2 + b.add_local(ValType::I32);
+    let hp = 2 + b.add_local(ValType::I32);
+    let np = 2 + b.add_local(ValType::I32);
+    let i = 2 + b.add_local(ValType::I32);
+    let j = 2 + b.add_local(ValType::I32);
+    let limit = 2 + b.add_local(ValType::I32);
+
+    b.local_get(0);
+    b.i64_const(32);
+    b.i64_shr_u();
+    b.i32_wrap_i64();
+    b.local_set(hl);
+
+    b.local_get(1);
+    b.i64_const(32);
+    b.i64_shr_u();
+    b.i32_wrap_i64();
+    b.local_tee(nl);
+    b.i32_eqz();
+    b.if_(BlockType::Empty);
+    b.i32_const(1);
+    b.return_();
+    b.end();
+
+    b.local_get(nl);
+    b.local_get(hl);
+    b.i32_gt_u();
+    b.if_(BlockType::Empty);
+    b.i32_const(0);
+    b.return_();
+    b.end();
+
+    b.local_get(0);
+    b.i32_wrap_i64();
+    b.local_set(hp);
+    b.local_get(1);
+    b.i32_wrap_i64();
+    b.local_set(np);
+
+    b.local_get(hl);
+    b.local_get(nl);
+    b.i32_sub();
+    b.local_set(limit);
+
+    b.i32_const(0);
+    b.local_set(i);
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(i);
+    b.local_get(limit);
+    b.i32_gt_u();
+    b.br_if(1);
+
+    b.i32_const(0);
+    b.local_set(j);
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(j);
+    b.local_get(nl);
+    b.i32_ge_u();
+    b.if_(BlockType::Empty);
+    b.i32_const(1);
+    b.return_();
+    b.end();
+
+    b.local_get(hp);
+    b.local_get(i);
+    b.i32_add();
+    b.local_get(j);
+    b.i32_add();
+    b.i32_load8_u(0, 0);
+    b.local_get(np);
+    b.local_get(j);
+    b.i32_add();
+    b.i32_load8_u(0, 0);
+    b.i32_ne();
+    b.br_if(1);
+
+    b.local_get(j);
+    b.i32_const(1);
+    b.i32_add();
+    b.local_set(j);
+    b.br(0);
+    b.end();
+    b.end();
+
+    b.local_get(i);
+    b.i32_const(1);
+    b.i32_add();
+    b.local_set(i);
+    b.br(0);
+    b.end();
+    b.end();
+
+    b.i32_const(0);
+    m.set_func_body(rt.str_contains, b);
+}
+
+fn build_vec_helpers(m: &mut WasmModule, rt: &RuntimeFuncs) {
+    // 1. vec_new(elem_size: i32, init_cap: i32) -> i32 hdr { data@0, len@4, cap@8, elem_size@12 }
+    {
+        let mut b = FuncBody::new();
+        let cap = 2 + b.add_local(ValType::I32);
+        let hdr = 2 + b.add_local(ValType::I32);
+        let data = 2 + b.add_local(ValType::I32);
+
+        // cap = max(4, init_cap)
+        b.local_get(1);
+        b.i32_const(4);
+        b.local_get(1);
+        b.i32_const(4);
+        b.i32_gt_s();
+        b.select();
+        b.local_set(cap);
+
+        b.i32_const(16);
+        b.call(rt.alloc);
+        b.local_set(hdr);
+
+        b.local_get(cap);
+        b.local_get(0);
+        b.i32_mul();
+        b.call(rt.alloc);
+        b.local_set(data);
+
+        b.local_get(hdr);
+        b.local_get(data);
+        b.i32_store(2, 0);
+        b.local_get(hdr);
+        b.i32_const(0);
+        b.i32_store(2, 4);
+        b.local_get(hdr);
+        b.local_get(cap);
+        b.i32_store(2, 8);
+        b.local_get(hdr);
+        b.local_get(0);
+        b.i32_store(2, 12);
+        b.local_get(hdr);
+        m.set_func_body(rt.vec_new, b);
+    }
+
+    // 2. vec_ensure_cap(hdr: i32, min_cap: i32)
+    {
+        let mut b = FuncBody::new();
+        let cap = 2 + b.add_local(ValType::I32);
+        let esz = 2 + b.add_local(ValType::I32);
+        let new_data = 2 + b.add_local(ValType::I32);
+
+        b.local_get(0);
+        b.i32_load(2, 8);
+        b.local_tee(cap);
+        b.local_get(1);
+        b.i32_ge_s();
+        b.if_(BlockType::Empty);
+        b.return_();
+        b.end();
+
+        // Geometric doubling until cap >= min_cap
+        b.block(BlockType::Empty);
+        b.loop_(BlockType::Empty);
+        b.local_get(cap);
+        b.local_get(1);
+        b.i32_ge_s();
+        b.br_if(1);
+        b.local_get(cap);
+        b.i32_const(2);
+        b.i32_mul();
+        b.local_set(cap);
+        b.br(0);
+        b.end();
+        b.end();
+
+        b.local_get(0);
+        b.i32_load(2, 12);
+        b.local_set(esz);
+
+        b.local_get(cap);
+        b.local_get(esz);
+        b.i32_mul();
+        b.call(rt.alloc);
+        b.local_set(new_data);
+
+        b.local_get(new_data);
+        b.local_get(0);
+        b.i32_load(2, 0);
+        b.local_get(0);
+        b.i32_load(2, 4);
+        b.local_get(esz);
+        b.i32_mul();
+        b.call(rt.mem_copy);
+
+        b.local_get(0);
+        b.local_get(new_data);
+        b.i32_store(2, 0);
+        b.local_get(0);
+        b.local_get(cap);
+        b.i32_store(2, 8);
+        m.set_func_body(rt.vec_ensure_cap, b);
+    }
+
+    // 3. vec_elem_ptr(hdr: i32, idx: i64) -> i32 (traps AbiStatus::IndexOutOfBounds = 9 on OOB!)
+    {
+        let mut b = FuncBody::new();
+        b.local_get(1);
+        b.i64_const(0);
+        b.i64_lt_s();
+        b.local_get(1);
+        b.local_get(0);
+        b.i32_load(2, 4);
+        b.i64_extend_i32_s();
+        b.i64_ge_s();
+        b.i32_or();
+        b.if_(BlockType::Empty);
+        b.i32_const(AbiStatus::IndexOutOfBounds as i32);
+        b.call(rt.trap);
+        b.end();
+
+        b.local_get(0);
+        b.i32_load(2, 0);
+        b.local_get(1);
+        b.i32_wrap_i64();
+        b.local_get(0);
+        b.i32_load(2, 12);
+        b.i32_mul();
+        b.i32_add();
+        m.set_func_body(rt.vec_elem_ptr, b);
+    }
 }
 
 fn build_write_fd(m: &mut WasmModule, rt: &RuntimeFuncs) {

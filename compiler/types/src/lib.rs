@@ -83,6 +83,7 @@ pub enum Type {
     Error,
     Result(Box<Type>, Box<Type>),
     Option(Box<Type>),
+    Vec(Box<Type>),
     Ref {
         mutable: bool,
         inner: Box<Type>,
@@ -144,6 +145,7 @@ impl fmt::Display for Type {
             Self::Error => f.write_str("Error"),
             Self::Result(ok, err) => write!(f, "Result<{ok}, {err}>"),
             Self::Option(inner) => write!(f, "Option<{inner}>"),
+            Self::Vec(elem) => write!(f, "Vec<{elem}>"),
             Self::Ref { mutable: true, inner } => write!(f, "&mut {inner}"),
             Self::Ref { mutable: false, inner } => write!(f, "&{inner}"),
             Self::Tuple(elems) => {

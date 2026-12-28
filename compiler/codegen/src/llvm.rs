@@ -38,6 +38,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     .unwrap();
     writeln!(out, "%VeloDec = type {{ i64, i64, i32, i32 }}").unwrap();
     writeln!(out, "%VeloStr = type {{ ptr, i64 }}").unwrap();
+    writeln!(out, "%VeloDynMoney = type {{ %VeloStr, %VeloDec }}").unwrap();
     writeln!(out, "%VeloDecRes = type {{ i32, i32, %VeloDec }}").unwrap();
     for s in &module.structs {
         if s.fields.is_empty() {
@@ -97,6 +98,13 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare void @velo_abi_v0_1_dec_div_round(ptr, ptr, i32, i32, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_dec_round(ptr, i32, i32, ptr)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_2_str_eq(ptr, i64, ptr, i64)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_2_str_concat(ptr, i64, ptr, i64, ptr)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_2_str_contains(ptr, i64, ptr, i64)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_2_vec_new(i64, i64)").unwrap();
+    writeln!(out, "declare i64 @velo_abi_v0_2_vec_len(ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_2_vec_push(ptr, ptr)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_2_vec_elem_ptr(ptr, i64)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_2_vec_pop_ptr(ptr)").unwrap();
     writeln!(out).unwrap();
 
     // Emit global string literals
@@ -179,6 +187,8 @@ fn llvm_type(ty: &IrType) -> String {
         IrType::I64 => "i64".to_string(),
         IrType::F64 => "double".to_string(),
         IrType::String => "%VeloStr".to_string(),
+        IrType::DynamicMoney => "%VeloDynMoney".to_string(),
+        IrType::Vec(_) => "ptr".to_string(),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
             "%VeloDec".to_string()
         }
@@ -226,8 +236,9 @@ fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
         | IrType::RoundingMode
         | IrType::DecimalError
         | IrType::Error => (4, 4),
-        IrType::I64 | IrType::F64 => (8, 8),
+        IrType::I64 | IrType::F64 | IrType::Vec(_) => (8, 8),
         IrType::String => (16, 8),
+        IrType::DynamicMoney => (40, 8),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
             (24, 8)
         }
@@ -691,6 +702,224 @@ fn emit_function(
                     )
                     .unwrap();
                     writeln!(out, "  store i32 %t{eq}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::StrConcat(l, r) => {
+                    let s1 = next_tmp();
+                    let p1 = next_tmp();
+                    let l1 = next_tmp();
+                    let s2 = next_tmp();
+                    let p2 = next_tmp();
+                    let l2 = next_tmp();
+                    writeln!(out, "  %t{s1} = load %VeloStr, ptr %val_{}", l.0).unwrap();
+                    writeln!(out, "  %t{p1} = extractvalue %VeloStr %t{s1}, 0").unwrap();
+                    writeln!(out, "  %t{l1} = extractvalue %VeloStr %t{s1}, 1").unwrap();
+                    writeln!(out, "  %t{s2} = load %VeloStr, ptr %val_{}", r.0).unwrap();
+                    writeln!(out, "  %t{p2} = extractvalue %VeloStr %t{s2}, 0").unwrap();
+                    writeln!(out, "  %t{l2} = extractvalue %VeloStr %t{s2}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_2_str_concat(ptr %t{p1}, i64 %t{l1}, ptr %t{p2}, i64 %t{l2}, ptr %val_{dst})"
+                    )
+                    .unwrap();
+                }
+                InstKind::StrLen(s) => {
+                    let sv = next_tmp();
+                    let lv = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloStr, ptr %val_{}", s.0).unwrap();
+                    writeln!(out, "  %t{lv} = extractvalue %VeloStr %t{sv}, 1").unwrap();
+                    writeln!(out, "  store i64 %t{lv}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::StrContains(h, n) => {
+                    let s1 = next_tmp();
+                    let p1 = next_tmp();
+                    let l1 = next_tmp();
+                    let s2 = next_tmp();
+                    let p2 = next_tmp();
+                    let l2 = next_tmp();
+                    let found = next_tmp();
+                    writeln!(out, "  %t{s1} = load %VeloStr, ptr %val_{}", h.0).unwrap();
+                    writeln!(out, "  %t{p1} = extractvalue %VeloStr %t{s1}, 0").unwrap();
+                    writeln!(out, "  %t{l1} = extractvalue %VeloStr %t{s1}, 1").unwrap();
+                    writeln!(out, "  %t{s2} = load %VeloStr, ptr %val_{}", n.0).unwrap();
+                    writeln!(out, "  %t{p2} = extractvalue %VeloStr %t{s2}, 0").unwrap();
+                    writeln!(out, "  %t{l2} = extractvalue %VeloStr %t{s2}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{found} = call i32 @velo_abi_v0_2_str_contains(ptr %t{p1}, i64 %t{l1}, ptr %t{p2}, i64 %t{l2})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store i32 %t{found}, ptr %val_{dst}").unwrap();
+                }
+
+                // Owned-Heap Vec<T> via VELO_ABI_V0_2 runtime bridge
+                InstKind::VecNew(elems) => {
+                    let elem_ty = match &inst.ty {
+                        IrType::Vec(e) => e.as_ref().clone(),
+                        _ => IrType::Unit,
+                    };
+                    let (esz, _) = llvm_type_size_align(module, &elem_ty);
+                    let init_cap = elems.len().max(4);
+                    let vp = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{vp} = call ptr @velo_abi_v0_2_vec_new(i64 {esz}, i64 {init_cap})"
+                    )
+                    .unwrap();
+                    for ev in elems {
+                        writeln!(
+                            out,
+                            "  call void @velo_abi_v0_2_vec_push(ptr %t{vp}, ptr %val_{})",
+                            ev.0
+                        )
+                        .unwrap();
+                    }
+                    writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::VecLen(v) => {
+                    let vp = next_tmp();
+                    let lv = next_tmp();
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", v.0).unwrap();
+                    writeln!(out, "  %t{lv} = call i64 @velo_abi_v0_2_vec_len(ptr %t{vp})").unwrap();
+                    writeln!(out, "  store i64 %t{lv}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::VecPush { vec, value } => {
+                    let vp = next_tmp();
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_2_vec_push(ptr %t{vp}, ptr %val_{})",
+                        value.0
+                    )
+                    .unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::VecGet { vec, index } => {
+                    let vp = next_tmp();
+                    let iv = next_tmp();
+                    let ep = next_tmp();
+                    let ev = next_tmp();
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
+                    writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_abi_v0_2_vec_elem_ptr(ptr %t{vp}, i64 %t{iv})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{ev} = load {dst_ty}, ptr %t{ep}").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{ev}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::VecSet { vec, index, value } => {
+                    let vty = llvm_type(&val_types[value]);
+                    let vp = next_tmp();
+                    let iv = next_tmp();
+                    let ep = next_tmp();
+                    let ev = next_tmp();
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
+                    writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_abi_v0_2_vec_elem_ptr(ptr %t{vp}, i64 %t{iv})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{ev} = load {vty}, ptr %val_{}", value.0).unwrap();
+                    writeln!(out, "  store {vty} %t{ev}, ptr %t{ep}").unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::VecPop(vec) => {
+                    let elem_ty = match &inst.ty {
+                        IrType::Option(e) => llvm_type(e),
+                        _ => "i32".to_string(),
+                    };
+                    let vp = next_tmp();
+                    let ep = next_tmp();
+                    let is_null = next_tmp();
+                    let lbl = next_tmp();
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_abi_v0_2_vec_pop_ptr(ptr %t{vp})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{is_null} = icmp eq ptr %t{ep}, null").unwrap();
+                    writeln!(
+                        out,
+                        "  br i1 %t{is_null}, label %vpop_none_{lbl}, label %vpop_some_{lbl}"
+                    )
+                    .unwrap();
+                    writeln!(out, "vpop_none_{lbl}:").unwrap();
+                    writeln!(out, "  store {dst_ty} zeroinitializer, ptr %val_{dst}").unwrap();
+                    writeln!(out, "  br label %vpop_done_{lbl}").unwrap();
+                    writeln!(out, "vpop_some_{lbl}:").unwrap();
+                    let ev = next_tmp();
+                    let o1 = next_tmp();
+                    let o2 = next_tmp();
+                    writeln!(out, "  %t{ev} = load {elem_ty}, ptr %t{ep}").unwrap();
+                    writeln!(out, "  %t{o1} = insertvalue {dst_ty} zeroinitializer, i32 1, 0").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{o2} = insertvalue {dst_ty} %t{o1}, {elem_ty} %t{ev}, 1"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store {dst_ty} %t{o2}, ptr %val_{dst}").unwrap();
+                    writeln!(out, "  br label %vpop_done_{lbl}").unwrap();
+                    writeln!(out, "vpop_done_{lbl}:").unwrap();
+                }
+
+                // DynamicMoney (`%VeloDynMoney = type { %VeloStr, %VeloDec }`)
+                InstKind::MakeDynamicMoney { currency, amount } => {
+                    let cs = next_tmp();
+                    let da = next_tmp();
+                    let t1 = next_tmp();
+                    let t2 = next_tmp();
+                    writeln!(out, "  %t{cs} = load %VeloStr, ptr %val_{}", currency.0).unwrap();
+                    writeln!(out, "  %t{da} = load %VeloDec, ptr %val_{}", amount.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{t1} = insertvalue %VeloDynMoney zeroinitializer, %VeloStr %t{cs}, 0"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "  %t{t2} = insertvalue %VeloDynMoney %t{t1}, %VeloDec %t{da}, 1"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store %VeloDynMoney %t{t2}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::DynamicMoneyCurrency(v) => {
+                    let base_ptr = if matches!(val_types[v], IrType::Ref { .. }) {
+                        let tp = next_tmp();
+                        writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", v.0).unwrap();
+                        format!("%t{tp}")
+                    } else {
+                        format!("%val_{}", v.0)
+                    };
+                    let fp = next_tmp();
+                    let fv = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{fp} = getelementptr %VeloDynMoney, ptr {base_ptr}, i32 0, i32 0"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{fv} = load %VeloStr, ptr %t{fp}").unwrap();
+                    writeln!(out, "  store %VeloStr %t{fv}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::DynamicMoneyAmount(v) => {
+                    let base_ptr = if matches!(val_types[v], IrType::Ref { .. }) {
+                        let tp = next_tmp();
+                        writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", v.0).unwrap();
+                        format!("%t{tp}")
+                    } else {
+                        format!("%val_{}", v.0)
+                    };
+                    let fp = next_tmp();
+                    let fv = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{fp} = getelementptr %VeloDynMoney, ptr {base_ptr}, i32 0, i32 1"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{fv} = load %VeloDec, ptr %t{fp}").unwrap();
+                    writeln!(out, "  store %VeloDec %t{fv}, ptr %val_{dst}").unwrap();
                 }
 
                 // First-class Option<T> (`{ i32, T }` where 0 = None, 1 = Some)

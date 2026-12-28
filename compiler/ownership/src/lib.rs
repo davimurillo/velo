@@ -614,6 +614,11 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::OptionUnwrap(v)
         | InstKind::EnumTag(v)
         | InstKind::EnumField { base: v, .. }
+        | InstKind::StrLen(v)
+        | InstKind::VecLen(v)
+        | InstKind::VecPop(v)
+        | InstKind::DynamicMoneyCurrency(v)
+        | InstKind::DynamicMoneyAmount(v)
         | InstKind::IntNeg(v)
         | InstKind::DecNeg(v)
         | InstKind::DecFromI64(v)
@@ -652,7 +657,17 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::FloatCmp(_, a, b)
         | InstKind::BoolEq(a, b)
         | InstKind::BoolNe(a, b)
-        | InstKind::StrEq(a, b) => vec![*a, *b],
+        | InstKind::StrEq(a, b)
+        | InstKind::StrConcat(a, b)
+        | InstKind::StrContains(a, b)
+        | InstKind::VecPush { vec: a, value: b }
+        | InstKind::VecGet { vec: a, index: b }
+        | InstKind::MakeDynamicMoney {
+            currency: a,
+            amount: b,
+        } => vec![*a, *b],
+
+        InstKind::VecSet { vec, index, value } => vec![*vec, *index, *value],
 
         InstKind::DecRound { val, scale, mode } => vec![*val, *scale, *mode],
         InstKind::DecDivRound {
@@ -669,7 +684,7 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         } => vec![*money, *rate, *scale, *mode],
         InstKind::Call { args, .. } => args.clone(),
         InstKind::StructNew { fields, .. } | InstKind::EnumNew { fields, .. } => fields.clone(),
-        InstKind::TupleNew(elems) => elems.clone(),
+        InstKind::TupleNew(elems) | InstKind::VecNew(elems) => elems.clone(),
     }
 }
 

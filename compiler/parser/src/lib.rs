@@ -146,6 +146,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::KwAssert
                 | TokenKind::KwIf
                 | TokenKind::KwWhile
+                | TokenKind::KwFor
         ) {
             self.bump();
         }
@@ -749,6 +750,13 @@ impl<'a> Parser<'a> {
                         self.synchronize_stmt();
                     }
                 }
+                TokenKind::KwFor => {
+                    if let Some(s) = self.parse_for_stmt() {
+                        stmts.push(s);
+                    } else {
+                        self.synchronize_stmt();
+                    }
+                }
                 TokenKind::KwBreak => {
                     let sp = self.bump().span;
                     stmts.push(Stmt {
@@ -938,6 +946,34 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_for_stmt(&mut self) -> Option<Stmt> {
+        let start = self.bump().span; // 'for'
+        let var = self.parse_ident("loop variable name")?;
+        self.expect(TokenKind::KwIn, "`in` after loop variable")?;
+        let prev = self.allow_struct_lit;
+        self.allow_struct_lit = false;
+        let first = self.parse_expr(0);
+        let iter = if *self.peek_kind() == TokenKind::DotDot {
+            self.bump();
+            let end_expr = self.parse_expr(0);
+            ForIter::Range {
+                start: first,
+                end: end_expr,
+            }
+        } else {
+            ForIter::Collection(first)
+        };
+        self.allow_struct_lit = prev;
+        self.skip_newlines();
+        let body = self.parse_block()?;
+        let span = start.merge(body.span);
+        Some(Stmt {
+            id: self.alloc_id(),
+            kind: StmtKind::For { var, iter, body },
+            span,
+        })
+    }
+
     fn parse_expr(&mut self, min_prec: u8) -> Expr {
         let mut lhs = self.parse_prefix();
 
@@ -1089,6 +1125,28 @@ impl<'a> Parser<'a> {
                             };
                         }
                     }
+                    continue;
+                }
+                TokenKind::LBracket => {
+                    self.bump();
+                    self.skip_newlines();
+                    let prev_allow = self.allow_struct_lit;
+                    self.allow_struct_lit = true;
+                    let index = self.parse_expr(0);
+                    self.allow_struct_lit = prev_allow;
+                    self.skip_newlines();
+                    let end = self
+                        .expect(TokenKind::RBracket, "`]`")
+                        .unwrap_or(index.span);
+                    let span = lhs.span.merge(end);
+                    lhs = Expr {
+                        id: self.alloc_id(),
+                        kind: ExprKind::Index {
+                            receiver: Box::new(lhs),
+                            index: Box::new(index),
+                        },
+                        span,
+                    };
                     continue;
                 }
                 TokenKind::Question => {
@@ -1291,6 +1349,30 @@ impl<'a> Parser<'a> {
                 self.allow_struct_lit = prev_allow;
                 let _ = self.expect(TokenKind::RParen, "`)`");
                 first
+            }
+            TokenKind::LBracket => {
+                let start = self.bump().span;
+                self.skip_newlines();
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = true;
+                let mut elems = Vec::new();
+                while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                    elems.push(self.parse_expr(0));
+                    self.skip_newlines();
+                    if *self.peek_kind() == TokenKind::Comma {
+                        self.bump();
+                        self.skip_newlines();
+                    } else {
+                        break;
+                    }
+                }
+                self.allow_struct_lit = prev_allow;
+                let end = self.expect(TokenKind::RBracket, "`]`").unwrap_or(start);
+                Expr {
+                    id: self.alloc_id(),
+                    kind: ExprKind::ArrayLiteral(elems),
+                    span: start.merge(end),
+                }
             }
             TokenKind::KwIf => self.parse_if_expr(),
             TokenKind::KwMatch => self.parse_match_expr(),
@@ -1744,6 +1826,21 @@ impl<'a> Parser<'a> {
 }
 
 fn expr_to_assign_target(expr: Expr) -> Option<AssignTarget> {
+    if let ExprKind::Index { receiver, index } = expr.kind {
+        if let ExprKind::Path {
+            segments,
+            type_args,
+        } = receiver.kind
+            && segments.len() == 1
+            && type_args.is_empty()
+        {
+            return Some(AssignTarget::Index {
+                root: segments.into_iter().next().unwrap(),
+                index,
+            });
+        }
+        return None;
+    }
     let mut rev_steps = Vec::new();
     let mut cur = expr;
     loop {

@@ -211,9 +211,9 @@ fn is_unary_context(prev: Option<&FmtTok>) -> bool {
         Some(FmtTok::Op(op)) => matches!(
             op.as_str(),
             "(" | "[" | "{" | "," | "=" | "==" | "!=" | "<" | "<=" | ">" | ">="
-                | "+" | "-" | "*" | "/" | "%" | "&&" | "||" | "!" | "->" | ":" | ";"
+                | "+" | "-" | "*" | "/" | "%" | "&&" | "||" | "!" | "->" | ":" | ";" | ".."
         ),
-        Some(FmtTok::Word(w)) => matches!(w.as_str(), "return" | "if" | "while" | "discard"),
+        Some(FmtTok::Word(w)) => matches!(w.as_str(), "return" | "if" | "while" | "discard" | "in"),
         _ => false,
     }
 }
@@ -228,7 +228,7 @@ fn needs_space_between(
     // Never space before tight punctuation
     if let FmtTok::Op(c) = cur {
         match c.as_str() {
-            "," | ";" | "." | "::" | "?" | ")" | "]" | ":" => return false,
+            "," | ";" | "." | ".." | "::" | "?" | ")" | "]" | ":" => return false,
             "(" => {
                 // Space before `(` only after keywords like `if`, `while`, `return`, or binary ops
                 return match prev {
@@ -238,7 +238,14 @@ fn needs_space_between(
                 };
             }
             "[" => {
-                return matches!(prev, FmtTok::Word(w) if w == "effects");
+                return match prev {
+                    FmtTok::Word(w) => matches!(
+                        w.as_str(),
+                        "effects" | "return" | "in" | "if" | "while" | "match" | "else" | "discard"
+                    ),
+                    FmtTok::Op(p) => !matches!(p.as_str(), "(" | "[" | ")" | "]" | "&" | "!"),
+                    _ => false,
+                };
             }
             "<" if cur_starts_generic => return false,
             ">" if angle_depth > 0 => return false,
@@ -250,7 +257,7 @@ fn needs_space_between(
 
     if let FmtTok::Op(p) = prev {
         match p.as_str() {
-            "(" | "[" | "." | "::" | "!" => return false,
+            "(" | "[" | "." | ".." | "::" | "!" => return false,
             "<" if angle_depth > 0 => return false,
             "&" => return false,
             "-" => {
@@ -351,7 +358,7 @@ fn tokenize_line(code: &str) -> Vec<FmtTok> {
         // Two-character operators
         if i + 1 < bytes.len() {
             let pair = &code[i..i + 2];
-            if matches!(pair, "->" | "=>" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "::") {
+            if matches!(pair, "->" | "=>" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "::" | "..") {
                 tokens.push(FmtTok::Op(pair.to_string()));
                 i += 2;
                 continue;
@@ -388,6 +395,23 @@ fn main() -> Result<Unit, Error> effects [io.stdout] {
 ";
         assert_eq!(formatted, expected);
         // Strict idempotence check: format(format(x)) == format(x)
+        assert_eq!(format_source(&formatted), formatted);
+    }
+
+    #[test]
+    fn formats_for_ranges_vec_literals_and_indexing_canonically() {
+        let messy = "fn main()->Unit{\nlet mut xs=[1,2,3]\nxs[0]=10\nfor i in 0..xs.len(){\nlet v=xs[i]\n}\n}\n";
+        let formatted = format_source(messy);
+        let expected = "\
+fn main() -> Unit {
+    let mut xs = [1, 2, 3]
+    xs[0] = 10
+    for i in 0..xs.len() {
+        let v = xs[i]
+    }
+}
+";
+        assert_eq!(formatted, expected);
         assert_eq!(format_source(&formatted), formatted);
     }
 }

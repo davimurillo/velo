@@ -29,6 +29,8 @@ pub enum TokenKind {
     KwIf,
     KwElse,
     KwWhile,
+    KwFor,
+    KwIn,
     KwLoop,
     KwBreak,
     KwContinue,
@@ -92,6 +94,7 @@ pub enum TokenKind {
     ColonColon,
     Comma,
     Dot,
+    DotDot,
     Semicolon,
     LParen,
     RParen,
@@ -498,6 +501,8 @@ impl<'a> Lexer<'a> {
             "if" => TokenKind::KwIf,
             "else" => TokenKind::KwElse,
             "while" => TokenKind::KwWhile,
+            "for" => TokenKind::KwFor,
+            "in" => TokenKind::KwIn,
             "loop" => TokenKind::KwLoop,
             "break" => TokenKind::KwBreak,
             "continue" => TokenKind::KwContinue,
@@ -537,7 +542,14 @@ impl<'a> Lexer<'a> {
             b'/' => TokenKind::Slash,
             b'%' => TokenKind::Percent,
             b',' => TokenKind::Comma,
-            b'.' => TokenKind::Dot,
+            b'.' => {
+                if self.peek() == Some(b'.') {
+                    self.pos += 1;
+                    TokenKind::DotDot
+                } else {
+                    TokenKind::Dot
+                }
+            }
             b';' => TokenKind::Semicolon,
             b'?' => TokenKind::Question,
             b'(' => TokenKind::LParen,

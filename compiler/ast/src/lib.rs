@@ -209,7 +209,7 @@ pub enum FieldStep {
     Index(usize, Span),
 }
 
-/// Assignment destination: either a bare variable or a field/tuple path rooted at a variable.
+/// Assignment destination: bare variable, field/tuple path, or bounds-checked index `v[i]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssignTarget {
     Var(Ident),
@@ -217,15 +217,26 @@ pub enum AssignTarget {
         root: Ident,
         steps: Vec<FieldStep>,
     },
+    Index {
+        root: Ident,
+        index: Box<Expr>,
+    },
 }
 
 impl AssignTarget {
     pub fn root_ident(&self) -> &Ident {
         match self {
             Self::Var(id) => id,
-            Self::Field { root, .. } => root,
+            Self::Field { root, .. } | Self::Index { root, .. } => root,
         }
     }
+}
+
+/// Iterable source for a `for x in ...` loop (VELO-SPEC-013).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForIter {
+    Range { start: Expr, end: Expr },
+    Collection(Expr),
 }
 
 /// Named field initializer inside a struct literal (`Point { x: 1, y }`).
@@ -256,6 +267,11 @@ pub enum StmtKind {
     },
     While {
         cond: Expr,
+        body: Block,
+    },
+    For {
+        var: Ident,
+        iter: ForIter,
         body: Block,
     },
     Break,
@@ -406,6 +422,11 @@ pub enum ExprKind {
         fields: Vec<StructFieldInit>,
     },
     Tuple(Vec<Expr>),
+    ArrayLiteral(Vec<Expr>),
+    Index {
+        receiver: Box<Expr>,
+        index: Box<Expr>,
+    },
     Cast {
         expr: Box<Expr>,
         target: TypeExpr,

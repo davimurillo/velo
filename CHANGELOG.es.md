@@ -6,6 +6,15 @@
 
 ## `v0.2.0-dev` (En progreso en `feature/VELO-02`)
 
+### M10 — Colecciones Seguras (`Vec<T>`), Bucles `for`, `String` Dinámico, `Percentage`, `DynamicMoney` y `runtime/memory` (`VELO-SPEC-013`)
+- Se implementó `Vec<T>` dinámico seguro (`[a, b, c]`, `[]`, `Vec::<T>::new()`, `.push()`, `.pop()`, `.get()`, `.len()`, `.is_empty()`) con verificación obligatoria de límites en `v[i]` y `v[i] = x` que detiene determinísticamente con `AbiStatus::IndexOutOfBounds (9)` en ambos backends (WASM y LLVM Nativo).
+- Se integró semántica Move (`E0402`), verificación de mutabilidad (`E0401`) y prevención de invalidación de iteradores (`E0403` al mutar un vector dentro de `for x in xs`) para elementos primitivos, `Struct`, `String` y `DynamicMoney`.
+- Se añadieron bucles `for i in start..end` (rango semiabierto) y `for item in col` con soporte completo de `break` y `continue`, además del formateo canónico en `velo fmt` para `..`, `[...]` y `v[i]`.
+- Se añadieron operaciones de `String` dinámico (`+` prestando operandos sin moverlos, `.len()`, `.is_empty()`, `.contains()`).
+- Se implementaron `Percentage` exacto (`Percentage::new`, `.value()`, `.as_ratio()`, `.of(amount, scale, mode)`) y `DynamicMoney` con verificación de divisa en runtime (`DynamicMoney::new`, `.currency()`, `.amount()`, `.add()`, `.sub()` retornando `Err` con `AbiStatus::CurrencyMismatch (6)` si las monedas difieren).
+- Se implementó `runtime/memory` (`#![no_std]` sin `unsafe`: `BumpArena<'a>`, `AllocError`, crecimiento geométrico `next_capacity`) y las primitivas aditivas C-ABI `VELO_ABI_V0_2` de vectores y cadenas en `velo-rt-ffi`.
+- Verificado con `AT-17a..d`, `examples/collections_and_for.velo` y paridad bit-a-bit WASM vs LLVM Nativo en `O0` y `O1` (84/84 pruebas del workspace en verde, 0 advertencias de Clippy).
+
 ### M9 — Módulos Multi-Archivo, `standard_library/core` y `velo.lock` (`VELO-SPEC-012`)
 - Se añadió la sintaxis `import`: selectiva (`import std::math { abs_dec }`), calificada (`import billing::tax`) y con alias (`import std::finance as fin`).
 - Se implementó `ModuleLoader` multi-archivo y enlazador AST sin colisiones preservando los `FileId`/`Span` originales de cada archivo en los diagnósticos.
