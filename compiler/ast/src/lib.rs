@@ -305,6 +305,49 @@ pub enum BinaryOp {
     Or,
 }
 
+/// Single arm inside a `match` expression (`pattern => body`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchArm {
+    pub id: NodeId,
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+/// Pattern in a `match` arm (VELO-SPEC-011).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pattern {
+    pub id: NodeId,
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+/// Pattern variable binding or wildcard `_`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternBinding {
+    pub id: NodeId,
+    pub name: Option<Ident>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternKind {
+    Wildcard,
+    Bool(bool),
+    Int(i64),
+    String(String),
+    None,
+    Some(PatternBinding),
+    Ok(PatternBinding),
+    Err(PatternBinding),
+    Variant {
+        enum_name: Ident,
+        variant: Ident,
+        bindings: Vec<PatternBinding>,
+    },
+    Binding(PatternBinding),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExprKind {
     Literal(Literal),
@@ -353,6 +396,10 @@ pub enum ExprKind {
         cond: Box<Expr>,
         then_branch: Block,
         else_branch: Option<Box<Expr>>,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
     },
     Block(Block),
     Error,

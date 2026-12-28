@@ -121,7 +121,9 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::DecimalError
         | IrType::Error
         | IrType::Result(_, _)
+        | IrType::Option(_)
         | IrType::Struct(_)
+        | IrType::Enum(_)
         | IrType::Tuple(_) => ValType::I32,
         IrType::I64 | IrType::String => ValType::I64,
         IrType::F64 => ValType::F64,
@@ -185,7 +187,65 @@ fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
             let total = align_up(off, max_align).max(4);
             (total, max_align)
         }
+        IrType::Option(inner) => {
+            let (isz, ial) = wasm_type_layout(module, inner);
+            let max_al = ial.max(4);
+            let payload_off = align_up(4, ial);
+            let total = align_up(payload_off + isz, max_al).max(4);
+            (total, max_al)
+        }
+        IrType::Enum(eid) => {
+            let Some(def) = module.enums.get(eid.0 as usize) else {
+                return (4, 4);
+            };
+            let mut max_end = 4u32;
+            let mut max_align = 4u32;
+            for v in &def.variants {
+                let mut off = 4u32;
+                for fty in &v.fields {
+                    let (sz, al) = wasm_type_layout(module, fty);
+                    off = align_up(off, al) + sz;
+                    max_align = max_align.max(al);
+                }
+                max_end = max_end.max(off);
+            }
+            (align_up(max_end, max_align).max(4), max_align)
+        }
     }
+}
+
+fn wasm_option_payload_offset(module: &IrModule, inner: &IrType) -> u32 {
+    let (_, ial) = wasm_type_layout(module, inner);
+    align_up(4, ial)
+}
+
+fn wasm_enum_field_offset(
+    module: &IrModule,
+    enum_ty: &IrType,
+    variant: u32,
+    field_index: u32,
+) -> (u32, IrType) {
+    let deref = match enum_ty {
+        IrType::Ref { inner, .. } => inner.as_ref(),
+        other => other,
+    };
+    let IrType::Enum(eid) = deref else {
+        return (4, IrType::Unit);
+    };
+    let mut off = 4u32;
+    for (i, fty) in module.enums[eid.0 as usize].variants[variant as usize]
+        .fields
+        .iter()
+        .enumerate()
+    {
+        let (sz, al) = wasm_type_layout(module, fty);
+        off = align_up(off, al);
+        if i as u32 == field_index {
+            return (off, fty.clone());
+        }
+        off += sz;
+    }
+    (4, IrType::Unit)
 }
 
 fn wasm_field_offset(module: &IrModule, agg_ty: &IrType, field_index: u32) -> (u32, IrType) {
@@ -757,6 +817,167 @@ fn emit_inst(
             b.local_get(get(*l));
             b.local_get(get(*r));
             b.i32_ne();
+            b.local_set(dst);
+        }
+        InstKind::StrEq(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.call(rt.str_eq);
+            b.local_set(dst);
+        }
+
+        // First-class Option<T> (inline block: tag=0 None, tag=1 Some)
+        InstKind::MakeNone => {
+            let (sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+            b.i32_const(sz as i32);
+            b.call(rt.alloc);
+            b.local_tee(ctx.tmp_ptr);
+            b.i32_const(0);
+            b.i32_store(2, 0);
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::MakeSome(val) => {
+            let (sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+            let inner = match &inst.ty {
+                IrType::Option(t) => t.as_ref().clone(),
+                _ => IrType::Unit,
+            };
+            let off = wasm_option_payload_offset(ctx.module, &inner);
+            b.i32_const(sz as i32);
+            b.call(rt.alloc);
+            b.local_tee(ctx.tmp_ptr);
+            b.i32_const(1);
+            b.i32_store(2, 0);
+            if inner.is_aggregate() {
+                let (isz, _) = wasm_type_layout(ctx.module, &inner);
+                b.local_get(ctx.tmp_ptr);
+                b.i32_const(off as i32);
+                b.i32_add();
+                b.local_get(get(*val));
+                b.i32_const(isz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(ctx.tmp_ptr);
+                b.local_get(get(*val));
+                match ir_to_valtype(&inner) {
+                    ValType::I32 => b.i32_store(2, off),
+                    ValType::I64 => b.i64_store(3, off),
+                    ValType::F64 => b.f64_store(3, off),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::OptionIsSome(opt) => {
+            b.local_get(get(*opt));
+            b.i32_load(2, 0);
+            b.i32_const(0);
+            b.i32_ne();
+            b.local_set(dst);
+        }
+        InstKind::OptionUnwrap(opt) => {
+            let (opt_slot, opt_ty) = &val_slots[opt];
+            let inner = match opt_ty {
+                IrType::Option(t) => t.as_ref().clone(),
+                IrType::Ref { inner: r, .. } => match r.as_ref() {
+                    IrType::Option(t) => t.as_ref().clone(),
+                    _ => IrType::Unit,
+                },
+                _ => IrType::Unit,
+            };
+            let off = wasm_option_payload_offset(ctx.module, &inner);
+            b.local_get(*opt_slot);
+            b.i32_load(2, 0);
+            b.i32_eqz();
+            b.if_(BlockType::Empty);
+            b.i32_const(AbiStatus::UnwrapNone as i32);
+            b.call(rt.trap);
+            b.end();
+            if inner.is_aggregate() {
+                let (isz, _) = wasm_type_layout(ctx.module, &inner);
+                b.local_get(*opt_slot);
+                b.i32_const(off as i32);
+                b.i32_add();
+                b.i32_const(isz as i32);
+                b.call(rt.mem_clone);
+            } else {
+                b.local_get(*opt_slot);
+                match ir_to_valtype(&inner) {
+                    ValType::I32 => b.i32_load(2, off),
+                    ValType::I64 => b.i64_load(3, off),
+                    ValType::F64 => b.f64_load(3, off),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            b.local_set(dst);
+        }
+
+        // Algebraic Enums (ADT tagged union in linear memory: tag:i32 @ 0 + inline payload)
+        InstKind::EnumNew {
+            variant, fields, ..
+        } => {
+            let (total_sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+            b.i32_const(total_sz as i32);
+            b.call(rt.alloc);
+            b.local_tee(ctx.tmp_ptr);
+            b.i32_const(*variant as i32);
+            b.i32_store(2, 0);
+            for (idx, fv) in fields.iter().enumerate() {
+                let (off, fty) =
+                    wasm_enum_field_offset(ctx.module, &inst.ty, *variant, idx as u32);
+                if fty.is_aggregate() {
+                    let (fsz, _) = wasm_type_layout(ctx.module, &fty);
+                    b.local_get(ctx.tmp_ptr);
+                    b.i32_const(off as i32);
+                    b.i32_add();
+                    b.local_get(get(*fv));
+                    b.i32_const(fsz as i32);
+                    b.call(rt.mem_copy);
+                } else {
+                    b.local_get(ctx.tmp_ptr);
+                    b.local_get(get(*fv));
+                    match ir_to_valtype(&fty) {
+                        ValType::I32 => b.i32_store(2, off),
+                        ValType::I64 => b.i64_store(3, off),
+                        ValType::F64 => b.f64_store(3, off),
+                        ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                    }
+                }
+            }
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::EnumTag(v) => {
+            b.local_get(get(*v));
+            b.i32_load(2, 0);
+            b.i64_extend_i32_u();
+            b.local_set(dst);
+        }
+        InstKind::EnumField {
+            base,
+            variant,
+            field_index,
+        } => {
+            let (base_slot, base_ty) = &val_slots[base];
+            let (off, fty) = wasm_enum_field_offset(ctx.module, base_ty, *variant, *field_index);
+            if fty.is_aggregate() {
+                let (fsz, _) = wasm_type_layout(ctx.module, &fty);
+                b.local_get(*base_slot);
+                b.i32_const(off as i32);
+                b.i32_add();
+                b.i32_const(fsz as i32);
+                b.call(rt.mem_clone);
+            } else {
+                b.local_get(*base_slot);
+                match ir_to_valtype(&fty) {
+                    ValType::I32 => b.i32_load(2, off),
+                    ValType::I64 => b.i64_load(3, off),
+                    ValType::F64 => b.f64_load(3, off),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
             b.local_set(dst);
         }
 

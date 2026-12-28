@@ -274,3 +274,25 @@ pub unsafe extern "C" fn velo_abi_v0_1_dec_round(
     }
     write_dec_result(da.round(scale as u8, decode_mode(mode)), out);
 }
+
+/// VELO_ABI_V0_2: Exact UTF-8 byte equality for `String` values (`1` if equal, `0` otherwise).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_2_str_eq(
+    p1: *const u8,
+    l1: u64,
+    p2: *const u8,
+    l2: u64,
+) -> i32 {
+    if l1 != l2 {
+        return 0;
+    }
+    if l1 == 0 {
+        return 1;
+    }
+    if p1.is_null() || p2.is_null() {
+        return 0;
+    }
+    let s1 = unsafe { slice::from_raw_parts(p1, l1 as usize) };
+    let s2 = unsafe { slice::from_raw_parts(p2, l2 as usize) };
+    if s1 == s2 { 1 } else { 0 }
+}

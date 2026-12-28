@@ -118,6 +118,7 @@ fn at_13_velo_ir_verifier_rejects_corrupted_ir() {
         name: "bad_ver".into(),
         strings: vec![],
         structs: vec![],
+        enums: vec![],
         functions: vec![],
         entry: None,
     };
