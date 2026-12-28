@@ -11,6 +11,7 @@ velo-lexer = { path = "../lexer" }
 velo-parser = { path = "../parser" }
 velo-resolve = { path = "../resolve" }
 velo-semantic = { path = "../semantic" }
+velo-ownership = { path = "../ownership" }
 velo-ir = { path = "../ir" }
 velo-optimizer = { path = "../optimizer" }
 velo-codegen = { path = "../codegen" }

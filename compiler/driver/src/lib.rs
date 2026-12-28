@@ -7,6 +7,7 @@ use velo_diagnostics::{Diagnostic, DiagnosticBag, DiagnosticPolicy};
 use velo_ir::{IrModule, lower_program, verify_module};
 use velo_lexer::lex;
 use velo_optimizer::{OptLevel, optimize_module};
+use velo_ownership::check_ownership;
 use velo_parser::parse;
 use velo_resolve::resolve_program;
 use velo_semantic::check_program;
@@ -57,26 +58,46 @@ impl CompilationOutput {
     }
 }
 
-/// Runs lexical analysis, parsing, name resolution, and semantic/type checking.
+/// Runs lexical analysis, parsing, name resolution, semantic/type checking, IR verification,
+/// and CFG ownership & borrowing verification (`E0402–E0404`).
 pub fn check_source(
     file_name: impl Into<String>,
     source: impl Into<String>,
     options: CompileOptions,
 ) -> CompilationOutput {
+    let name_str = file_name.into();
     let mut source_map = SourceMap::new();
-    let file_id = source_map.add_file(file_name, source);
+    let file_id = source_map.add_file(name_str.clone(), source);
     let src_ref = source_map.get(file_id).unwrap().source.clone();
     let mut diags = DiagnosticBag::new(options.policy);
 
     let tokens = lex(file_id, &src_ref, &mut diags);
     let program = parse(&tokens, &mut diags);
     let resolution = resolve_program(&program, &mut diags);
-    let _checked = check_program(&program, &resolution, &mut diags);
+    let checked = check_program(&program, &resolution, &mut diags);
+
+    if diags.has_errors() {
+        return CompilationOutput {
+            source_map,
+            diagnostics: diags,
+            ir: None,
+            wasm_bytes: None,
+        };
+    }
+
+    let ir = lower_program(name_str, &program, &resolution, &checked);
+    if let Err(errs) = verify_module(&ir) {
+        for err in errs {
+            diags.push(Diagnostic::error("E0901", err.to_string(), Span::DUMMY));
+        }
+    } else {
+        check_ownership(&ir, &mut diags);
+    }
 
     CompilationOutput {
         source_map,
         diagnostics: diags,
-        ir: None,
+        ir: Some(ir),
         wasm_bytes: None,
     }
 }
@@ -109,11 +130,22 @@ pub fn compile_source_to_wasm(
 
     let mut ir = lower_program(name_str, &program, &resolution, &checked);
 
-    // Mandatory IR verification before optimization
+    // Mandatory IR verification before ownership checking and optimization
     if let Err(errs) = verify_module(&ir) {
         for err in errs {
             diags.push(Diagnostic::error("E0901", err.to_string(), Span::DUMMY));
         }
+        return CompilationOutput {
+            source_map,
+            diagnostics: diags,
+            ir: Some(ir),
+            wasm_bytes: None,
+        };
+    }
+
+    // Mandatory CFG Ownership & Borrowing verification (VELO-SPEC-008, M4)
+    check_ownership(&ir, &mut diags);
+    if diags.has_errors() {
         return CompilationOutput {
             source_map,
             diagnostics: diags,

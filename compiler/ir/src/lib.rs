@@ -44,6 +44,10 @@ pub enum IrType {
     DecimalError,
     Error,
     Result(Box<IrType>, Box<IrType>),
+    Ref {
+        mutable: bool,
+        inner: Box<IrType>,
+    },
 }
 
 impl IrType {
@@ -76,13 +80,37 @@ impl IrType {
                 Box::new(Self::from_velo_type(inner)),
                 Box::new(Self::Unit),
             ),
-            Type::Ref { inner, .. } => Self::from_velo_type(inner),
+            Type::Ref { mutable, inner } => Self::Ref {
+                mutable: *mutable,
+                inner: Box::new(Self::from_velo_type(inner)),
+            },
             Type::Tuple(_) | Type::Named(_) => Self::Unit,
         }
     }
 
     pub fn is_decimal_like(&self) -> bool {
         matches!(self, Self::Decimal | Self::DecimalFixed { .. })
+    }
+
+    /// Returns `true` if values of this type have Copy semantics (VELO-SPEC-008 §2).
+    /// Non-Copy types (such as owned `String` and unique `&mut T`) move on transfer.
+    pub fn is_copy(&self) -> bool {
+        match self {
+            Self::Unit
+            | Self::Bool
+            | Self::I64
+            | Self::Decimal
+            | Self::DecimalFixed { .. }
+            | Self::F64
+            | Self::Money(_)
+            | Self::Rate { .. }
+            | Self::RoundingMode
+            | Self::DecimalError
+            | Self::Error => true,
+            Self::Ref { mutable, .. } => !mutable,
+            Self::String => false,
+            Self::Result(ok, err) => ok.is_copy() && err.is_copy(),
+        }
     }
 }
 
@@ -102,6 +130,8 @@ impl fmt::Display for IrType {
             Self::DecimalError => f.write_str("dec_err"),
             Self::Error => f.write_str("err"),
             Self::Result(ok, err) => write!(f, "result<{ok}, {err}>"),
+            Self::Ref { mutable: true, inner } => write!(f, "&mut {inner}"),
+            Self::Ref { mutable: false, inner } => write!(f, "&{inner}"),
         }
     }
 }
@@ -142,6 +172,8 @@ pub struct IrLocal {
     pub name: String,
     pub ty: IrType,
     pub mutable: bool,
+    pub is_param: bool,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +216,10 @@ pub enum InstKind {
     ParamGet(u32),
     LocalGet(LocalId),
     LocalSet(LocalId, ValueId),
+    Borrow {
+        local: LocalId,
+        mutable: bool,
+    },
 
     IntAdd(ValueId, ValueId),
     IntSub(ValueId, ValueId),
@@ -228,6 +264,7 @@ pub enum InstKind {
     ResultIsOk(ValueId),
     ResultIsErr(ValueId),
     ResultUnwrap(ValueId),
+    ResultUnwrapErr(ValueId),
 
     MakeMoney {
         currency: String,
@@ -302,11 +339,13 @@ pub fn lower_program(
         if let ast::Item::Function(f) = item {
             let func_id = fn_ids[&f.name.name];
             let sig = &checked.fn_signatures[&f.name.name];
+            let ret_ty = IrType::from_velo_type(&sig.return_type);
             let mut builder = FnLowerer {
                 module: &mut module,
                 resolution,
                 checked,
                 fn_ids: &fn_ids,
+                fn_return_ty: ret_ty.clone(),
                 locals: Vec::new(),
                 sym_to_local: HashMap::new(),
                 blocks: Vec::new(),
@@ -322,7 +361,7 @@ pub fn lower_program(
                 .enumerate()
                 .map(|(idx, (p, ty))| {
                     let ir_ty = IrType::from_velo_type(ty);
-                    let local_id = builder.alloc_local(p.name.name.clone(), ir_ty.clone(), false);
+                    let local_id = builder.alloc_local(p.name.name.clone(), ir_ty.clone(), false, true, p.span);
                     if let Some(&sym_id) = resolution.node_symbols.get(&p.id) {
                         builder.sym_to_local.insert(sym_id, local_id);
                     }
@@ -332,7 +371,6 @@ pub fn lower_program(
                 })
                 .collect();
 
-            let ret_ty = IrType::from_velo_type(&sig.return_type);
             let tail_val = builder.lower_block(&f.body);
             if !builder.is_current_terminated() {
                 let rv = if ret_ty == IrType::Unit {
@@ -365,6 +403,7 @@ struct FnLowerer<'a> {
     resolution: &'a Resolution,
     checked: &'a CheckedProgram,
     fn_ids: &'a HashMap<String, FuncId>,
+    fn_return_ty: IrType,
     locals: Vec<IrLocal>,
     sym_to_local: HashMap<SymbolId, LocalId>,
     blocks: Vec<BasicBlock>,
@@ -399,13 +438,22 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
-    fn alloc_local(&mut self, name: String, ty: IrType, mutable: bool) -> LocalId {
+    fn alloc_local(
+        &mut self,
+        name: String,
+        ty: IrType,
+        mutable: bool,
+        is_param: bool,
+        span: Span,
+    ) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
         self.locals.push(IrLocal {
             id,
             name,
             ty,
             mutable,
+            is_param,
+            span,
         });
         id
     }
@@ -465,7 +513,7 @@ impl<'a> FnLowerer<'a> {
                         .get(&sym_id)
                         .map(IrType::from_velo_type)
                         .unwrap_or_else(|| self.expr_ir_type(init.id));
-                    let local_id = self.alloc_local(ident.name.clone(), ty, *mutable);
+                    let local_id = self.alloc_local(ident.name.clone(), ty, *mutable, false, ident.span);
                     self.sym_to_local.insert(sym_id, local_id);
                     self.emit(IrType::Unit, InstKind::LocalSet(local_id, val), stmt.span);
                 }
@@ -585,10 +633,23 @@ impl<'a> FnLowerer<'a> {
                 self.emit(IrType::Unit, InstKind::ConstUnit, expr.span)
             }
             ast::ExprKind::Unary { op, operand } => {
-                let v = self.lower_expr(operand);
-                let op_ty = self.expr_ir_type(operand.id);
                 match op {
+                    ast::UnaryOp::Ref | ast::UnaryOp::RefMut => {
+                        let mutable = *op == ast::UnaryOp::RefMut;
+                        if let Some(&sym_id) = self.resolution.node_symbols.get(&operand.id)
+                            && let Some(&local) = self.sym_to_local.get(&sym_id)
+                        {
+                            return self.emit(
+                                ir_ty,
+                                InstKind::Borrow { local, mutable },
+                                expr.span,
+                            );
+                        }
+                        self.lower_expr(operand)
+                    }
                     ast::UnaryOp::Neg => {
+                        let v = self.lower_expr(operand);
+                        let op_ty = self.expr_ir_type(operand.id);
                         if op_ty.is_decimal_like() {
                             self.emit(op_ty, InstKind::DecNeg(v), expr.span)
                         } else if op_ty == IrType::F64 {
@@ -597,14 +658,16 @@ impl<'a> FnLowerer<'a> {
                             self.emit(IrType::I64, InstKind::IntNeg(v), expr.span)
                         }
                     }
-                    ast::UnaryOp::Not => self.emit(IrType::Bool, InstKind::BoolNot(v), expr.span),
-                    ast::UnaryOp::Ref | ast::UnaryOp::RefMut => v,
+                    ast::UnaryOp::Not => {
+                        let v = self.lower_expr(operand);
+                        self.emit(IrType::Bool, InstKind::BoolNot(v), expr.span)
+                    }
                 }
             }
             ast::ExprKind::Binary { op, lhs, rhs } => {
                 // Short-circuit && and || with strict left-to-right evaluation
                 if matches!(op, ast::BinaryOp::And | ast::BinaryOp::Or) {
-                    let res_local = self.alloc_local("__sc".to_string(), IrType::Bool, true);
+                    let res_local = self.alloc_local("__sc".to_string(), IrType::Bool, true, false, expr.span);
                     let lhs_v = self.lower_expr(lhs);
                     self.emit(IrType::Unit, InstKind::LocalSet(res_local, lhs_v), lhs.span);
                     let rhs_bb = self.new_block();
@@ -723,8 +786,12 @@ impl<'a> FnLowerer<'a> {
                         match name {
                             "print" | "println" => {
                                 let arg_ty = self.expr_ir_type(args[0].id);
+                                let printable_ty = match arg_ty {
+                                    IrType::Ref { inner, .. } => *inner,
+                                    other => other,
+                                };
                                 let v = arg_vals[0];
-                                return match arg_ty {
+                                return match printable_ty {
                                     IrType::String => self.emit(IrType::Unit, InstKind::PrintStr(v), expr.span),
                                     IrType::I64 => self.emit(IrType::Unit, InstKind::PrintInt(v), expr.span),
                                     IrType::Bool => self.emit(IrType::Unit, InstKind::PrintBool(v), expr.span),
@@ -872,7 +939,7 @@ impl<'a> FnLowerer<'a> {
                 then_branch,
                 else_branch,
             } => {
-                let res_local = self.alloc_local("__if_res".to_string(), ir_ty.clone(), true);
+                let res_local = self.alloc_local("__if_res".to_string(), ir_ty.clone(), true, false, expr.span);
                 let c = self.lower_expr(cond);
                 let then_bb = self.new_block();
                 let else_bb = self.new_block();
@@ -913,13 +980,31 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             ast::ExprKind::Block(b) => self.lower_block(b),
-            ast::ExprKind::Field { receiver, .. } | ast::ExprKind::Try(receiver) => {
-                let v = self.lower_expr(receiver);
-                if matches!(expr.kind, ast::ExprKind::Try(_)) {
-                    self.emit(ir_ty, InstKind::ResultUnwrap(v), expr.span)
-                } else {
-                    v
-                }
+            ast::ExprKind::Field { receiver, .. } => self.lower_expr(receiver),
+            ast::ExprKind::Try(inner) => {
+                // Real CFG early-return propagation for `?` on Result<T, E>
+                let res_v = self.lower_expr(inner);
+                let err_ty = match self.expr_ir_type(inner.id) {
+                    IrType::Result(_, e) => *e,
+                    _ => IrType::Error,
+                };
+                let is_ok = self.emit(IrType::Bool, InstKind::ResultIsOk(res_v), expr.span);
+                let ok_bb = self.new_block();
+                let err_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_ok,
+                    then_bb: ok_bb,
+                    else_bb: err_bb,
+                });
+
+                self.switch_to(err_bb);
+                let err_val = self.emit(err_ty, InstKind::ResultUnwrapErr(res_v), expr.span);
+                let ret_ty = self.fn_return_ty.clone();
+                let ret_err = self.emit(ret_ty, InstKind::MakeErr(err_val), expr.span);
+                self.terminate(Terminator::Return(ret_err));
+
+                self.switch_to(ok_bb);
+                self.emit(ir_ty, InstKind::ResultUnwrap(res_v), expr.span)
             }
         }
     }
@@ -1095,6 +1180,39 @@ fn verify_inst(
                     function: func.name.clone(),
                     message: format!("local {} out of bounds", lid.0),
                 });
+            }
+        }
+        InstKind::Borrow { local, mutable } => {
+            if let Some(loc) = func.locals.get(local.0 as usize) {
+                let expected = IrType::Ref {
+                    mutable: *mutable,
+                    inner: Box::new(loc.ty.clone()),
+                };
+                if inst.ty != expected {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "borrow type mismatch: expected `{expected}`, found `{}`",
+                            inst.ty
+                        ),
+                    });
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("borrow target local {} out of bounds", local.0),
+                });
+            }
+        }
+        InstKind::ResultUnwrapErr(res) => {
+            if let Some(rt) = require_val(func, *res, val_types, errors) {
+                match rt {
+                    IrType::Result(_, err) if **err == inst.ty => {}
+                    other => errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("result_unwrap_err received `{other}`, expected `result<_, {}>`", inst.ty),
+                    }),
+                }
             }
         }
         InstKind::LocalSet(lid, val) => {

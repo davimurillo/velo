@@ -24,6 +24,10 @@ path = "negative/negative_cases.rs"
 name = "integration_acceptance"
 path = "integration/cli_and_ir_acceptance.rs"
 
+[[test]]
+name = "memory_acceptance"
+path = "memory/ownership_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }
