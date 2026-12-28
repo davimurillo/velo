@@ -1,4 +1,4 @@
-# VELO Language Tour (`v0.2.0` — Verified M0–M11)
+# VELO Language Tour (`v0.3.0-dev` — Verified through M12)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`LANGUAGE_TOUR.es.md`)](LANGUAGE_TOUR.es.md)
 
@@ -157,7 +157,38 @@ pub extern "C" fn velo_verify_exact_tax(net_cents: Int64, tax_bps: Int64, expect
 
 ---
 
-## 7. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 7. Monomorphized Generics, `trait` / `impl Trait for Type`, and Trait Bounds (`VELO-SPEC-015`)
+
+- **Zero-overhead compile-time monomorphization:** Generic `struct`, `enum`, `fn`, and `impl` blocks specialize into concrete inline types before IR lowering (preserving structural Copy/Move ownership, exact 128-bit base-10 decimals, and exhaustive `match`).
+- **Traits & conditional generic impls:** Declare nominal `trait` contracts, implement them for user structs/enums or built-in core types (`Decimal`, `Int64`), and constrain type parameters with `+`-separated bounds (`T: Valued + Labelled`). Missing/mismatched trait implementations fail statically (`E0320`–`E0323`).
+
+```velo
+trait Valued {
+    fn value(&self) -> Decimal
+}
+
+impl Valued for Decimal {
+    fn value(&self) -> Decimal {
+        return *self
+    }
+}
+
+struct Boxed<T> { inner: T }
+
+impl<T: Valued> Valued for Boxed<T> {
+    fn value(&self) -> Decimal {
+        return self.inner.value()
+    }
+}
+
+fn sum_values<T: Valued, U: Valued>(a: &T, b: &U) -> Decimal {
+    return a.value() + b.value()
+}
+```
+
+---
+
+## 8. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

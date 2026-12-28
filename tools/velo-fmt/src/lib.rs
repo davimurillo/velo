@@ -172,31 +172,59 @@ fn format_code_line(code: &str) -> String {
 
     let mut out = String::with_capacity(code.len() + 8);
     let mut angle_depth: usize = 0;
+    let mut prev_closed_generic = false;
+    let mut prev_was_unary_star = false;
 
     for (i, tok) in tokens.iter().enumerate() {
         let prev = if i > 0 { Some(&tokens[i - 1]) } else { None };
         let next = tokens.get(i + 1);
 
-        // Track generic angle brackets (`Result<Unit, Error>`, `Money::<USD>`, `Decimal<18, 2>`)
+        let prev2 = if i > 1 { Some(&tokens[i - 2]) } else { None };
+        let next_is_upper_word = matches!(
+            next,
+            Some(FmtTok::Word(w)) if w.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        );
+
+        // Track generic angle brackets (`Result<Unit, Error>`, `Money::<USD>`, `Decimal<18, 2>`, `impl<T>`, `fn foo<T>`)
         let is_generic_lt = matches!(tok, FmtTok::Op(s) if s == "<")
-            && matches!(prev, Some(FmtTok::Word(w)) if w.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                || matches!(prev, Some(FmtTok::Op(o)) if o == "::"));
+            && (matches!(prev, Some(FmtTok::Word(w)) if w.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+                || matches!(prev, Some(FmtTok::Word(w)) if w == "impl" && next_is_upper_word)
+                || (matches!(prev2, Some(FmtTok::Word(w)) if w == "fn")
+                    && matches!(prev, Some(FmtTok::Word(_)))
+                    && next_is_upper_word));
         let is_generic_lt_turbo = matches!(tok, FmtTok::Op(s) if s == "<")
             && matches!(prev, Some(FmtTok::Op(o)) if o == "::");
         let starts_generic = is_generic_lt || is_generic_lt_turbo;
+        let cur_is_unary_star =
+            matches!(tok, FmtTok::Op(s) if s == "*") && is_unary_context(prev);
 
         if i > 0 {
-            let need_space = needs_space_between(prev.unwrap(), tok, next, angle_depth, starts_generic);
+            let need_space = if prev_was_unary_star {
+                false
+            } else {
+                needs_space_between(
+                    prev.unwrap(),
+                    tok,
+                    next,
+                    angle_depth,
+                    starts_generic,
+                    prev_closed_generic,
+                )
+            };
             if need_space {
                 out.push(' ');
             }
         }
 
+        let mut closed_generic_now = false;
         if starts_generic {
             angle_depth += 1;
         } else if matches!(tok, FmtTok::Op(s) if s == ">") && angle_depth > 0 {
             angle_depth -= 1;
+            closed_generic_now = true;
         }
+        prev_closed_generic = closed_generic_now;
+        prev_was_unary_star = cur_is_unary_star;
 
         match tok {
             FmtTok::Word(s) | FmtTok::Number(s) | FmtTok::Str(s) | FmtTok::Op(s) => out.push_str(s),
@@ -224,12 +252,16 @@ fn needs_space_between(
     next: Option<&FmtTok>,
     angle_depth: usize,
     cur_starts_generic: bool,
+    prev_closed_generic: bool,
 ) -> bool {
     // Never space before tight punctuation
     if let FmtTok::Op(c) = cur {
         match c.as_str() {
             "," | ";" | "." | ".." | "::" | "?" | ")" | "]" | ":" => return false,
             "(" => {
+                if prev_closed_generic {
+                    return false;
+                }
                 // Space before `(` only after keywords like `if`, `while`, `return`, or binary ops
                 return match prev {
                     FmtTok::Word(w) => matches!(w.as_str(), "if" | "while" | "return" | "else"),
@@ -409,6 +441,27 @@ fn main() -> Unit {
     for i in 0..xs.len() {
         let v = xs[i]
     }
+}
+";
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted), formatted);
+    }
+
+    #[test]
+    fn formats_generics_traits_and_impl_blocks_canonically() {
+        let messy = "trait Summary{\nfn weight(&self)->Decimal\n}\nimpl<T:Summary>Summary for Boxed<T>{\nfn weight(&self)->Decimal{\nreturn self.val.weight()\n}\n}\nfn total<T:Summary>(a:&T,b:&T)->Decimal{\nreturn a.weight()+b.weight()\n}\n";
+        let formatted = format_source(messy);
+        let expected = "\
+trait Summary {
+    fn weight(&self) -> Decimal
+}
+impl<T: Summary> Summary for Boxed<T> {
+    fn weight(&self) -> Decimal {
+        return self.val.weight()
+    }
+}
+fn total<T: Summary>(a: &T, b: &T) -> Decimal {
+    return a.weight() + b.weight()
 }
 ";
         assert_eq!(formatted, expected);

@@ -4,11 +4,11 @@
 
 #![no_std]
 
-/// Major ABI version for VELO 0.2.
+/// Major ABI version for VELO 0.3.
 pub const VELO_ABI_MAJOR: u16 = 0;
-/// Minor ABI version for VELO 0.2.
-pub const VELO_ABI_MINOR: u16 = 2;
-/// Patch ABI version for VELO 0.2.
+/// Minor ABI version for VELO 0.3.
+pub const VELO_ABI_MINOR: u16 = 3;
+/// Patch ABI version for VELO 0.3.
 pub const VELO_ABI_PATCH: u16 = 0;
 
 /// Packed ABI version integer: `(major << 16) | (minor << 8) | patch`.
@@ -31,6 +31,8 @@ pub enum AbiStatus {
     IoError = 8,
     IndexOutOfBounds = 9,
     UnwrapNone = 10,
+    TaskCancelled = 11,
+    TaskFailed = 12,
 }
 
 #[cfg(test)]
@@ -38,11 +40,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn abi_version_is_v0_2_0_and_preserves_v0_1_codes() {
-        assert_eq!(VELO_ABI_VERSION, 0x0000_0200);
+    fn abi_version_is_v0_3_0_and_preserves_prior_codes() {
+        assert_eq!(VELO_ABI_VERSION, 0x0000_0300);
         assert_eq!(AbiStatus::Ok as u32, 0);
         assert_eq!(AbiStatus::IoError as u32, 8);
         assert_eq!(AbiStatus::IndexOutOfBounds as u32, 9);
         assert_eq!(AbiStatus::UnwrapNone as u32, 10);
+        assert_eq!(AbiStatus::TaskCancelled as u32, 11);
+        assert_eq!(AbiStatus::TaskFailed as u32, 12);
     }
 }

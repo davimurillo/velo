@@ -2,13 +2,13 @@
 
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
-> **Estado:** **`v0.2.0` Verificado** (`M0–M11` `VERIFIED`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Estado:** `v0.2.0` Verificado · `v0.3.0-dev` en progreso (`M12` `VERIFIED` · `M13–M16` planificados) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
-**VELO** es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_2`).
+**VELO** es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_3`).
 
 ---
 
-## Capacidades Verificadas (`v0.2.0` — M0–M11)
+## Capacidades Verificadas (`v0.2.0` → `v0.3.0-dev` M12)
 
 - **Motor Decimal Financiero Nativo (`#![no_std]`, cero `Float64`):**
   - Literales decimales exactos por defecto (`0.1 + 0.2 == 0.3` en compilación y ejecución).
@@ -29,14 +29,18 @@
   - Inmutabilidad por defecto (`let` vs `let mut`), cero conversiones numéricas implícitas (`E0302`), evaluación estricta izquierda-a-derecha, manejo obligatorio de `Result<T, E>` (`W0101` + propagación `?` + descarte explícito `discard(...)`).
   - Verificador de **Ownership & Borrowing sobre CFG (NLL)** (`E0402–E0404`) sobre primitivos, structs, enums, vectores, campos y métodos.
   - Analizador transitivo de **Efectos *Default Deny*** (`E0501–E0502`) a través de funciones, métodos y módulos, con perfiles (`easy`, `pro`, `systems`).
+- **Generics Monomorfizados, Traits y Trait Bounds (`M12`, `VELO-ADR-007`, `VELO-SPEC-015`):**
+  - Monomorfización determinista sin overhead en tiempo de ejecución para `struct`, `enum`, `fn` y bloques `impl` genéricos con inferencia local de argumentos de tipo (`E0324`), *turbofish* explícito (`::<T>`) y límite de profundidad (`E0325`).
+  - Declaraciones nominales `trait`, `impl Trait for Type` (incluyendo tipos núcleo como `Decimal` e implementaciones genéricas condicionales `impl<T: Valued> Valued for Boxed<T>`), desreferencia explícita `*expr` sobre referencias `Copy` y validación de contratos (`E0320`–`E0323`).
+  - Preserva Ownership estructural Copy/Move (`E0402`), exhaustividad en `match` (`E0310`) y efectos *Default Deny* (`E0501`) en cada especialización.
 - **Interoperabilidad Universal Nivel 1 (`M11`, `VELO-SPEC-014`):**
   - Importaciones `extern "C" { ... }` y exportaciones sin mangling `pub extern "C" fn ...` con validación estricta de tipos en frontera FFI (`E0601`, `E0602`).
   - Efecto *Default Deny* `ffi.unsafe` verificado transitivamente (`E0501`) y restringido exclusivamente al perfil `--profile systems` (`E0502`).
   - Generador determinista de cabeceras C99/C++11 (`--emit-c-header`), salida de objeto nativo `.o` + `--link <archivo.c|o|a>`, y generador cero dependencias de bindings WebAssembly ES Module + TypeScript (`--emit-web-bindings` → `.mjs` + `.d.ts`).
 - **Doble Backend Oficial con Paridad Bit-a-Bit:**
   - `wasm32-wasi` *(por defecto)*: binarios `.wasm` standalone de ~5.5 KB ejecutados en el sandbox *Default Deny* de Wasmtime, con exportación automática de `pub fn` / `pub extern "C" fn` e importaciones de host `"env"` para navegador y Node.js (ver [`examples/web/`](examples/web/index.html) y [`examples/interop/`](examples/interop/velo_exports.velo)).
-  - `native` (`--target native`): LLVM IR enlazada estáticamente con `velo-rt-ffi` (`VELO_ABI_V0_2` `0x0000_0200` sobre `#![no_std]` `velo-rt-decimal`).
-- **Cero dependencias externas de terceros** en los 24 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **87/87** pruebas en verde, 0 advertencias de Clippy).
+  - `native` (`--target native`): LLVM IR enlazada estáticamente con `velo-rt-ffi` (`VELO_ABI_V0_3` `0x0000_0300` sobre `#![no_std]` `velo-rt-decimal`).
+- **Cero dependencias externas de terceros** en los 24 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **92/92** pruebas en verde, 0 advertencias de Clippy).
 
 ---
 
@@ -66,12 +70,14 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run examples/enums_and_match.velo
 ./target/debug/velo run examples/stdlib_finance.velo
 ./target/debug/velo run examples/collections_and_for.velo
+./target/debug/velo run examples/generics_and_traits.velo
 
 # Ejecutar los mismos programas en binario nativo vía LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
 ./target/debug/velo run --target native examples/enums_and_match.velo
 ./target/debug/velo run --target native examples/stdlib_finance.velo
 ./target/debug/velo run --target native examples/collections_and_for.velo
+./target/debug/velo run --target native examples/generics_and_traits.velo
 
 # Interoperabilidad Nivel 1 C-ABI y WebAssembly (`M11`)
 ./target/debug/velo run --target native --profile systems \

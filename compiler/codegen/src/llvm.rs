@@ -458,6 +458,19 @@ fn emit_function(
                     writeln!(out, "  %t{t} = load {dst_ty}, ptr %loc_{}", lid.0).unwrap();
                     writeln!(out, "  store {dst_ty} %t{t}, ptr %val_{dst}").unwrap();
                 }
+                InstKind::Deref(v) => {
+                    if inst.ty.is_aggregate() {
+                        let tp = next_tmp();
+                        let tv = next_tmp();
+                        writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", v.0).unwrap();
+                        writeln!(out, "  %t{tv} = load {dst_ty}, ptr %t{tp}").unwrap();
+                        writeln!(out, "  store {dst_ty} %t{tv}, ptr %val_{dst}").unwrap();
+                    } else {
+                        let tv = next_tmp();
+                        writeln!(out, "  %t{tv} = load {dst_ty}, ptr %val_{}", v.0).unwrap();
+                        writeln!(out, "  store {dst_ty} %t{tv}, ptr %val_{dst}").unwrap();
+                    }
+                }
                 InstKind::Borrow { local: lid, .. } => {
                     let is_agg_ref = matches!(&inst.ty, IrType::Ref { inner, .. } if inner.is_aggregate());
                     if is_agg_ref {

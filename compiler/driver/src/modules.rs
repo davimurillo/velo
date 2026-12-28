@@ -39,7 +39,7 @@ pub fn load_and_link_program(
     root_file_path: Option<&Path>,
     source_map: &mut SourceMap,
     diags: &mut DiagnosticBag,
-) -> ast::Program {
+) -> (ast::Program, u32) {
     let root_file_id = source_map.add_file(root_name.to_string(), root_source.to_string());
     let root_src_copy = source_map.get(root_file_id).unwrap().source.clone();
     let tokens = lex(root_file_id, &root_src_copy, diags);
@@ -50,7 +50,7 @@ pub fn load_and_link_program(
         .iter()
         .any(|it| matches!(it, ast::Item::Import(_)));
     if !has_imports {
-        return root_program;
+        return (root_program, next_node_id);
     }
 
     // Discover project root (`velo.toml`), base `src/` directory, and local path dependencies
@@ -89,10 +89,11 @@ pub fn load_and_link_program(
     loader.topo_order.push(root_key);
 
     if loader.diags.has_errors() {
-        return ast::Program { items: Vec::new() };
+        return (ast::Program { items: Vec::new() }, next_node_id);
     }
 
-    loader.link_all()
+    let linked = loader.link_all();
+    (linked, next_node_id)
 }
 
 fn discover_project_context(
@@ -445,6 +446,15 @@ fn collect_exports(prog: &ast::Program) -> HashMap<String, ExportedSymbol> {
                     },
                 );
             }
+            ast::Item::Trait(tr) => {
+                out.insert(
+                    tr.name.name.clone(),
+                    ExportedSymbol {
+                        is_pub: tr.is_pub,
+                        span: tr.name.span,
+                    },
+                );
+            }
             ast::Item::Const(c) => {
                 out.insert(
                     c.name.name.clone(),
@@ -571,13 +581,32 @@ impl<'a> ModuleRewriter<'a> {
             }
             ast::Item::Struct(mut s) => {
                 s.name.name = mangle_symbol(self.mod_key, self.is_root, &s.name.name);
+                self.shadows.push(HashSet::new());
+                for tp in &mut s.type_params {
+                    self.shadows.last_mut().unwrap().insert(tp.name.name.clone());
+                    for b in &mut tp.bounds {
+                        if let Some(m) = self.resolve_single_name(&b.name) {
+                            b.name = m;
+                        }
+                    }
+                }
                 for field in &mut s.fields {
                     field.ty = self.rewrite_type_expr(field.ty.clone());
                 }
+                self.shadows.pop();
                 ast::Item::Struct(s)
             }
             ast::Item::Enum(mut e) => {
                 e.name.name = mangle_symbol(self.mod_key, self.is_root, &e.name.name);
+                self.shadows.push(HashSet::new());
+                for tp in &mut e.type_params {
+                    self.shadows.last_mut().unwrap().insert(tp.name.name.clone());
+                    for b in &mut tp.bounds {
+                        if let Some(m) = self.resolve_single_name(&b.name) {
+                            b.name = m;
+                        }
+                    }
+                }
                 for v in &mut e.variants {
                     v.fields = v
                         .fields
@@ -585,17 +614,56 @@ impl<'a> ModuleRewriter<'a> {
                         .map(|t| self.rewrite_type_expr(t))
                         .collect();
                 }
+                self.shadows.pop();
                 ast::Item::Enum(e)
             }
+            ast::Item::Trait(mut tr) => {
+                tr.name.name = mangle_symbol(self.mod_key, self.is_root, &tr.name.name);
+                self.shadows.push(HashSet::new());
+                for tp in &mut tr.type_params {
+                    self.shadows.last_mut().unwrap().insert(tp.name.name.clone());
+                }
+                for m in &mut tr.methods {
+                    for p in &mut m.params {
+                        p.ty = self.rewrite_type_expr(p.ty.clone());
+                    }
+                    m.return_type = m.return_type.take().map(|t| self.rewrite_type_expr(t));
+                }
+                self.shadows.pop();
+                ast::Item::Trait(tr)
+            }
             ast::Item::Impl(mut imp) => {
+                self.shadows.push(HashSet::new());
+                for tp in &mut imp.type_params {
+                    self.shadows.last_mut().unwrap().insert(tp.name.name.clone());
+                    for b in &mut tp.bounds {
+                        if let Some(m) = self.resolve_single_name(&b.name) {
+                            b.name = m;
+                        }
+                    }
+                }
+                if let Some(tr_name) = &mut imp.trait_name
+                    && let Some(m) = self.resolve_single_name(&tr_name.name)
+                {
+                    tr_name.name = m;
+                }
                 if let Some(m) = self.resolve_single_name(&imp.target.name) {
                     imp.target.name = m;
                 }
+                imp.target_type_args = imp
+                    .target_type_args
+                    .into_iter()
+                    .map(|a| match a {
+                        ast::TypeArg::Type(t) => ast::TypeArg::Type(self.rewrite_type_expr(t)),
+                        other => other,
+                    })
+                    .collect();
                 imp.methods = imp
                     .methods
                     .into_iter()
                     .map(|m| self.rewrite_function(m))
                     .collect();
+                self.shadows.pop();
                 ast::Item::Impl(imp)
             }
             ast::Item::Const(mut c) => {
@@ -615,6 +683,14 @@ impl<'a> ModuleRewriter<'a> {
 
     fn rewrite_function(&mut self, mut f: ast::FunctionDecl) -> ast::FunctionDecl {
         self.shadows.push(HashSet::new());
+        for tp in &mut f.type_params {
+            self.shadows.last_mut().unwrap().insert(tp.name.name.clone());
+            for b in &mut tp.bounds {
+                if let Some(m) = self.resolve_single_name(&b.name) {
+                    b.name = m;
+                }
+            }
+        }
         for p in &mut f.params {
             p.ty = self.rewrite_type_expr(p.ty.clone());
             self.shadows.last_mut().unwrap().insert(p.name.name.clone());
@@ -841,10 +917,21 @@ impl<'a> ModuleRewriter<'a> {
                 index,
                 index_span,
             },
-            ast::ExprKind::StructLiteral { mut name, fields } => {
+            ast::ExprKind::StructLiteral {
+                mut name,
+                type_args,
+                fields,
+            } => {
                 if let Some(mangled) = self.resolve_single_name(&name.name) {
                     name.name = mangled;
                 }
+                let type_args = type_args
+                    .into_iter()
+                    .map(|a| match a {
+                        ast::TypeArg::Type(t) => ast::TypeArg::Type(self.rewrite_type_expr(t)),
+                        other => other,
+                    })
+                    .collect();
                 let fields = fields
                     .into_iter()
                     .map(|mut f| {
@@ -852,7 +939,11 @@ impl<'a> ModuleRewriter<'a> {
                         f
                     })
                     .collect();
-                ast::ExprKind::StructLiteral { name, fields }
+                ast::ExprKind::StructLiteral {
+                    name,
+                    type_args,
+                    fields,
+                }
             }
             ast::ExprKind::Tuple(elems) => {
                 ast::ExprKind::Tuple(elems.into_iter().map(|e| self.rewrite_expr(e)).collect())

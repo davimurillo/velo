@@ -214,6 +214,24 @@ pub struct MethodSignature {
     pub effects: Vec<String>,
 }
 
+/// Required method signature inside a nominal `trait` declaration (VELO-SPEC-015).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraitMethodInfo {
+    pub name: String,
+    pub receiver: MethodReceiver,
+    /// Parameter types using `Type::Named("Self")` for the implementing type.
+    pub params: Vec<Type>,
+    pub return_type: Type,
+    pub effects: Vec<String>,
+}
+
+/// Nominal trait definition metadata (VELO-SPEC-015).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraitInfo {
+    pub name: String,
+    pub methods: Vec<TraitMethodInfo>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

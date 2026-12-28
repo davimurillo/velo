@@ -10,6 +10,7 @@ Measures:
 
 import os
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -21,13 +22,31 @@ BENCH_DIR = ROOT / "benchmarks"
 OUT_DIR = Path("/tmp/velo_bench_bin")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def find_tool(name: str, extra_candidates=()) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    for cand in extra_candidates:
+        p = Path(cand)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return name
+
+
+HOME = Path.home()
+NVM_NODES = sorted(
+    (HOME / ".nvm/versions/node").glob("*/bin/node"),
+    reverse=True,
+)
+
 VELO = ROOT / "target/release/velo"
-CARGO = "/Users/davimurillo/.cargo/bin/cargo"
-RUSTC = "/Users/davimurillo/.cargo/bin/rustc"
-CLANG = "/usr/bin/clang"
-WASMTIME = "/opt/homebrew/bin/wasmtime"
-NODE = "/Users/davimurillo/.nvm/versions/node/v24.14.1/bin/node"
-BUN = "/Users/davimurillo/.bun/bin/bun"
+CARGO = find_tool("cargo", [HOME / ".cargo/bin/cargo"])
+RUSTC = find_tool("rustc", [HOME / ".cargo/bin/rustc"])
+CLANG = find_tool("clang", ["/usr/bin/clang", "/opt/homebrew/opt/llvm/bin/clang"])
+WASMTIME = find_tool("wasmtime", ["/opt/homebrew/bin/wasmtime", "/usr/local/bin/wasmtime"])
+NODE = find_tool("node", [*NVM_NODES, "/opt/homebrew/bin/node", "/usr/local/bin/node"])
+BUN = find_tool("bun", [HOME / ".bun/bin/bun", "/opt/homebrew/bin/bun"])
 PYTHON = sys.executable
 
 WARMUP = 1

@@ -32,6 +32,14 @@ pub struct Program {
     pub items: Vec<Item>,
 }
 
+/// Generic type parameter with optional `+`-separated trait bounds (`T: Summary + Clone`, VELO-SPEC-015).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeParam {
+    pub name: Ident,
+    pub bounds: Vec<Ident>,
+    pub span: Span,
+}
+
 /// Top-level item declarations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
@@ -40,9 +48,32 @@ pub enum Item {
     ExternBlock(ExternBlockDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
+    Trait(TraitDecl),
     Impl(ImplDecl),
     Const(ConstDecl),
     TypeAlias(TypeAliasDecl),
+}
+
+/// Nominal trait declaration (`trait Summary { fn summarize(&self) -> String }`, VELO-SPEC-015).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraitDecl {
+    pub id: NodeId,
+    pub is_pub: bool,
+    pub name: Ident,
+    pub type_params: Vec<TypeParam>,
+    pub methods: Vec<TraitMethodSig>,
+    pub span: Span,
+}
+
+/// Required method signature inside a `trait` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraitMethodSig {
+    pub id: NodeId,
+    pub name: Ident,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeExpr>,
+    pub effects: Vec<EffectPath>,
+    pub span: Span,
 }
 
 /// Foreign ABI declaration block (`extern "C" { fn foo(x: Int64) -> Int64 }`, VELO-SPEC-014).
@@ -86,11 +117,14 @@ pub enum ImportSpec {
     Symbols(Vec<Ident>),
 }
 
-/// Inherent `impl TypeName { fn ... }` block (VELO-SPEC-010).
+/// Inherent (`impl Type`) or trait (`impl Trait for Type`) block, with optional generic parameters (VELO-SPEC-010, VELO-SPEC-015).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplDecl {
     pub id: NodeId,
+    pub type_params: Vec<TypeParam>,
+    pub trait_name: Option<Ident>,
     pub target: Ident,
+    pub target_type_args: Vec<TypeArg>,
     pub methods: Vec<FunctionDecl>,
     pub span: Span,
 }
@@ -114,7 +148,7 @@ pub struct FunctionDecl {
     /// Original unmangled C-ABI link name preserved across multi-file module linking.
     pub link_name: Option<String>,
     pub name: Ident,
-    pub type_params: Vec<Ident>,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeExpr>,
     pub effects: Vec<EffectPath>,
@@ -136,7 +170,7 @@ pub struct StructDecl {
     pub id: NodeId,
     pub is_pub: bool,
     pub name: Ident,
-    pub type_params: Vec<Ident>,
+    pub type_params: Vec<TypeParam>,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
 }
@@ -154,7 +188,7 @@ pub struct EnumDecl {
     pub id: NodeId,
     pub is_pub: bool,
     pub name: Ident,
-    pub type_params: Vec<Ident>,
+    pub type_params: Vec<TypeParam>,
     pub variants: Vec<VariantDecl>,
     pub span: Span,
 }
@@ -181,7 +215,7 @@ pub struct TypeAliasDecl {
     pub id: NodeId,
     pub is_pub: bool,
     pub name: Ident,
-    pub type_params: Vec<Ident>,
+    pub type_params: Vec<TypeParam>,
     pub target: TypeExpr,
     pub span: Span,
 }
@@ -349,6 +383,7 @@ pub enum UnaryOp {
     Not,
     Ref,
     RefMut,
+    Deref,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -448,6 +483,7 @@ pub enum ExprKind {
     },
     StructLiteral {
         name: Ident,
+        type_args: Vec<TypeArg>,
         fields: Vec<StructFieldInit>,
     },
     Tuple(Vec<Expr>),

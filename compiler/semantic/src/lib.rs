@@ -15,7 +15,7 @@ use velo_rt_decimal::{Decimal, RoundingMode};
 use velo_span::Span;
 use velo_types::{
     CurrencySym, EnumInfo, EnumVariantInfo, FnSignature, IntType, MethodReceiver, MethodSignature,
-    StructInfo, Type,
+    StructInfo, TraitInfo, TraitMethodInfo, Type,
 };
 
 /// Output of semantic analysis and type checking, consumed by VELO IR lowering.
@@ -30,6 +30,10 @@ pub struct CheckedProgram {
     pub struct_order: Vec<String>,
     pub enums: HashMap<String, EnumInfo>,
     pub enum_order: Vec<String>,
+    /// Nominal trait declarations (`trait Name { ... }`, VELO-SPEC-015).
+    pub traits: HashMap<String, TraitInfo>,
+    /// Verified `(target_type_name, trait_name)` implementations (`impl Trait for Type`).
+    pub trait_impls: HashSet<(String, String)>,
     pub methods: HashMap<(String, String), MethodSignature>,
     /// Maps a `MethodCall` or associated `Call` `Expr::id` to `(canonical_fn_name, receiver)`.
     pub resolved_methods: HashMap<NodeId, (String, MethodReceiver)>,
@@ -88,6 +92,15 @@ impl<'a> Checker<'a> {
                         EnumInfo {
                             name: e.name.name.clone(),
                             variants: Vec::new(),
+                        },
+                    );
+                }
+                Item::Trait(tr) if !self.out.traits.contains_key(&tr.name.name) => {
+                    self.out.traits.insert(
+                        tr.name.name.clone(),
+                        TraitInfo {
+                            name: tr.name.name.clone(),
+                            methods: Vec::new(),
                         },
                     );
                 }
@@ -314,6 +327,61 @@ impl<'a> Checker<'a> {
                         self.out.symbol_types.insert(sym_id, ty);
                     }
                 }
+                Item::Trait(tr) => {
+                    let prev_self = self.current_self.replace("__TRAIT_SELF__".to_string());
+                    let mut seen_methods = HashSet::new();
+                    let mut methods = Vec::with_capacity(tr.methods.len());
+                    for m in &tr.methods {
+                        if !seen_methods.insert(m.name.name.clone()) {
+                            self.diags.push(Diagnostic::error(
+                                "E0202",
+                                format!(
+                                    "duplicate method `{}` in trait `{}`",
+                                    m.name.name, tr.name.name
+                                ),
+                                m.name.span,
+                            ));
+                            continue;
+                        }
+                        let receiver = m
+                            .params
+                            .first()
+                            .map(|p| match p.receiver {
+                                ReceiverKind::None => MethodReceiver::Static,
+                                ReceiverKind::Value => MethodReceiver::Value,
+                                ReceiverKind::Ref => MethodReceiver::Ref,
+                                ReceiverKind::RefMut => MethodReceiver::RefMut,
+                            })
+                            .unwrap_or(MethodReceiver::Static);
+                        let params: Vec<Type> = m
+                            .params
+                            .iter()
+                            .map(|p| self.resolve_type_expr(&p.ty))
+                            .collect();
+                        let return_type = m
+                            .return_type
+                            .as_ref()
+                            .map(|t| self.resolve_type_expr(t))
+                            .unwrap_or(Type::Unit);
+                        let effects: Vec<String> =
+                            m.effects.iter().map(|e| e.display_path()).collect();
+                        methods.push(TraitMethodInfo {
+                            name: m.name.name.clone(),
+                            receiver,
+                            params,
+                            return_type,
+                            effects,
+                        });
+                    }
+                    self.current_self = prev_self;
+                    self.out.traits.insert(
+                        tr.name.name.clone(),
+                        TraitInfo {
+                            name: tr.name.name.clone(),
+                            methods,
+                        },
+                    );
+                }
                 _ => {}
             }
         }
@@ -358,23 +426,52 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Pass 1c: register `impl` method signatures (valid on both structs and enums)
+        // Pass 1c: register `impl` and `impl Trait for Type` method signatures (VELO-SPEC-010, VELO-SPEC-015)
         for item in &program.items {
             if let Item::Impl(imp) = item {
                 let target_name = imp.target.name.clone();
-                if !self.out.structs.contains_key(&target_name)
-                    && !self.out.enums.contains_key(&target_name)
-                {
+                let target_is_nominal = self.out.structs.contains_key(&target_name)
+                    || self.out.enums.contains_key(&target_name);
+                let target_is_builtin = builtin_type_from_name(&target_name).is_some();
+                if !target_is_nominal && !(imp.trait_name.is_some() && target_is_builtin) {
                     if self.res.node_symbols.contains_key(&imp.id) {
                         self.diags.push(Diagnostic::error(
                             "E0301",
-                            format!("`impl` target `{target_name}` is not a struct or enum type"),
+                            format!("`impl` target `{target_name}` is not a valid struct, enum, or trait-implementable type"),
                             imp.target.span,
                         ));
                     }
                     continue;
                 }
+
+                let trait_info = if let Some(tr_ident) = &imp.trait_name {
+                    if let Some(info) = self.out.traits.get(&tr_ident.name).cloned() {
+                        if !self
+                            .out
+                            .trait_impls
+                            .insert((target_name.clone(), tr_ident.name.clone()))
+                        {
+                            self.diags.push(Diagnostic::error(
+                                "E0322",
+                                format!(
+                                    "duplicate implementation of trait `{}` for `{target_name}`",
+                                    tr_ident.name
+                                ),
+                                imp.span,
+                            ));
+                        }
+                        Some((tr_ident.clone(), info))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let target_concrete_ty = self.resolve_self_name(&target_name);
                 let prev_self = self.current_self.replace(target_name.clone());
+                let mut implemented_names: HashSet<String> = HashSet::new();
+
                 for m in &imp.methods {
                     let receiver = m
                         .params
@@ -407,6 +504,106 @@ impl<'a> Checker<'a> {
                         .unwrap_or(Type::Unit);
                     let effects: Vec<String> =
                         m.effects.iter().map(|e| e.display_path()).collect();
+                    implemented_names.insert(m.name.name.clone());
+
+                    // Validate against trait contract if `impl Trait for Type` (VELO-SPEC-015)
+                    if let Some((tr_ident, info)) = &trait_info {
+                        if let Some(req) = info.methods.iter().find(|rm| rm.name == m.name.name) {
+                            if receiver != req.receiver {
+                                self.diags.push(Diagnostic::error(
+                                    "E0321",
+                                    format!(
+                                        "method `{}` in `impl {} for {target_name}` has incompatible receiver (expected {:?}, found {:?})",
+                                        m.name.name, tr_ident.name, req.receiver, receiver
+                                    ),
+                                    m.name.span,
+                                ));
+                            }
+                            let expected_params: Vec<Type> = req
+                                .params
+                                .iter()
+                                .map(|pt| substitute_self_type(pt, &target_concrete_ty))
+                                .collect();
+                            let expected_ret =
+                                substitute_self_type(&req.return_type, &target_concrete_ty);
+                            if params.len() != expected_params.len() {
+                                self.diags.push(Diagnostic::error(
+                                    "E0321",
+                                    format!(
+                                        "method `{}` in `impl {} for {target_name}` expects {} parameter(s), found {}",
+                                        m.name.name,
+                                        tr_ident.name,
+                                        expected_params.len(),
+                                        params.len()
+                                    ),
+                                    m.name.span,
+                                ));
+                            } else {
+                                for (idx, (act, exp)) in
+                                    params.iter().zip(expected_params.iter()).enumerate()
+                                {
+                                    if !act.is_poison() && !exp.is_poison() && act != exp {
+                                        self.diags.push(Diagnostic::error(
+                                            "E0321",
+                                            format!(
+                                                "parameter {} of `{}` in `impl {} for {target_name}` has type `{act}`, expected `{exp}`",
+                                                idx + 1,
+                                                m.name.name,
+                                                tr_ident.name
+                                            ),
+                                            m.params[idx].ty.span,
+                                        ));
+                                    }
+                                }
+                            }
+                            if !return_type.is_poison()
+                                && !expected_ret.is_poison()
+                                && return_type != expected_ret
+                            {
+                                let rspan = m
+                                    .return_type
+                                    .as_ref()
+                                    .map(|t| t.span)
+                                    .unwrap_or(m.name.span);
+                                self.diags.push(Diagnostic::error(
+                                    "E0321",
+                                    format!(
+                                        "return type of `{}` in `impl {} for {target_name}` is `{return_type}`, expected `{expected_ret}`",
+                                        m.name.name, tr_ident.name
+                                    ),
+                                    rspan,
+                                ));
+                            }
+                            for impl_eff in &effects {
+                                let covered = req.effects.iter().any(|allowed| {
+                                    allowed == impl_eff
+                                        || impl_eff
+                                            .strip_prefix(allowed.as_str())
+                                            .is_some_and(|rest| rest.starts_with('.'))
+                                });
+                                if !covered {
+                                    self.diags.push(Diagnostic::error(
+                                        "E0321",
+                                        format!(
+                                            "method `{}` in `impl {} for {target_name}` declares effect `{impl_eff}` not permitted by trait `{}`",
+                                            m.name.name, tr_ident.name, tr_ident.name
+                                        ),
+                                        m.name.span,
+                                    ));
+                                }
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0321",
+                                format!(
+                                    "method `{}` is not a member of trait `{}`",
+                                    m.name.name, tr_ident.name
+                                ),
+                                m.name.span,
+                            ));
+                        }
+                    }
+
                     let canonical = format!("{target_name}::{}", m.name.name);
                     let key = (target_name.clone(), m.name.name.clone());
                     if let std::collections::hash_map::Entry::Vacant(entry) =
@@ -436,6 +633,28 @@ impl<'a> Checker<'a> {
                         ));
                     }
                 }
+
+                // Check for missing required trait methods (E0320)
+                if let Some((tr_ident, info)) = &trait_info {
+                    for req in &info.methods {
+                        if !implemented_names.contains(&req.name) {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0320",
+                                    format!(
+                                        "missing required method `{}` in `impl {} for {target_name}`",
+                                        req.name, tr_ident.name
+                                    ),
+                                    imp.span,
+                                )
+                                .with_help(format!(
+                                    "implement `fn {}(...)` inside `impl {} for {target_name}`",
+                                    req.name, tr_ident.name
+                                )),
+                            );
+                        }
+                    }
+                }
                 self.current_self = prev_self;
             }
         }
@@ -446,9 +665,11 @@ impl<'a> Checker<'a> {
                 Item::Function(f) => self.check_function(f, &f.name.name),
                 Item::Impl(imp) => {
                     let target_name = imp.target.name.clone();
-                    if !self.out.structs.contains_key(&target_name)
-                        && !self.out.enums.contains_key(&target_name)
-                    {
+                    let valid = self.out.structs.contains_key(&target_name)
+                        || self.out.enums.contains_key(&target_name)
+                        || (imp.trait_name.is_some()
+                            && builtin_type_from_name(&target_name).is_some());
+                    if !valid {
                         continue;
                     }
                     let prev_self = self.current_self.replace(target_name.clone());
@@ -671,12 +892,8 @@ impl<'a> Checker<'a> {
                         }
                     }
                     "Self" => {
-                        if let Some(sname) = &self.current_self {
-                            if self.out.enums.contains_key(sname) {
-                                Type::Enum(sname.clone())
-                            } else {
-                                Type::Struct(sname.clone())
-                            }
+                        if let Some(sname) = self.current_self.clone() {
+                            self.resolve_self_name(&sname)
                         } else {
                             self.diags.push(Diagnostic::error(
                                 "E0203",
@@ -1040,11 +1257,38 @@ impl<'a> Checker<'a> {
                 self.check_path(expr.id, segments, type_args, expected, expr.span)
             }
             ExprKind::Unary { op, operand } => {
-                let inner = self.check_expr(operand, expected);
+                let inner_hint = if matches!(op, UnaryOp::Deref | UnaryOp::Ref | UnaryOp::RefMut) {
+                    None
+                } else {
+                    expected
+                };
+                let inner = self.check_expr(operand, inner_hint);
                 if inner.is_poison() {
                     return Type::Poison;
                 }
                 match op {
+                    UnaryOp::Deref => {
+                        if let Type::Ref { inner: target, .. } = inner {
+                            if !self.is_type_copy_semantic(&target) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0402",
+                                        format!("cannot move non-Copy type `{target}` out of a reference"),
+                                        expr.span,
+                                    )
+                                    .with_help("dereference `*` is only permitted on references to `Copy` types"),
+                                );
+                            }
+                            *target
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("cannot dereference non-reference type `{inner}`"),
+                                expr.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
                     UnaryOp::Neg => {
                         if inner.is_numeric_decimal()
                             || inner.is_float()
@@ -1130,7 +1374,7 @@ impl<'a> Checker<'a> {
                 let recv_ty = self.check_expr(receiver, None);
                 self.check_tuple_index(&recv_ty, *index, *index_span)
             }
-            ExprKind::StructLiteral { name, fields } => {
+            ExprKind::StructLiteral { name, fields, .. } => {
                 self.check_struct_literal(expr.id, name, fields, expr.span)
             }
             ExprKind::Tuple(elems) => {
@@ -1965,14 +2209,12 @@ impl<'a> Checker<'a> {
             return Type::Poison;
         }
 
-        // Inherent methods defined in `impl StructOrEnum { ... }` (VELO-SPEC-010, VELO-SPEC-011)
+        // Inherent & trait methods defined in `impl Type` / `impl Trait for Type` (VELO-SPEC-010, VELO-SPEC-011, VELO-SPEC-015)
         let deref_nominal = match &recv_ty {
-            Type::Struct(s) | Type::Enum(s) => Some((s.clone(), None)),
-            Type::Ref { mutable, inner } => match inner.as_ref() {
-                Type::Struct(s) | Type::Enum(s) => Some((s.clone(), Some(*mutable))),
-                _ => None,
-            },
-            _ => None,
+            Type::Ref { mutable, inner } => {
+                type_impl_target_name(inner).map(|s| (s, Some(*mutable)))
+            }
+            other => type_impl_target_name(other).map(|s| (s, None)),
         };
         if let Some((sname, recv_ref_mut)) = deref_nominal
             && let Some(msig) = self
@@ -2997,6 +3239,117 @@ impl<'a> Checker<'a> {
                 span,
             ));
         }
+    }
+
+    fn resolve_self_name(&self, sname: &str) -> Type {
+        if sname == "__TRAIT_SELF__" {
+            return Type::Named("Self".to_string());
+        }
+        if self.out.enums.contains_key(sname) {
+            Type::Enum(sname.to_string())
+        } else if self.out.structs.contains_key(sname) {
+            Type::Struct(sname.to_string())
+        } else if let Some(bt) = builtin_type_from_name(sname) {
+            bt
+        } else {
+            Type::Struct(sname.to_string())
+        }
+    }
+
+    fn is_type_copy_semantic(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Unit
+            | Type::Never
+            | Type::Bool
+            | Type::Int(_)
+            | Type::Decimal
+            | Type::DecimalFixed { .. }
+            | Type::BigDecimal
+            | Type::Float32
+            | Type::Float64
+            | Type::Money(_)
+            | Type::Percentage
+            | Type::Rate { .. }
+            | Type::RoundingMode
+            | Type::DecimalError
+            | Type::Error
+            | Type::Poison => true,
+            Type::Ref { mutable, .. } => !mutable,
+            Type::String | Type::DynamicMoney | Type::Vec(_) | Type::Named(_) => false,
+            Type::Option(inner) => self.is_type_copy_semantic(inner),
+            Type::Result(ok, err) => {
+                self.is_type_copy_semantic(ok) && self.is_type_copy_semantic(err)
+            }
+            Type::Tuple(elems) => elems.iter().all(|e| self.is_type_copy_semantic(e)),
+            Type::Struct(s) => self
+                .out
+                .structs
+                .get(s)
+                .is_some_and(|info| info.fields.iter().all(|(_, f)| self.is_type_copy_semantic(f))),
+            Type::Enum(e) => self.out.enums.get(e).is_some_and(|info| {
+                info.variants
+                    .iter()
+                    .all(|v| v.fields.iter().all(|f| self.is_type_copy_semantic(f)))
+            }),
+        }
+    }
+}
+
+fn builtin_type_from_name(name: &str) -> Option<Type> {
+    match name {
+        "Unit" => Some(Type::Unit),
+        "Bool" => Some(Type::Bool),
+        "String" => Some(Type::String),
+        "Int8" => Some(Type::Int(IntType::I8)),
+        "Int16" => Some(Type::Int(IntType::I16)),
+        "Int32" => Some(Type::Int(IntType::I32)),
+        "Int64" => Some(Type::Int(IntType::I64)),
+        "UInt8" => Some(Type::Int(IntType::U8)),
+        "UInt16" => Some(Type::Int(IntType::U16)),
+        "UInt32" => Some(Type::Int(IntType::U32)),
+        "UInt64" => Some(Type::Int(IntType::U64)),
+        "Float32" => Some(Type::Float32),
+        "Float64" => Some(Type::Float64),
+        "Decimal" => Some(Type::Decimal),
+        "Percentage" => Some(Type::Percentage),
+        "DynamicMoney" => Some(Type::DynamicMoney),
+        _ => None,
+    }
+}
+
+fn type_impl_target_name(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Struct(s) | Type::Enum(s) => Some(s.clone()),
+        Type::Unit => Some("Unit".to_string()),
+        Type::Bool => Some("Bool".to_string()),
+        Type::String => Some("String".to_string()),
+        Type::Int(it) => Some(it.as_str().to_string()),
+        Type::Float32 => Some("Float32".to_string()),
+        Type::Float64 => Some("Float64".to_string()),
+        Type::Decimal => Some("Decimal".to_string()),
+        Type::Percentage => Some("Percentage".to_string()),
+        Type::DynamicMoney => Some("DynamicMoney".to_string()),
+        _ => None,
+    }
+}
+
+fn substitute_self_type(ty: &Type, self_ty: &Type) -> Type {
+    match ty {
+        Type::Named(n) if n == "Self" => self_ty.clone(),
+        Type::Ref { mutable, inner } => Type::Ref {
+            mutable: *mutable,
+            inner: Box::new(substitute_self_type(inner, self_ty)),
+        },
+        Type::Vec(e) => Type::Vec(Box::new(substitute_self_type(e, self_ty))),
+        Type::Option(e) => Type::Option(Box::new(substitute_self_type(e, self_ty))),
+        Type::Result(ok, err) => Type::Result(
+            Box::new(substitute_self_type(ok, self_ty)),
+            Box::new(substitute_self_type(err, self_ty)),
+        ),
+        Type::Tuple(elems) => {
+            Type::Tuple(elems.iter().map(|e| substitute_self_type(e, self_ty)).collect())
+        }
+        other => other.clone(),
     }
 }
 

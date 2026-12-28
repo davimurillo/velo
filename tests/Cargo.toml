@@ -60,6 +60,10 @@ path = "semantics/collections_strings_for_acceptance.rs"
 name = "interop_acceptance"
 path = "integration/interop_level1_acceptance.rs"
 
+[[test]]
+name = "generics_acceptance"
+path = "semantics/generics_traits_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

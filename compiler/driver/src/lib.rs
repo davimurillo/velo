@@ -1,6 +1,7 @@
 //! Compiler pipeline driver orchestrating all VELO phases.
 
 pub mod modules;
+pub mod monomorph;
 
 use std::env;
 use std::fs;
@@ -113,13 +114,24 @@ fn check_source_internal(
     let mut source_map = SourceMap::new();
     let mut diags = DiagnosticBag::new(options.effective_policy());
 
-    let program = modules::load_and_link_program(
+    let (program, next_node_id) = modules::load_and_link_program(
         &name_str,
         &source,
         root_file_path,
         &mut source_map,
         &mut diags,
     );
+    if diags.has_errors() {
+        return CompilationOutput {
+            source_map,
+            diagnostics: diags,
+            ir: None,
+            wasm_bytes: None,
+            llvm_ir: None,
+        };
+    }
+
+    let program = monomorph::monomorphize_program(program, next_node_id, &mut diags);
     if diags.has_errors() {
         return CompilationOutput {
             source_map,
@@ -192,13 +204,24 @@ fn compile_source_internal(
     let mut source_map = SourceMap::new();
     let mut diags = DiagnosticBag::new(options.effective_policy());
 
-    let program = modules::load_and_link_program(
+    let (program, next_node_id) = modules::load_and_link_program(
         &name_str,
         &source,
         root_file_path,
         &mut source_map,
         &mut diags,
     );
+    if diags.has_errors() {
+        return CompilationOutput {
+            source_map,
+            diagnostics: diags,
+            ir: None,
+            wasm_bytes: None,
+            llvm_ir: None,
+        };
+    }
+
+    let program = monomorph::monomorphize_program(program, next_node_id, &mut diags);
     if diags.has_errors() {
         return CompilationOutput {
             source_map,
@@ -541,13 +564,22 @@ fn run_velo_tests_internal(
     let mut source_map = SourceMap::new();
     let mut diags = DiagnosticBag::new(options.effective_policy());
 
-    let program = modules::load_and_link_program(
+    let (program, next_node_id) = modules::load_and_link_program(
         &file_str,
         &source,
         root_file_path,
         &mut source_map,
         &mut diags,
     );
+    if diags.has_errors() {
+        return TestFileReport {
+            file: file_str,
+            compile_error: Some(diags.render_text(&source_map)),
+            cases: Vec::new(),
+        };
+    }
+
+    let program = monomorph::monomorphize_program(program, next_node_id, &mut diags);
     if diags.has_errors() {
         return TestFileReport {
             file: file_str,

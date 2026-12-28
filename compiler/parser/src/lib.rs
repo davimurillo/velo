@@ -151,6 +151,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::KwFn
                 | TokenKind::KwStruct
                 | TokenKind::KwEnum
+                | TokenKind::KwTrait
                 | TokenKind::KwImpl
                 | TokenKind::KwConst
                 | TokenKind::KwType
@@ -217,6 +218,7 @@ impl<'a> Parser<'a> {
             TokenKind::KwExtern => self.parse_extern_item(is_pub),
             TokenKind::KwStruct => self.parse_struct(is_pub).map(Item::Struct),
             TokenKind::KwEnum => self.parse_enum(is_pub).map(Item::Enum),
+            TokenKind::KwTrait => self.parse_trait(is_pub).map(Item::Trait),
             TokenKind::KwImpl => {
                 if is_pub {
                     self.diags.push(Diagnostic::error(
@@ -293,9 +295,77 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_trait(&mut self, is_pub: bool) -> Option<TraitDecl> {
+        let start = self.bump().span; // 'trait'
+        let name = self.parse_ident("trait name")?;
+        let type_params = self.parse_type_params();
+        self.skip_newlines();
+        self.expect(TokenKind::LBrace, "`{`")?;
+        self.skip_separators();
+        let mut methods = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            if *self.peek_kind() == TokenKind::KwFn {
+                let fn_start = self.bump().span;
+                let m_name = self.parse_ident("trait method name")?;
+                let params = self.parse_param_list()?;
+                let (return_type, mut m_end) = if *self.peek_kind() == TokenKind::Arrow {
+                    self.bump();
+                    let rt = self.parse_type_expr()?;
+                    let sp = rt.span;
+                    (Some(rt), sp)
+                } else {
+                    (None, m_name.span)
+                };
+                let (effects, eff_end) = self.parse_effects_clause()?;
+                if let Some(ee) = eff_end {
+                    m_end = ee;
+                }
+                methods.push(TraitMethodSig {
+                    id: self.alloc_id(),
+                    name: m_name,
+                    params,
+                    return_type,
+                    effects,
+                    span: fn_start.merge(m_end),
+                });
+            } else {
+                let span = self.current().span;
+                self.diags.push(Diagnostic::error(
+                    "E0101",
+                    format!(
+                        "expected method signature `fn` inside `trait` block, found `{:?}`",
+                        self.peek_kind()
+                    ),
+                    span,
+                ));
+                self.bump();
+            }
+            self.skip_separators();
+        }
+        let end = self.expect(TokenKind::RBrace, "`}`")?;
+        Some(TraitDecl {
+            id: self.alloc_id(),
+            is_pub,
+            name,
+            type_params,
+            methods,
+            span: start.merge(end),
+        })
+    }
+
     fn parse_impl(&mut self) -> Option<ImplDecl> {
         let start = self.bump().span; // 'impl'
-        let target = self.parse_ident("type name after `impl`")?;
+        let type_params = self.parse_type_params();
+        let first = self.parse_ident("type or trait name after `impl`")?;
+        let (trait_name, target, target_type_args) = if *self.peek_kind() == TokenKind::KwFor {
+            self.bump(); // 'for'
+            let target = self.parse_ident("target type name after `for`")?;
+            let args = self.parse_optional_type_args();
+            (Some(first), target, args)
+        } else {
+            let args = self.parse_optional_type_args();
+            (None, first, args)
+        };
         self.skip_newlines();
         self.expect(TokenKind::LBrace, "`{`")?;
         self.skip_separators();
@@ -327,13 +397,50 @@ impl<'a> Parser<'a> {
         let end = self.expect(TokenKind::RBrace, "`}`")?;
         Some(ImplDecl {
             id: self.alloc_id(),
+            type_params,
+            trait_name,
             target,
+            target_type_args,
             methods,
             span: start.merge(end),
         })
     }
 
-    fn parse_type_params(&mut self) -> Vec<Ident> {
+    fn parse_optional_type_args(&mut self) -> Vec<TypeArg> {
+        let mut args = Vec::new();
+        if *self.peek_kind() != TokenKind::Lt {
+            return args;
+        }
+        self.bump(); // '<'
+        self.skip_newlines();
+        while !matches!(self.peek_kind(), TokenKind::Gt | TokenKind::Eof) {
+            match self.peek_kind().clone() {
+                TokenKind::IntLiteral { raw, radix, .. } => {
+                    let s = self.bump().span;
+                    let val = u64::from_str_radix(&raw, radix).unwrap_or(0);
+                    args.push(TypeArg::IntConst(val, s));
+                }
+                _ => {
+                    if let Some(t) = self.parse_type_expr() {
+                        args.push(TypeArg::Type(t));
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.skip_newlines();
+            if *self.peek_kind() == TokenKind::Comma {
+                self.bump();
+                self.skip_newlines();
+            } else {
+                break;
+            }
+        }
+        let _ = self.expect(TokenKind::Gt, "`>`");
+        args
+    }
+
+    fn parse_type_params(&mut self) -> Vec<TypeParam> {
         let mut params = Vec::new();
         if *self.peek_kind() != TokenKind::Lt {
             return params;
@@ -341,8 +448,29 @@ impl<'a> Parser<'a> {
         self.bump(); // '<'
         self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::Gt | TokenKind::Eof) {
-            if let Some(id) = self.parse_ident("type parameter") {
-                params.push(id);
+            if let Some(name) = self.parse_ident("type parameter") {
+                let mut end = name.span;
+                let mut bounds = Vec::new();
+                if *self.peek_kind() == TokenKind::Colon {
+                    self.bump();
+                    self.skip_newlines();
+                    if let Some(b) = self.parse_ident("trait bound") {
+                        end = b.span;
+                        bounds.push(b);
+                        while *self.peek_kind() == TokenKind::Plus {
+                            self.bump();
+                            self.skip_newlines();
+                            if let Some(next_b) = self.parse_ident("trait bound after `+`") {
+                                end = next_b.span;
+                                bounds.push(next_b);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let span = name.span.merge(end);
+                params.push(TypeParam { name, bounds, span });
             } else {
                 break;
             }
@@ -358,122 +486,7 @@ impl<'a> Parser<'a> {
         params
     }
 
-    fn parse_extern_item(&mut self, is_pub: bool) -> Option<Item> {
-        let start = self.bump().span; // 'extern'
-        let (abi, abi_span) = match self.peek_kind().clone() {
-            TokenKind::StringLiteral(s) => {
-                let sp = self.bump().span;
-                (s, sp)
-            }
-            other => {
-                let sp = self.current().span;
-                self.diags.push(Diagnostic::error(
-                    "E0101",
-                    format!("expected ABI string literal (e.g. `\"C\"`) after `extern`, found `{other:?}`"),
-                    sp,
-                ));
-                return None;
-            }
-        };
-        self.skip_newlines();
-        match self.peek_kind() {
-            TokenKind::KwFn => self
-                .parse_function(is_pub, Some((abi, abi_span)))
-                .map(Item::Function),
-            TokenKind::LBrace => {
-                self.bump(); // '{'
-                self.skip_separators();
-                let mut functions = Vec::new();
-                while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
-                    let fn_pub = if *self.peek_kind() == TokenKind::KwPub {
-                        self.bump();
-                        true
-                    } else {
-                        is_pub
-                    };
-                    if *self.peek_kind() != TokenKind::KwFn {
-                        let sp = self.current().span;
-                        self.diags.push(Diagnostic::error(
-                            "E0101",
-                            format!("expected `fn` declaration inside `extern` block, found `{:?}`", self.peek_kind()),
-                            sp,
-                        ));
-                        self.bump();
-                        self.skip_separators();
-                        continue;
-                    }
-                    let fn_start = self.bump().span; // 'fn'
-                    let name = self.parse_ident("extern function name")?;
-                    self.expect(TokenKind::LParen, "`(`")?;
-                    self.skip_newlines();
-                    let mut params = Vec::new();
-                    while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-                        let p_name = self.parse_ident("parameter name")?;
-                        self.expect(TokenKind::Colon, "`:`")?;
-                        let p_ty = self.parse_type_expr()?;
-                        let p_span = p_name.span.merge(p_ty.span);
-                        params.push(Param {
-                            id: self.alloc_id(),
-                            name: p_name,
-                            ty: p_ty,
-                            receiver: ReceiverKind::None,
-                            span: p_span,
-                        });
-                        self.skip_newlines();
-                        if *self.peek_kind() == TokenKind::Comma {
-                            self.bump();
-                            self.skip_newlines();
-                        } else {
-                            break;
-                        }
-                    }
-                    let rparen = self.expect(TokenKind::RParen, "`)`")?;
-                    let (return_type, fn_end) = if *self.peek_kind() == TokenKind::Arrow {
-                        self.bump();
-                        let rt = self.parse_type_expr()?;
-                        let end = rt.span;
-                        (Some(rt), end)
-                    } else {
-                        (None, rparen)
-                    };
-                    functions.push(ExternFnDecl {
-                        id: self.alloc_id(),
-                        is_pub: fn_pub,
-                        name,
-                        link_name: None,
-                        params,
-                        return_type,
-                        span: fn_start.merge(fn_end),
-                    });
-                    self.skip_separators();
-                }
-                let end = self.expect(TokenKind::RBrace, "`}`")?;
-                Some(Item::ExternBlock(ExternBlockDecl {
-                    id: self.alloc_id(),
-                    is_pub,
-                    abi,
-                    abi_span,
-                    functions,
-                    span: start.merge(end),
-                }))
-            }
-            other => {
-                let sp = self.current().span;
-                self.diags.push(Diagnostic::error(
-                    "E0101",
-                    format!("expected `{{` or `fn` after `extern \"{abi}\"`, found `{other:?}`"),
-                    sp,
-                ));
-                None
-            }
-        }
-    }
-
-    fn parse_function(&mut self, is_pub: bool, extern_abi: Option<(String, Span)>) -> Option<FunctionDecl> {
-        let start = self.bump().span; // 'fn'
-        let name = self.parse_ident("function name")?;
-        let type_params = self.parse_type_params();
-
+    fn parse_param_list(&mut self) -> Option<Vec<Param>> {
         self.expect(TokenKind::LParen, "`(`")?;
         self.skip_newlines();
         let mut params = Vec::new();
@@ -575,15 +588,12 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(TokenKind::RParen, "`)`")?;
+        Some(params)
+    }
 
-        let return_type = if *self.peek_kind() == TokenKind::Arrow {
-            self.bump();
-            Some(self.parse_type_expr()?)
-        } else {
-            None
-        };
-
+    fn parse_effects_clause(&mut self) -> Option<(Vec<EffectPath>, Option<Span>)> {
         let mut effects = Vec::new();
+        let mut end_span = None;
         if *self.peek_kind() == TokenKind::KwEffects {
             self.bump();
             self.expect(TokenKind::LBracket, "`[` after `effects`")?;
@@ -610,8 +620,141 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            self.expect(TokenKind::RBracket, "`]`")?;
+            end_span = self.expect(TokenKind::RBracket, "`]`");
         }
+        Some((effects, end_span))
+    }
+
+    fn parse_extern_item(&mut self, is_pub: bool) -> Option<Item> {
+        let start = self.bump().span; // 'extern'
+        let (abi, abi_span) = match self.peek_kind().clone() {
+            TokenKind::StringLiteral(s) => {
+                let sp = self.bump().span;
+                (s, sp)
+            }
+            other => {
+                let sp = self.current().span;
+                self.diags.push(Diagnostic::error(
+                    "E0101",
+                    format!(
+                        "expected ABI string literal (e.g. `\"C\"`) after `extern`, found `{other:?}`"
+                    ),
+                    sp,
+                ));
+                return None;
+            }
+        };
+        self.skip_newlines();
+        match self.peek_kind() {
+            TokenKind::KwFn => self
+                .parse_function(is_pub, Some((abi, abi_span)))
+                .map(Item::Function),
+            TokenKind::LBrace => {
+                self.bump(); // '{'
+                self.skip_separators();
+                let mut functions = Vec::new();
+                while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+                    let fn_pub = if *self.peek_kind() == TokenKind::KwPub {
+                        self.bump();
+                        true
+                    } else {
+                        is_pub
+                    };
+                    if *self.peek_kind() != TokenKind::KwFn {
+                        let sp = self.current().span;
+                        self.diags.push(Diagnostic::error(
+                            "E0101",
+                            format!(
+                                "expected `fn` declaration inside `extern` block, found `{:?}`",
+                                self.peek_kind()
+                            ),
+                            sp,
+                        ));
+                        self.bump();
+                        self.skip_separators();
+                        continue;
+                    }
+                    let fn_start = self.bump().span; // 'fn'
+                    let name = self.parse_ident("extern function name")?;
+                    self.expect(TokenKind::LParen, "`(`")?;
+                    self.skip_newlines();
+                    let mut params = Vec::new();
+                    while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                        let p_name = self.parse_ident("parameter name")?;
+                        self.expect(TokenKind::Colon, "`:`")?;
+                        let p_ty = self.parse_type_expr()?;
+                        let p_span = p_name.span.merge(p_ty.span);
+                        params.push(Param {
+                            id: self.alloc_id(),
+                            name: p_name,
+                            ty: p_ty,
+                            receiver: ReceiverKind::None,
+                            span: p_span,
+                        });
+                        self.skip_newlines();
+                        if *self.peek_kind() == TokenKind::Comma {
+                            self.bump();
+                            self.skip_newlines();
+                        } else {
+                            break;
+                        }
+                    }
+                    let rparen = self.expect(TokenKind::RParen, "`)`")?;
+                    let (return_type, fn_end) = if *self.peek_kind() == TokenKind::Arrow {
+                        self.bump();
+                        let rt = self.parse_type_expr()?;
+                        let end = rt.span;
+                        (Some(rt), end)
+                    } else {
+                        (None, rparen)
+                    };
+                    functions.push(ExternFnDecl {
+                        id: self.alloc_id(),
+                        is_pub: fn_pub,
+                        name,
+                        link_name: None,
+                        params,
+                        return_type,
+                        span: fn_start.merge(fn_end),
+                    });
+                    self.skip_separators();
+                }
+                let end = self.expect(TokenKind::RBrace, "`}`")?;
+                Some(Item::ExternBlock(ExternBlockDecl {
+                    id: self.alloc_id(),
+                    is_pub,
+                    abi,
+                    abi_span,
+                    functions,
+                    span: start.merge(end),
+                }))
+            }
+            other => {
+                let sp = self.current().span;
+                self.diags.push(Diagnostic::error(
+                    "E0101",
+                    format!("expected `{{` or `fn` after `extern \"{abi}\"`, found `{other:?}`"),
+                    sp,
+                ));
+                None
+            }
+        }
+    }
+
+    fn parse_function(&mut self, is_pub: bool, extern_abi: Option<(String, Span)>) -> Option<FunctionDecl> {
+        let start = self.bump().span; // 'fn'
+        let name = self.parse_ident("function name")?;
+        let type_params = self.parse_type_params();
+        let params = self.parse_param_list()?;
+
+        let return_type = if *self.peek_kind() == TokenKind::Arrow {
+            self.bump();
+            Some(self.parse_type_expr()?)
+        } else {
+            None
+        };
+
+        let (effects, _) = self.parse_effects_clause()?;
 
         self.skip_newlines();
         let body = self.parse_block()?;
@@ -1370,6 +1513,19 @@ impl<'a> Parser<'a> {
                     span,
                 }
             }
+            TokenKind::Star => {
+                let start = self.bump().span;
+                let operand = self.parse_expr(7);
+                let span = start.merge(operand.span);
+                Expr {
+                    id: self.alloc_id(),
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
             TokenKind::Amp => {
                 let start = self.bump().span;
                 let op = if *self.peek_kind() == TokenKind::KwMut {
@@ -1577,11 +1733,11 @@ impl<'a> Parser<'a> {
                     }
                 }
                 if segments.len() == 1
-                    && type_args.is_empty()
                     && self.allow_struct_lit
                     && *self.peek_kind() == TokenKind::LBrace
                 {
                     let struct_name = segments.into_iter().next().unwrap();
+                    let lit_type_args = type_args;
                     self.bump(); // '{'
                     self.skip_newlines();
                     let prev_allow = self.allow_struct_lit;
@@ -1627,6 +1783,7 @@ impl<'a> Parser<'a> {
                         id: self.alloc_id(),
                         kind: ExprKind::StructLiteral {
                             name: struct_name,
+                            type_args: lit_type_args,
                             fields,
                         },
                         span: span.merge(end),

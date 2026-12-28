@@ -17,7 +17,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo doctor
 ```
 
-Expected ABI reported by `velo doctor`: **`v0.2.0` (`0x00000200`)**.
+Expected ABI reported by `velo doctor`: **`v0.3.0` (`0x00000300`)**.
 
 ---
 
@@ -83,6 +83,7 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native examples/enums_and_match.velo
 ./target/debug/velo run --target native examples/stdlib_finance.velo
 ./target/debug/velo run --target native examples/collections_and_for.velo
+./target/debug/velo run --target native examples/generics_and_traits.velo
 
 # Build a standalone native binary and inspect emitted LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
@@ -125,7 +126,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Regression Suite & Reproducible Benchmarks
 
 ```zsh
-# Full compiler, runtime, ownership, effects, modules, collections, C/WASM interop, parity, and VPM test suite (87 tests)
+# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, C/WASM interop, parity, and VPM test suite (92 tests)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

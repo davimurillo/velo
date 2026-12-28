@@ -546,6 +546,19 @@ fn emit_inst(
             b.local_get(local_slots[local.0 as usize]);
             b.local_set(dst);
         }
+        InstKind::Deref(v) => {
+            let (vslot, _) = &val_slots[v];
+            if inst.ty.is_aggregate() {
+                let (sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+                b.local_get(*vslot);
+                b.i32_const(sz as i32);
+                b.call(rt.mem_clone);
+                b.local_set(dst);
+            } else {
+                b.local_get(*vslot);
+                b.local_set(dst);
+            }
+        }
         InstKind::BorrowField { local, path, .. } => {
             let root_ty = &ctx.func.locals[local.0 as usize].ty;
             let (off, leaf_ty) = wasm_path_offset(ctx.module, root_ty, path);

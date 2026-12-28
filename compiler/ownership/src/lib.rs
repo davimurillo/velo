@@ -637,6 +637,7 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::PrintInt(v)
         | InstKind::PrintDec(v)
         | InstKind::PrintBool(v)
+        | InstKind::Deref(v)
         | InstKind::Assert { cond: v, .. } => vec![*v],
 
         InstKind::IntAdd(a, b)

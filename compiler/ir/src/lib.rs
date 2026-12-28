@@ -11,7 +11,7 @@ use velo_semantic::CheckedProgram;
 use velo_span::Span;
 use velo_types::{MethodReceiver, Type};
 
-pub const VELO_IR_VERSION: (u16, u16, u16) = (0, 2, 0);
+pub const VELO_IR_VERSION: (u16, u16, u16) = (0, 3, 0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FuncId(pub u32);
@@ -402,6 +402,7 @@ pub enum InstKind {
         path: Vec<u32>,
         mutable: bool,
     },
+    Deref(ValueId),
 
     StructNew {
         struct_id: StructId,
@@ -1355,6 +1356,10 @@ impl<'a> FnLowerer<'a> {
                         let v = self.lower_expr(operand);
                         self.emit(IrType::Bool, InstKind::BoolNot(v), expr.span)
                     }
+                    ast::UnaryOp::Deref => {
+                        let v = self.lower_expr(operand);
+                        self.emit(ir_ty, InstKind::Deref(v), expr.span)
+                    }
                 }
             }
             ast::ExprKind::Binary { op, lhs, rhs } => {
@@ -2182,7 +2187,7 @@ impl<'a> FnLowerer<'a> {
                 self.lower_match(scrutinee, arms, ir_ty, expr.span)
             }
             ast::ExprKind::Block(b) => self.lower_block(b),
-            ast::ExprKind::StructLiteral { name, fields } => {
+            ast::ExprKind::StructLiteral { name, fields, .. } => {
                 let sname = self
                     .checked
                     .resolved_structs

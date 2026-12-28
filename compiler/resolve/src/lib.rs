@@ -18,6 +18,7 @@ pub enum SymbolKind {
     Local { mutable: bool },
     Struct,
     Enum,
+    Trait,
     Const,
     TypeAlias,
     Builtin,
@@ -217,6 +218,16 @@ impl<'a> Resolver<'a> {
                     self.res.node_symbols.insert(e.id, id);
                     self.res.top_level.insert(e.name.name.clone(), id);
                 }
+                Item::Trait(tr) => {
+                    let id = self.define_in_current_scope(
+                        tr.name.name.clone(),
+                        SymbolKind::Trait,
+                        tr.name.span,
+                        false,
+                    );
+                    self.res.node_symbols.insert(tr.id, id);
+                    self.res.top_level.insert(tr.name.name.clone(), id);
+                }
                 Item::Const(c) => {
                     let id = self.define_in_current_scope(
                         c.name.name.clone(),
@@ -246,6 +257,15 @@ impl<'a> Resolver<'a> {
             match item {
                 Item::Function(f) => self.resolve_function(f),
                 Item::Impl(imp) => {
+                    if let Some(tr_name) = &imp.trait_name
+                        && self.lookup(&tr_name.name).is_none()
+                    {
+                        self.diags.push(Diagnostic::error(
+                            "E0203",
+                            format!("cannot implement undefined trait `{}`", tr_name.name),
+                            tr_name.span,
+                        ));
+                    }
                     if let Some(target_id) = self.lookup(&imp.target.name) {
                         self.res.node_symbols.insert(imp.id, target_id);
                         self.push_scope();
@@ -413,7 +433,7 @@ impl<'a> Resolver<'a> {
             ExprKind::Field { receiver, .. } | ExprKind::TupleIndex { receiver, .. } => {
                 self.resolve_expr(receiver);
             }
-            ExprKind::StructLiteral { name, fields } => {
+            ExprKind::StructLiteral { name, fields, .. } => {
                 if let Some(id) = self.lookup(&name.name) {
                     self.res.node_symbols.insert(expr.id, id);
                 } else {

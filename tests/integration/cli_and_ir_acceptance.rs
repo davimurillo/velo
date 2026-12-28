@@ -35,7 +35,7 @@ fn at_01_velo_doctor_reports_toolchain_and_abi() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("velo 0.2.0"));
-    assert!(stdout.contains("0x00000200"));
+    assert!(stdout.contains("0x00000300"));
     assert!(stdout.contains("wasmtime"));
 }
 

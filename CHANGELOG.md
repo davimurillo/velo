@@ -4,6 +4,18 @@
 
 ---
 
+## `v0.3.0-dev` (In Progress on `feature/VELO-03`)
+
+### M12 — Monomorphized Generics, `trait` / `impl Trait for Type`, Trait Bounds, and `VELO_ABI_V0_3` (`VELO-ADR-007`, `VELO-SPEC-015`)
+- Evolved runtime ABI additively to **`VELO_ABI_V0_3` (`0x0000_0300`)** and `VELO IR v0.3.0`, reserving `AbiStatus::TaskCancelled = 11` and `AbiStatus::TaskFailed = 12` while preserving `0..=10`.
+- Added nominal `trait` declarations, `impl Trait for Type` (supporting structs, enums, built-in types such as `Decimal`, and conditional generic impls `impl<T: Trait> Trait for Wrapper<T>`), with static contract validation: missing method (`E0320`), signature/receiver/effect mismatch or unknown method (`E0321`), and duplicate impl (`E0322`).
+- Implemented deterministic compile-time monomorphization (`compiler/driver/src/monomorph.rs`) for generic `struct`, `enum`, `fn`, and `impl` blocks with local type-argument inference (`E0324`), explicit turbofish (`::<T>`), trait-bound checking (`E0323`), bounded depth (`E0325`), and multi-file module rewriting.
+- Added explicit `*expr` dereferencing for references to `Copy` types (rejecting moves out of non-Copy references with `E0402`) and updated `velo-fmt` for generic parameter lists and unary `*`.
+- Replaced machine-specific tool paths in benchmark and test scripts with portable `PATH` / `$HOME` discovery.
+- Verified with `AT-19a..d`, `examples/generics_and_traits.velo`, and bit-for-bit WASM vs LLVM Native parity at `O0` and `O1` (**92/92** workspace tests passing, 0 Clippy warnings).
+
+---
+
 ## `v0.2.0` (Verified — Milestones M7–M11)
 
 ### M11 — Level-1 Universal Interop (`extern "C"`, `--emit-c-header`, `--emit-web-bindings`) & `v0.2.0` Release (`VELO-SPEC-014`)

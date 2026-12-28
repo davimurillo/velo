@@ -4,6 +4,18 @@
 
 ---
 
+## `v0.3.0-dev` (En progreso en `feature/VELO-03`)
+
+### M12 — Generics Monomorfizados, `trait` / `impl Trait for Type`, Trait Bounds y `VELO_ABI_V0_3` (`VELO-ADR-007`, `VELO-SPEC-015`)
+- Se evolucionó aditivamente la ABI a **`VELO_ABI_V0_3` (`0x0000_0300`)** y `VELO IR v0.3.0`, reservando `AbiStatus::TaskCancelled = 11` y `AbiStatus::TaskFailed = 12` sin romper `0..=10`.
+- Se implementaron declaraciones `trait` e `impl Trait for Type` (para structs, enums, tipos núcleo como `Decimal` e implementaciones genéricas condicionales `impl<T: Trait> Trait for Wrapper<T>`), con verificación estática: método faltante (`E0320`), firma/receptor/efecto incompatible o método inexistente (`E0321`) e implementación duplicada (`E0322`).
+- Se implementó el monomorfizador determinista en tiempo de compilación (`compiler/driver/src/monomorph.rs`) para `struct`, `enum`, `fn` e `impl` genéricos con inferencia local (`E0324`), *turbofish* explícito (`::<T>`), validación de *trait bounds* (`E0323`), límite de profundidad (`E0325`) y soporte multi-archivo.
+- Se añadió desreferencia explícita `*expr` para referencias a tipos `Copy` (rechazando movimientos desde referencias no-Copy con `E0402`) y soporte canónico en `velo-fmt` para parámetros genéricos y `*` unario.
+- Se reemplazaron rutas locales fijas en scripts de benchmarks y pruebas por descubrimiento portable vía `PATH` / `$HOME`.
+- Verificado con `AT-19a..d`, `examples/generics_and_traits.velo` y paridad bit-a-bit WASM vs LLVM Nativo en `O0` y `O1` (**92/92** pruebas del workspace en verde, 0 advertencias de Clippy).
+
+---
+
 ## `v0.2.0` (Verificado — Hitos M7–M11)
 
 ### M11 — Interoperabilidad Nivel 1 (`extern "C"`, `--emit-c-header`, `--emit-web-bindings`) y Cierre `v0.2.0` (`VELO-SPEC-014`)

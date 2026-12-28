@@ -26,6 +26,7 @@ fn parity_all_reference_examples_wasm_vs_llvm_native() {
         "examples/enums_and_match.velo",
         "examples/stdlib_finance.velo",
         "examples/collections_and_for.velo",
+        "examples/generics_and_traits.velo",
     ] {
         let src = fs::read_to_string(root.join(rel)).expect("read example");
         for opt_level in [OptLevel::O0, OptLevel::O1] {

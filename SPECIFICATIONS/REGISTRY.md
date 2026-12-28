@@ -1,4 +1,4 @@
-# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.2.0`)
+# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.3.0-dev`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.
 
@@ -23,6 +23,7 @@
 | `VELO-ADR-004` | 1.0.0 | Sintaxis núcleo (`Unit`, terminación de sentencias, efectos en firmas y descarte explícito de `Result`) | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-004-core-syntax-and-effects.md` |
 | `VELO-ADR-005` | 1.0.0 | Estructura del repositorio, crates del workspace y runtime modular | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-005-repository-and-workspace.md` |
 | `VELO-ADR-006` | 1.0.0 | Licencia dual `MIT OR Apache-2.0` y evolución aditiva de ABI (`VELO_ABI_V0_2`) | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md` |
+| `VELO-ADR-007` | 1.0.0 | Estrategia de monomorfización de generics, traits y evolución aditiva `VELO_ABI_V0_3` | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-007-generics-monomorphization-and-v0-3-abi.md` |
 
 ---
 
@@ -44,6 +45,7 @@
 | `VELO-SPEC-012` | 0.2.0 | Módulos Multi-Archivo (`import`), Visibilidad `pub`, `std::core` y `velo.lock` (Hito M9) | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-012-modules-stdlib-vpm-lock.md` |
 | `VELO-SPEC-013` | 0.2.0 | Colecciones Seguras (`Vec<T>`), `String` Dinámico, `for`, `Percentage`, `DynamicMoney` y `runtime/memory` (Hito M10) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-013-collections-strings-for-memory.md` |
 | `VELO-SPEC-014` | 0.2.0 | Interoperabilidad Nivel 1 (`extern "C"`, `ffi.unsafe`, `--emit-c-header` y `--emit-web-bindings`) (Hito M11) | `VERIFIED` | `SPECIFICATIONS/INTEROPERABILITY/VELO-SPEC-014-interop-level1-ffi-bindings.md` |
+| `VELO-SPEC-015` | 0.3.0 | Generics Monomorfizados, `trait`, `impl Trait for Type` y Trait Bounds (Hito M12) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-015-generics-and-traits.md` |
 
 ---
 
@@ -79,3 +81,12 @@
 | Módulos multi-archivo (`import`), privacidad `pub`, `std::core` y `velo.lock` | `VELO-SPEC-012` | `VERIFIED` | `AT-16a..c` (`std::math`, `std::finance`, proyecto multi-paquete + `velo test` + `velo lock --check` SHA-256 + `E0204–E0206`, `E0501`) + `examples/stdlib_finance.velo` |
 | `Vec<T>`, `for`, `String` dinámico, `Percentage`, `DynamicMoney` y `velo-rt-memory` | `VELO-SPEC-013` | `VERIFIED` | `AT-17a..d` + `velo-rt-memory` (paridad bit-a-bit WASM vs LLVM, traps `IndexOutOfBounds (9)` y `CurrencyMismatch (6)`, `E0401–E0403`) + `examples/collections_and_for.velo` |
 | Interop Nivel 1 (`extern "C"`, `ffi.unsafe`, `--emit-c-header`, `--emit-web-bindings`, `--link`, `.o`) | `VELO-SPEC-014` | `VERIFIED` | `AT-18a..c` (VELO→C99 real, C99 `-Wall -Wextra -Werror`→VELO `.h`/`.o`, Node.js v24↔WASM `.mjs`/`.d.ts`, `E0501`/`E0502`/`E0601`/`E0602`) + `examples/interop/` |
+
+---
+
+## 5. Matriz de Funcionalidades (`VELO v0.3.0-dev` — En progreso: M12 Completado)
+
+| Componente | Especificación | Estado | Evidencia de pruebas |
+|---|---|---|---|
+| Evolución aditiva `VELO_ABI_V0_3` (`0x0000_0300`) & `VELO IR v0.3.0` | `VELO-ADR-007` | `VERIFIED` | `velo-rt-abi` (`TaskCancelled=11`, `TaskFailed=12`) + `AT-01` + `AT-18` |
+| Generics monomorfizados (`struct`, `enum`, `fn`, `impl`), `trait`, `impl Trait for Type`, bounds y `*expr` | `VELO-SPEC-015` | `VERIFIED` | `AT-19a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, `impl` condicional `Boxed<T: Valued>`, `impl` en `Decimal`, `E0320`–`E0324`, Copy/Move `E0402`, efectos `E0501`, `match` `E0310`) + `examples/generics_and_traits.velo` |

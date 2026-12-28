@@ -1,4 +1,4 @@
-# Recorrido del Lenguaje VELO (`v0.2.0` — Verificado M0–M11)
+# Recorrido del Lenguaje VELO (`v0.3.0-dev` — Verificado hasta M12)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 
@@ -157,7 +157,38 @@ pub extern "C" fn velo_verify_exact_tax(net_cents: Int64, tax_bps: Int64, expect
 
 ---
 
-## 7. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
+## 7. Generics Monomorfizados, `trait` / `impl Trait for Type` y Trait Bounds (`VELO-SPEC-015`)
+
+- **Monomorfización determinista sin overhead:** Los bloques genéricos `struct`, `enum`, `fn` e `impl` se especializan en tipos concretos inline antes de bajar a `VELO IR` (preservando Ownership estructural Copy/Move, decimales exactos de 128 bits y `match` exhaustivo).
+- **Traits e implementaciones genéricas condicionales:** Declara contratos nominales `trait`, impleméntalos sobre structs/enums o tipos núcleo (`Decimal`, `Int64`), y restringe parámetros de tipo con *bounds* combinables (`T: Valued + Labelled`). Los contratos incumplidos se rechazan estáticamente (`E0320`–`E0323`).
+
+```velo
+trait Valued {
+    fn value(&self) -> Decimal
+}
+
+impl Valued for Decimal {
+    fn value(&self) -> Decimal {
+        return *self
+    }
+}
+
+struct Boxed<T> { inner: T }
+
+impl<T: Valued> Valued for Boxed<T> {
+    fn value(&self) -> Decimal {
+        return self.inner.value()
+    }
+}
+
+fn sum_values<T: Valued, U: Valued>(a: &T, b: &U) -> Decimal {
+    return a.value() + b.value()
+}
+```
+
+---
+
+## 8. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
 
 - **Inmutabilidad por defecto:** `let` es inmutable (`E0401`); usa `let mut` para mutar.
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).

@@ -1,0 +1,124 @@
+// VELO M12 (VELO-ADR-007, VELO-SPEC-015): Monomorphized Generics,
+// `trait`, `impl Trait for Type`, Conditional Generic Trait Impls, and Trait Bounds.
+
+trait Valued {
+    fn value(&self) -> Decimal
+}
+
+trait Labelled {
+    fn label(&self) -> String
+}
+
+struct Invoice {
+    code: String,
+    net: Decimal,
+}
+
+impl Valued for Invoice {
+    fn value(&self) -> Decimal {
+        return self.net
+    }
+}
+
+impl Labelled for Invoice {
+    fn label(&self) -> String {
+        return self.code
+    }
+}
+
+// Built-in core types can also implement traits directly!
+impl Valued for Decimal {
+    fn value(&self) -> Decimal {
+        return *self
+    }
+}
+
+struct Boxed<T> {
+    inner: T,
+}
+
+impl<T> Boxed<T> {
+    fn wrap(inner: T) -> Self {
+        return Self { inner }
+    }
+}
+
+// Conditional generic trait implementation (`Boxed<T>` is `Valued` iff `T: Valued`)
+impl<T: Valued> Valued for Boxed<T> {
+    fn value(&self) -> Decimal {
+        return self.inner.value()
+    }
+}
+
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<A, B> Pair<A, B> {
+    fn new(first: A, second: B) -> Self {
+        return Self { first, second }
+    }
+}
+
+enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
+
+impl<L, R> Either<L, R> {
+    fn is_right(&self) -> Bool {
+        return match self {
+            Either::Left(_) => false,
+            Either::Right(_) => true,
+        }
+    }
+}
+
+fn identity<T>(x: T) -> T {
+    return x
+}
+
+fn sum_values<T: Valued, U: Valued>(a: &T, b: &U) -> Decimal {
+    return a.value() + b.value()
+}
+
+fn audit_line<T: Valued + Labelled>(item: &T) -> Decimal effects [io.stdout] {
+    print(item.label())
+    return item.value()
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Generic free function with both inferred and explicit turbofish instantiation
+    let exact = identity(0.1) + identity::<Decimal>(0.2)
+    assert(exact == 0.3)
+
+    // 2. Generic struct (Copy when fields are Copy; Move when containing String)
+    let p = Pair::<Int64, Decimal>::new(42, 125.50)
+    assert(p.first == 42)
+    assert(p.second == 125.50)
+
+    // 3. Generic enum + exhaustive match + generic impl method
+    let outcome: Either<String, Decimal> = Either::<String, Decimal>::Right(19.99)
+    assert(outcome.is_right())
+    let settled = match &outcome {
+        Either::Left(_) => 0.00,
+        Either::Right(v) => v,
+    }
+    assert(settled == 19.99)
+
+    // 4. Traits, multi-bounds, builtin impl, and conditional generic `impl<T: Valued> Valued for Boxed<T>`
+    let inv = Invoice { code: "INV-M12", net: 200.00 }
+    let audited = audit_line(&inv)
+    assert(audited == 200.00)
+
+    let boxed_inv = Boxed::<Invoice>::wrap(inv)
+    let fee = 15.25
+    let grand = sum_values(&boxed_inv, &fee)
+    assert(grand == 215.25)
+
+    print(exact)
+    print(settled)
+    print(grand)
+    return Ok(())
+}
