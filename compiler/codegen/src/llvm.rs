@@ -32,14 +32,27 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     let mut out = String::with_capacity(4096);
     writeln!(
         out,
-        "; VELO LLVM IR Backend (VELO IR v{}.{}.{} -> VELO_ABI_V0_1)",
+        "; VELO LLVM IR Backend (VELO IR v{}.{}.{} -> VELO_ABI_V0_2)",
         module.ir_version.0, module.ir_version.1, module.ir_version.2
     )
     .unwrap();
     writeln!(out, "%VeloDec = type {{ i64, i64, i32, i32 }}").unwrap();
     writeln!(out, "%VeloStr = type {{ ptr, i64 }}").unwrap();
-    writeln!(out, "%VeloRes = type {{ i32, i32, i64 }}").unwrap();
     writeln!(out, "%VeloDecRes = type {{ i32, i32, %VeloDec }}").unwrap();
+    for s in &module.structs {
+        if s.fields.is_empty() {
+            writeln!(out, "%VeloStruct_{} = type {{ i8 }}", s.id.0).unwrap();
+        } else {
+            let ftys: Vec<String> = s.fields.iter().map(|(_, t)| llvm_type(t)).collect();
+            writeln!(
+                out,
+                "%VeloStruct_{} = type {{ {} }}",
+                s.id.0,
+                ftys.join(", ")
+            )
+            .unwrap();
+        }
+    }
     writeln!(out).unwrap();
 
     // External VELO_ABI_V0_1 runtime declarations (linked from libvelo_rt_ffi.a)
@@ -75,11 +88,11 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         writeln!(out).unwrap();
     }
 
-    // Emit all user functions
+    // Emit all user functions (including `impl` methods sanitized `Type::m` -> `Type__m`)
     let fn_names: HashMap<FuncId, String> = module
         .functions
         .iter()
-        .map(|f| (f.id, format!("@velo_fn_{}", f.name)))
+        .map(|f| (f.id, format!("@velo_fn_{}", f.name.replace("::", "__"))))
         .collect();
 
     for func in &module.functions {
@@ -130,31 +143,42 @@ fn is_dec_like_type(ty: &IrType) -> bool {
     }
 }
 
-fn is_dec_result(ty: &IrType) -> bool {
-    matches!(ty, IrType::Result(ok, _) if is_dec_like_type(ok))
-}
-
-fn llvm_type(ty: &IrType) -> &'static str {
+fn llvm_type(ty: &IrType) -> String {
     match ty {
         IrType::Unit
         | IrType::Bool
         | IrType::RoundingMode
         | IrType::DecimalError
-        | IrType::Error => "i32",
-        IrType::I64 => "i64",
-        IrType::F64 => "double",
-        IrType::String => "%VeloStr",
+        | IrType::Error => "i32".to_string(),
+        IrType::I64 => "i64".to_string(),
+        IrType::F64 => "double".to_string(),
+        IrType::String => "%VeloStr".to_string(),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
-            "%VeloDec"
+            "%VeloDec".to_string()
+        }
+        IrType::Struct(sid) => format!("%VeloStruct_{}", sid.0),
+        IrType::Tuple(elems) => {
+            if elems.is_empty() {
+                "i32".to_string()
+            } else {
+                let inner: Vec<String> = elems.iter().map(llvm_type).collect();
+                format!("{{ {} }}", inner.join(", "))
+            }
         }
         IrType::Result(ok, _) => {
             if is_dec_like_type(ok) {
-                "%VeloDecRes"
+                "%VeloDecRes".to_string()
             } else {
-                "%VeloRes"
+                format!("{{ i32, i32, {} }}", llvm_type(ok))
             }
         }
-        IrType::Ref { inner, .. } => llvm_type(inner),
+        IrType::Ref { inner, .. } => {
+            if inner.is_aggregate() {
+                "ptr".to_string()
+            } else {
+                llvm_type(inner)
+            }
+        }
     }
 }
 
@@ -258,10 +282,113 @@ fn emit_function(
                 InstKind::ParamGet(idx) => {
                     writeln!(out, "  store {dst_ty} %arg_{idx}, ptr %val_{dst}").unwrap();
                 }
-                InstKind::LocalGet(lid) | InstKind::Borrow { local: lid, .. } => {
+                InstKind::LocalGet(lid) => {
                     let t = next_tmp();
                     writeln!(out, "  %t{t} = load {dst_ty}, ptr %loc_{}", lid.0).unwrap();
                     writeln!(out, "  store {dst_ty} %t{t}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::Borrow { local: lid, .. } => {
+                    let is_agg_ref = matches!(&inst.ty, IrType::Ref { inner, .. } if inner.is_aggregate());
+                    if is_agg_ref {
+                        if matches!(func.locals[lid.0 as usize].ty, IrType::Ref { .. }) {
+                            let t = next_tmp();
+                            writeln!(out, "  %t{t} = load ptr, ptr %loc_{}", lid.0).unwrap();
+                            writeln!(out, "  store ptr %t{t}, ptr %val_{dst}").unwrap();
+                        } else {
+                            writeln!(out, "  store ptr %loc_{}, ptr %val_{dst}", lid.0).unwrap();
+                        }
+                    } else {
+                        let t = next_tmp();
+                        writeln!(out, "  %t{t} = load {dst_ty}, ptr %loc_{}", lid.0).unwrap();
+                        writeln!(out, "  store {dst_ty} %t{t}, ptr %val_{dst}").unwrap();
+                    }
+                }
+                InstKind::BorrowField { local: lid, path, .. } => {
+                    let loc_ty = &func.locals[lid.0 as usize].ty;
+                    let (base_ptr, root_agg_ty) = match loc_ty {
+                        IrType::Ref { inner, .. } => {
+                            let tp = next_tmp();
+                            writeln!(out, "  %t{tp} = load ptr, ptr %loc_{}", lid.0).unwrap();
+                            (format!("%t{tp}"), llvm_type(inner))
+                        }
+                        other => (format!("%loc_{}", lid.0), llvm_type(other)),
+                    };
+                    let fp = next_tmp();
+                    write!(out, "  %t{fp} = getelementptr {root_agg_ty}, ptr {base_ptr}, i32 0").unwrap();
+                    for idx in path {
+                        write!(out, ", i32 {idx}").unwrap();
+                    }
+                    writeln!(out).unwrap();
+                    let is_agg_ref = matches!(&inst.ty, IrType::Ref { inner, .. } if inner.is_aggregate());
+                    if is_agg_ref {
+                        writeln!(out, "  store ptr %t{fp}, ptr %val_{dst}").unwrap();
+                    } else {
+                        let fv = next_tmp();
+                        writeln!(out, "  %t{fv} = load {dst_ty}, ptr %t{fp}").unwrap();
+                        writeln!(out, "  store {dst_ty} %t{fv}, ptr %val_{dst}").unwrap();
+                    }
+                }
+                InstKind::StructNew { fields, .. } | InstKind::TupleNew(fields) => {
+                    if fields.is_empty() {
+                        writeln!(out, "  store {dst_ty} zeroinitializer, ptr %val_{dst}").unwrap();
+                    } else {
+                        let mut cur_val = "zeroinitializer".to_string();
+                        for (i, fv) in fields.iter().enumerate() {
+                            let fty = llvm_type(&val_types[fv]);
+                            let tl = next_tmp();
+                            let ti = next_tmp();
+                            writeln!(out, "  %t{tl} = load {fty}, ptr %val_{}", fv.0).unwrap();
+                            writeln!(
+                                out,
+                                "  %t{ti} = insertvalue {dst_ty} {cur_val}, {fty} %t{tl}, {i}"
+                            )
+                            .unwrap();
+                            cur_val = format!("%t{ti}");
+                        }
+                        writeln!(out, "  store {dst_ty} {cur_val}, ptr %val_{dst}").unwrap();
+                    }
+                }
+                InstKind::FieldGet { base, field_index } => {
+                    let bty = &val_types[base];
+                    let (base_ptr, agg_ty) = match bty {
+                        IrType::Ref { inner, .. } if inner.is_aggregate() => {
+                            let tp = next_tmp();
+                            writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", base.0).unwrap();
+                            (format!("%t{tp}"), llvm_type(inner))
+                        }
+                        other => (format!("%val_{}", base.0), llvm_type(other)),
+                    };
+                    let fp = next_tmp();
+                    let fv = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{fp} = getelementptr {agg_ty}, ptr {base_ptr}, i32 0, i32 {field_index}"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{fv} = load {dst_ty}, ptr %t{fp}").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{fv}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::FieldSet { local: lid, path, value } => {
+                    let loc_ty = &func.locals[lid.0 as usize].ty;
+                    let (base_ptr, root_agg_ty) = match loc_ty {
+                        IrType::Ref { inner, .. } => {
+                            let tp = next_tmp();
+                            writeln!(out, "  %t{tp} = load ptr, ptr %loc_{}", lid.0).unwrap();
+                            (format!("%t{tp}"), llvm_type(inner))
+                        }
+                        other => (format!("%loc_{}", lid.0), llvm_type(other)),
+                    };
+                    let fp = next_tmp();
+                    write!(out, "  %t{fp} = getelementptr {root_agg_ty}, ptr {base_ptr}, i32 0").unwrap();
+                    for idx in path {
+                        write!(out, ", i32 {idx}").unwrap();
+                    }
+                    writeln!(out).unwrap();
+                    let vty = llvm_type(&val_types[value]);
+                    let tv = next_tmp();
+                    writeln!(out, "  %t{tv} = load {vty}, ptr %val_{}", value.0).unwrap();
+                    writeln!(out, "  store {vty} %t{tv}, ptr %t{fp}").unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::LocalSet(lid, val) => {
                     let vty = llvm_type(&val_types[val]);
@@ -415,58 +542,27 @@ fn emit_function(
                     writeln!(out, "  store i32 %t{t4}, ptr %val_{dst}").unwrap();
                 }
 
-                // Result<T, E>
+                // Result<T, E> — unified generic `{ i32, i32, T }` (and `%VeloDecRes` for decimals)
                 InstKind::MakeOk(val) => {
-                    if is_dec_result(&inst.ty) {
-                        let tv = next_tmp();
-                        let tr = next_tmp();
-                        writeln!(out, "  %t{tv} = load %VeloDec, ptr %val_{}", val.0).unwrap();
-                        writeln!(
-                            out,
-                            "  %t{tr} = insertvalue %VeloDecRes {{ i32 0, i32 0, %VeloDec zeroinitializer }}, %VeloDec %t{tv}, 2"
-                        )
-                        .unwrap();
-                        writeln!(out, "  store %VeloDecRes %t{tr}, ptr %val_{dst}").unwrap();
-                    } else {
-                        let vty = llvm_type(&val_types[val]);
-                        let tv = next_tmp();
-                        let p64 = next_tmp();
-                        let tr = next_tmp();
-                        writeln!(out, "  %t{tv} = load {vty}, ptr %val_{}", val.0).unwrap();
-                        if vty == "i64" {
-                            writeln!(out, "  %t{p64} = add i64 %t{tv}, 0").unwrap();
-                        } else if vty == "i32" {
-                            writeln!(out, "  %t{p64} = zext i32 %t{tv} to i64").unwrap();
-                        } else {
-                            writeln!(out, "  %t{p64} = add i64 0, 0").unwrap();
-                        }
-                        writeln!(
-                            out,
-                            "  %t{tr} = insertvalue %VeloRes {{ i32 0, i32 0, i64 0 }}, i64 %t{p64}, 2"
-                        )
-                        .unwrap();
-                        writeln!(out, "  store %VeloRes %t{tr}, ptr %val_{dst}").unwrap();
-                    }
+                    let vty = llvm_type(&val_types[val]);
+                    let tv = next_tmp();
+                    let tr = next_tmp();
+                    writeln!(out, "  %t{tv} = load {vty}, ptr %val_{}", val.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{tr} = insertvalue {dst_ty} zeroinitializer, {vty} %t{tv}, 2"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::MakeErr(val) => {
                     let te = next_tmp();
+                    let t1 = next_tmp();
                     let tr = next_tmp();
                     writeln!(out, "  %t{te} = load i32, ptr %val_{}", val.0).unwrap();
-                    if is_dec_result(&inst.ty) {
-                        writeln!(
-                            out,
-                            "  %t{tr} = insertvalue %VeloDecRes {{ i32 1, i32 0, %VeloDec zeroinitializer }}, i32 %t{te}, 1"
-                        )
-                        .unwrap();
-                        writeln!(out, "  store %VeloDecRes %t{tr}, ptr %val_{dst}").unwrap();
-                    } else {
-                        writeln!(
-                            out,
-                            "  %t{tr} = insertvalue %VeloRes {{ i32 1, i32 0, i64 0 }}, i32 %t{te}, 1"
-                        )
-                        .unwrap();
-                        writeln!(out, "  store %VeloRes %t{tr}, ptr %val_{dst}").unwrap();
-                    }
+                    writeln!(out, "  %t{t1} = insertvalue {dst_ty} zeroinitializer, i32 1, 0").unwrap();
+                    writeln!(out, "  %t{tr} = insertvalue {dst_ty} %t{t1}, i32 %t{te}, 1").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::ResultIsOk(res) | InstKind::ResultIsErr(res) => {
                     let rty = llvm_type(&val_types[res]);
@@ -502,19 +598,8 @@ fn emit_function(
                     writeln!(out, "  unreachable").unwrap();
                     writeln!(out, "unwrap_ok_{lbl}:").unwrap();
                     let tpay = next_tmp();
-                    if rty == "%VeloDecRes" {
-                        writeln!(out, "  %t{tpay} = extractvalue %VeloDecRes %t{t1}, 2").unwrap();
-                        writeln!(out, "  store %VeloDec %t{tpay}, ptr %val_{dst}").unwrap();
-                    } else {
-                        writeln!(out, "  %t{tpay} = extractvalue %VeloRes %t{t1}, 2").unwrap();
-                        if dst_ty == "i64" {
-                            writeln!(out, "  store i64 %t{tpay}, ptr %val_{dst}").unwrap();
-                        } else {
-                            let tr32 = next_tmp();
-                            writeln!(out, "  %t{tr32} = trunc i64 %t{tpay} to i32").unwrap();
-                            writeln!(out, "  store i32 %t{tr32}, ptr %val_{dst}").unwrap();
-                        }
-                    }
+                    writeln!(out, "  %t{tpay} = extractvalue {rty} %t{t1}, 2").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{tpay}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::ResultUnwrapErr(res) => {
                     let rty = llvm_type(&val_types[res]);

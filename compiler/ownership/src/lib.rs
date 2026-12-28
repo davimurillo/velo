@@ -30,11 +30,11 @@ enum MoveState {
 /// Runs ownership, move, borrow-exclusivity, and dangling-reference checks on all functions.
 pub fn check_ownership(module: &IrModule, diags: &mut DiagnosticBag) {
     for func in &module.functions {
-        check_function(func, diags);
+        check_function(module, func, diags);
     }
 }
 
-fn check_function(func: &IrFunction, diags: &mut DiagnosticBag) {
+fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBag) {
     if func.blocks.is_empty() {
         return;
     }
@@ -49,15 +49,19 @@ fn check_function(func: &IrFunction, diags: &mut DiagnosticBag) {
 
     for bb in &func.blocks {
         for (idx, inst) in bb.instructions.iter().enumerate() {
-            if let InstKind::Borrow { local, mutable } = inst.kind {
-                let bid = BorrowId(borrows.len() as u32);
-                borrows.push(BorrowInfo {
-                    target: local,
-                    mutable,
-                    span: inst.span,
-                });
-                inst_borrow_id.insert((bb.id, idx), bid);
-                val_borrows.entry(inst.result).or_default().insert(bid);
+            match inst.kind {
+                InstKind::Borrow { local, mutable }
+                | InstKind::BorrowField { local, mutable, .. } => {
+                    let bid = BorrowId(borrows.len() as u32);
+                    borrows.push(BorrowInfo {
+                        target: local,
+                        mutable,
+                        span: inst.span,
+                    });
+                    inst_borrow_id.insert((bb.id, idx), bid);
+                    val_borrows.entry(inst.result).or_default().insert(bid);
+                }
+                _ => {}
             }
         }
     }
@@ -206,7 +210,7 @@ fn check_function(func: &IrFunction, diags: &mut DiagnosticBag) {
                 if let InstKind::LocalSet(lid, _) = inst.kind {
                     cur_l.remove(&lid);
                 }
-                if let InstKind::LocalGet(lid) = inst.kind {
+                if let InstKind::LocalGet(lid) | InstKind::FieldSet { local: lid, .. } = inst.kind {
                     cur_l.insert(lid);
                 }
                 for used_v in inst_used_values(inst) {
@@ -255,7 +259,7 @@ fn check_function(func: &IrFunction, diags: &mut DiagnosticBag) {
             if let InstKind::LocalSet(lid, _) = inst.kind {
                 cur_l.remove(&lid);
             }
-            if let InstKind::LocalGet(lid) = inst.kind {
+            if let InstKind::LocalGet(lid) | InstKind::FieldSet { local: lid, .. } = inst.kind {
                 cur_l.insert(lid);
             }
             for used_v in inst_used_values(inst) {
@@ -322,7 +326,7 @@ fn check_function(func: &IrFunction, diags: &mut DiagnosticBag) {
 
             let mut state = entry_states[idx].clone();
             for inst in &func.blocks[idx].instructions {
-                apply_move_transfer(func, inst, &mut state);
+                apply_move_transfer(module, func, inst, &mut state);
             }
             if state != exit_states[idx] {
                 exit_states[idx] = state;
@@ -365,10 +369,11 @@ fn check_function(func: &IrFunction, diags: &mut DiagnosticBag) {
                 overwritten_local,
             );
 
-            match inst.kind {
+            match &inst.kind {
                 InstKind::LocalGet(lid) => {
+                    let lid = *lid;
                     let local = &func.locals[lid.0 as usize];
-                    if !local.ty.is_copy() {
+                    if !module.is_type_copy(&local.ty) {
                         if let MoveState::Moved(moved_at) = state[lid.0 as usize] {
                             diags.push(
                                 Diagnostic::error(
@@ -403,6 +408,7 @@ fn check_function(func: &IrFunction, diags: &mut DiagnosticBag) {
                     }
                 }
                 InstKind::LocalSet(lid, _) => {
+                    let lid = *lid;
                     let local = &func.locals[lid.0 as usize];
                     if let Some(conflict) = find_any_borrow(&active_borrows, &borrows, lid) {
                         diags.push(
@@ -415,9 +421,42 @@ fn check_function(func: &IrFunction, diags: &mut DiagnosticBag) {
                         );
                     }
                 }
-                InstKind::Borrow { local: lid, mutable } => {
+                InstKind::FieldSet { local: lid, .. } => {
+                    let lid = *lid;
                     let local = &func.locals[lid.0 as usize];
-                    if !local.ty.is_copy()
+                    if !module.is_type_copy(&local.ty)
+                        && let MoveState::Moved(moved_at) = state[lid.0 as usize]
+                    {
+                        diags.push(
+                            Diagnostic::error(
+                                "E0402",
+                                format!("cannot mutate field of moved value `{}`", local.name),
+                                inst.span,
+                            )
+                            .with_label(moved_at, format!("value `{}` moved here", local.name)),
+                        );
+                    }
+                    if let Some(conflict) = find_any_borrow(&active_borrows, &borrows, lid) {
+                        diags.push(
+                            Diagnostic::error(
+                                "E0403",
+                                format!("cannot mutate field of `{}` because it is borrowed", local.name),
+                                inst.span,
+                            )
+                            .with_label(conflict.span, format!("borrow of `{}` occurs here", local.name)),
+                        );
+                    }
+                }
+                InstKind::Borrow { local: lid, mutable }
+                | InstKind::BorrowField {
+                    local: lid,
+                    mutable,
+                    ..
+                } => {
+                    let lid = *lid;
+                    let mutable = *mutable;
+                    let local = &func.locals[lid.0 as usize];
+                    if !module.is_type_copy(&local.ty)
                         && let MoveState::Moved(moved_at) = state[lid.0 as usize]
                     {
                         diags.push(
@@ -459,7 +498,7 @@ fn check_function(func: &IrFunction, diags: &mut DiagnosticBag) {
                 _ => {}
             }
 
-            apply_move_transfer(func, inst, &mut state);
+            apply_move_transfer(module, func, inst, &mut state);
         }
     }
 }
@@ -472,13 +511,18 @@ fn join_move_state(a: MoveState, b: MoveState) -> MoveState {
     }
 }
 
-fn apply_move_transfer(func: &IrFunction, inst: &Instruction, state: &mut [MoveState]) {
+fn apply_move_transfer(
+    module: &IrModule,
+    func: &IrFunction,
+    inst: &Instruction,
+    state: &mut [MoveState],
+) {
     match inst.kind {
         InstKind::LocalSet(lid, _) => {
             state[lid.0 as usize] = MoveState::Owned;
         }
         InstKind::LocalGet(lid)
-            if !func.locals[lid.0 as usize].ty.is_copy()
+            if !module.is_type_copy(&func.locals[lid.0 as usize].ty)
                 && matches!(state[lid.0 as usize], MoveState::Owned) =>
         {
             state[lid.0 as usize] = MoveState::Moved(inst.span);
@@ -556,9 +600,12 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::ConstError(_)
         | InstKind::ParamGet(_)
         | InstKind::LocalGet(_)
-        | InstKind::Borrow { .. } => Vec::new(),
+        | InstKind::Borrow { .. }
+        | InstKind::BorrowField { .. } => Vec::new(),
 
         InstKind::LocalSet(_, v)
+        | InstKind::FieldGet { base: v, .. }
+        | InstKind::FieldSet { value: v, .. }
         | InstKind::IntNeg(v)
         | InstKind::DecNeg(v)
         | InstKind::DecFromI64(v)
@@ -612,6 +659,8 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
             mode,
         } => vec![*money, *rate, *scale, *mode],
         InstKind::Call { args, .. } => args.clone(),
+        InstKind::StructNew { fields, .. } => fields.clone(),
+        InstKind::TupleNew(elems) => elems.clone(),
     }
 }
 

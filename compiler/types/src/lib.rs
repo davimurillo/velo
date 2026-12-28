@@ -88,6 +88,7 @@ pub enum Type {
         inner: Box<Type>,
     },
     Tuple(Vec<Type>),
+    Struct(String),
     Named(String),
     /// Sentinel type used only after emitting a diagnostic to avoid error cascades.
     Poison,
@@ -154,7 +155,7 @@ impl fmt::Display for Type {
                 }
                 f.write_str(")")
             }
-            Self::Named(n) => f.write_str(n),
+            Self::Struct(n) | Self::Named(n) => f.write_str(n),
             Self::Poison => f.write_str("<error>"),
         }
     }
@@ -164,6 +165,33 @@ impl fmt::Display for Type {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnSignature {
     pub name: String,
+    pub params: Vec<Type>,
+    pub return_type: Type,
+    pub effects: Vec<String>,
+}
+
+/// Nominal struct definition metadata (VELO-SPEC-010).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructInfo {
+    pub name: String,
+    pub fields: Vec<(String, Type)>,
+}
+
+/// Receiver discipline for methods inside `impl TypeName` blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodReceiver {
+    Static,
+    Value,
+    Ref,
+    RefMut,
+}
+
+/// Method signature registered for a nominal type inside `impl` blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MethodSignature {
+    pub canonical_name: String,
+    pub receiver: MethodReceiver,
+    /// Full parameter list (including `self` at index 0 for instance methods).
     pub params: Vec<Type>,
     pub return_type: Type,
     pub effects: Vec<String>,

@@ -157,6 +157,12 @@ impl FuncBody {
         encode_u32(offset, &mut self.code);
     }
 
+    pub fn f64_load(&mut self, align: u32, offset: u32) {
+        self.code.push(0x2B);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
     pub fn i32_load8_u(&mut self, align: u32, offset: u32) {
         self.code.push(0x2D);
         encode_u32(align, &mut self.code);
@@ -177,6 +183,12 @@ impl FuncBody {
 
     pub fn i64_store(&mut self, align: u32, offset: u32) {
         self.code.push(0x37);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
+    pub fn f64_store(&mut self, align: u32, offset: u32) {
+        self.code.push(0x39);
         encode_u32(align, &mut self.code);
         encode_u32(offset, &mut self.code);
     }

@@ -9,12 +9,15 @@ use velo_rt_abi::AbiStatus;
 use velo_rt_decimal::{Decimal, RoundingMode};
 use velo_semantic::CheckedProgram;
 use velo_span::Span;
-use velo_types::Type;
+use velo_types::{MethodReceiver, Type};
 
-pub const VELO_IR_VERSION: (u16, u16, u16) = (0, 1, 0);
+pub const VELO_IR_VERSION: (u16, u16, u16) = (0, 2, 0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FuncId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StructId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BlockId(pub u32);
@@ -44,14 +47,24 @@ pub enum IrType {
     DecimalError,
     Error,
     Result(Box<IrType>, Box<IrType>),
+    Struct(StructId),
+    Tuple(Vec<IrType>),
     Ref {
         mutable: bool,
         inner: Box<IrType>,
     },
 }
 
+/// Nominal struct layout definition registered in [`IrModule`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrStructDef {
+    pub id: StructId,
+    pub name: String,
+    pub fields: Vec<(String, IrType)>,
+}
+
 impl IrType {
-    pub fn from_velo_type(ty: &Type) -> Self {
+    pub fn from_velo_type(ty: &Type, struct_ids: &HashMap<String, StructId>) -> Self {
         match ty {
             Type::Unit | Type::Never | Type::Poison => Self::Unit,
             Type::Bool => Self::Bool,
@@ -73,18 +86,39 @@ impl IrType {
             Type::DecimalError => Self::DecimalError,
             Type::Error => Self::Error,
             Type::Result(ok, err) => Self::Result(
-                Box::new(Self::from_velo_type(ok)),
-                Box::new(Self::from_velo_type(err)),
+                Box::new(Self::from_velo_type(ok, struct_ids)),
+                Box::new(Self::from_velo_type(err, struct_ids)),
             ),
             Type::Option(inner) => Self::Result(
-                Box::new(Self::from_velo_type(inner)),
+                Box::new(Self::from_velo_type(inner, struct_ids)),
                 Box::new(Self::Unit),
             ),
             Type::Ref { mutable, inner } => Self::Ref {
                 mutable: *mutable,
-                inner: Box::new(Self::from_velo_type(inner)),
+                inner: Box::new(Self::from_velo_type(inner, struct_ids)),
             },
-            Type::Tuple(_) | Type::Named(_) => Self::Unit,
+            Type::Tuple(elems) => {
+                if elems.is_empty() {
+                    Self::Unit
+                } else {
+                    Self::Tuple(
+                        elems
+                            .iter()
+                            .map(|e| Self::from_velo_type(e, struct_ids))
+                            .collect(),
+                    )
+                }
+            }
+            Type::Struct(name) => struct_ids
+                .get(name)
+                .copied()
+                .map(Self::Struct)
+                .unwrap_or(Self::Unit),
+            Type::Named(name) => struct_ids
+                .get(name)
+                .copied()
+                .map(Self::Struct)
+                .unwrap_or(Self::Unit),
         }
     }
 
@@ -92,8 +126,12 @@ impl IrType {
         matches!(self, Self::Decimal | Self::DecimalFixed { .. })
     }
 
-    /// Returns `true` if values of this type have Copy semantics (VELO-SPEC-008 §2).
-    /// Non-Copy types (such as owned `String` and unique `&mut T`) move on transfer.
+    pub fn is_aggregate(&self) -> bool {
+        matches!(self, Self::Struct(_) | Self::Tuple(_))
+    }
+
+    /// Returns `true` for primitive Copy types. For full structural Copy checks
+    /// including user `Struct` definitions, use [`IrModule::is_type_copy`].
     pub fn is_copy(&self) -> bool {
         match self {
             Self::Unit
@@ -108,7 +146,8 @@ impl IrType {
             | Self::DecimalError
             | Self::Error => true,
             Self::Ref { mutable, .. } => !mutable,
-            Self::String => false,
+            Self::String | Self::Struct(_) => false,
+            Self::Tuple(elems) => elems.iter().all(Self::is_copy),
             Self::Result(ok, err) => ok.is_copy() && err.is_copy(),
         }
     }
@@ -130,6 +169,17 @@ impl fmt::Display for IrType {
             Self::DecimalError => f.write_str("dec_err"),
             Self::Error => f.write_str("err"),
             Self::Result(ok, err) => write!(f, "result<{ok}, {err}>"),
+            Self::Struct(sid) => write!(f, "struct#{}", sid.0),
+            Self::Tuple(elems) => {
+                f.write_str("(")?;
+                for (i, e) in elems.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{e}")?;
+                }
+                f.write_str(")")
+            }
             Self::Ref { mutable: true, inner } => write!(f, "&mut {inner}"),
             Self::Ref { mutable: false, inner } => write!(f, "&{inner}"),
         }
@@ -151,6 +201,7 @@ pub struct IrModule {
     pub ir_version: (u16, u16, u16),
     pub name: String,
     pub strings: Vec<String>,
+    pub structs: Vec<IrStructDef>,
     pub functions: Vec<IrFunction>,
     pub entry: Option<FuncId>,
 }
@@ -163,6 +214,48 @@ impl IrModule {
         let id = StringId(self.strings.len() as u32);
         self.strings.push(s);
         id
+    }
+
+    /// Structural Copy predicate over `IrModule` structs and tuples (VELO-SPEC-010 §4).
+    pub fn is_type_copy(&self, ty: &IrType) -> bool {
+        match ty {
+            IrType::Unit
+            | IrType::Bool
+            | IrType::I64
+            | IrType::Decimal
+            | IrType::DecimalFixed { .. }
+            | IrType::F64
+            | IrType::Money(_)
+            | IrType::Rate { .. }
+            | IrType::RoundingMode
+            | IrType::DecimalError
+            | IrType::Error => true,
+            IrType::Ref { mutable, .. } => !mutable,
+            IrType::String => false,
+            IrType::Tuple(elems) => elems.iter().all(|e| self.is_type_copy(e)),
+            IrType::Struct(sid) => self
+                .structs
+                .get(sid.0 as usize)
+                .is_some_and(|s| s.fields.iter().all(|(_, fty)| self.is_type_copy(fty))),
+            IrType::Result(ok, err) => self.is_type_copy(ok) && self.is_type_copy(err),
+        }
+    }
+
+    /// Looks up the element type at `field_index` on a `Struct` or `Tuple` (auto-dereferencing `Ref`).
+    pub fn field_type_at(&self, base_ty: &IrType, field_index: u32) -> Option<IrType> {
+        let deref = match base_ty {
+            IrType::Ref { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        match deref {
+            IrType::Struct(sid) => self
+                .structs
+                .get(sid.0 as usize)
+                .and_then(|s| s.fields.get(field_index as usize))
+                .map(|(_, ty)| ty.clone()),
+            IrType::Tuple(elems) => elems.get(field_index as usize).cloned(),
+            _ => None,
+        }
     }
 }
 
@@ -220,6 +313,26 @@ pub enum InstKind {
     Borrow {
         local: LocalId,
         mutable: bool,
+    },
+    BorrowField {
+        local: LocalId,
+        path: Vec<u32>,
+        mutable: bool,
+    },
+
+    StructNew {
+        struct_id: StructId,
+        fields: Vec<ValueId>,
+    },
+    TupleNew(Vec<ValueId>),
+    FieldGet {
+        base: ValueId,
+        field_index: u32,
+    },
+    FieldSet {
+        local: LocalId,
+        path: Vec<u32>,
+        value: ValueId,
     },
 
     IntAdd(ValueId, ValueId),
@@ -317,93 +430,174 @@ pub fn lower_program(
     resolution: &Resolution,
     checked: &CheckedProgram,
 ) -> IrModule {
+    let mut struct_ids: HashMap<String, StructId> = HashMap::new();
+    for (idx, name) in checked.struct_order.iter().enumerate() {
+        struct_ids.insert(name.clone(), StructId(idx as u32));
+    }
+
+    let mut structs = Vec::with_capacity(checked.struct_order.len());
+    for name in &checked.struct_order {
+        let sid = struct_ids[name];
+        let info = &checked.structs[name];
+        let fields = info
+            .fields
+            .iter()
+            .map(|(fname, fty)| (fname.clone(), IrType::from_velo_type(fty, &struct_ids)))
+            .collect();
+        structs.push(IrStructDef {
+            id: sid,
+            name: name.clone(),
+            fields,
+        });
+    }
+
     let mut module = IrModule {
         ir_version: VELO_IR_VERSION,
         name: module_name.into(),
         strings: Vec::new(),
+        structs,
         functions: Vec::new(),
         entry: None,
     };
 
+    // Assign FuncIds deterministically to all top-level functions and all `impl` methods
     let mut fn_ids: HashMap<String, FuncId> = HashMap::new();
     for item in &program.items {
-        if let ast::Item::Function(f) = item {
-            let id = FuncId(fn_ids.len() as u32);
-            fn_ids.insert(f.name.name.clone(), id);
-            if f.name.name == "main" {
-                module.entry = Some(id);
+        match item {
+            ast::Item::Function(f) => {
+                let id = FuncId(fn_ids.len() as u32);
+                fn_ids.insert(f.name.name.clone(), id);
+                if f.name.name == "main" {
+                    module.entry = Some(id);
+                }
             }
+            ast::Item::Impl(imp) => {
+                for m in &imp.methods {
+                    let canonical = format!("{}::{}", imp.target.name, m.name.name);
+                    if checked.fn_signatures.contains_key(&canonical) {
+                        let id = FuncId(fn_ids.len() as u32);
+                        fn_ids.insert(canonical, id);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
     for item in &program.items {
-        if let ast::Item::Function(f) = item {
-            let func_id = fn_ids[&f.name.name];
-            let sig = &checked.fn_signatures[&f.name.name];
-            let ret_ty = IrType::from_velo_type(&sig.return_type);
-            let mut builder = FnLowerer {
-                module: &mut module,
-                resolution,
-                checked,
-                fn_ids: &fn_ids,
-                fn_return_ty: ret_ty.clone(),
-                locals: Vec::new(),
-                sym_to_local: HashMap::new(),
-                blocks: Vec::new(),
-                current_bb: BlockId(0),
-                next_val: 0,
-                loop_stack: Vec::new(),
-            };
-            builder.new_block(); // bb0
-            let params: Vec<(String, IrType)> = f
-                .params
-                .iter()
-                .zip(sig.params.iter())
-                .enumerate()
-                .map(|(idx, (p, ty))| {
-                    let ir_ty = IrType::from_velo_type(ty);
-                    let local_id = builder.alloc_local(p.name.name.clone(), ir_ty.clone(), false, true, p.span);
-                    if let Some(&sym_id) = resolution.node_symbols.get(&p.id) {
-                        builder.sym_to_local.insert(sym_id, local_id);
-                    }
-                    let pv = builder.emit(ir_ty.clone(), InstKind::ParamGet(idx as u32), p.span);
-                    builder.emit(IrType::Unit, InstKind::LocalSet(local_id, pv), p.span);
-                    (p.name.name.clone(), ir_ty)
-                })
-                .collect();
-
-            let tail_val = builder.lower_block(&f.body);
-            if !builder.is_current_terminated() {
-                let rv = if ret_ty == IrType::Unit {
-                    builder.emit(IrType::Unit, InstKind::ConstUnit, f.body.span)
-                } else {
-                    tail_val
-                };
-                builder.terminate(Terminator::Return(rv));
+        match item {
+            ast::Item::Function(f) => {
+                let func_id = fn_ids[&f.name.name];
+                lower_one_function(
+                    &mut module,
+                    func_id,
+                    &f.name.name,
+                    f,
+                    resolution,
+                    checked,
+                    &struct_ids,
+                    &fn_ids,
+                );
             }
-
-            let locals = builder.locals;
-            let blocks = builder.blocks;
-            module.functions.push(IrFunction {
-                id: func_id,
-                is_pub: f.is_pub,
-                name: f.name.name.clone(),
-                params,
-                return_type: ret_ty,
-                effects: sig.effects.clone(),
-                locals,
-                blocks,
-            });
+            ast::Item::Impl(imp) => {
+                for m in &imp.methods {
+                    let canonical = format!("{}::{}", imp.target.name, m.name.name);
+                    if let Some(&func_id) = fn_ids.get(&canonical) {
+                        lower_one_function(
+                            &mut module,
+                            func_id,
+                            &canonical,
+                            m,
+                            resolution,
+                            checked,
+                            &struct_ids,
+                            &fn_ids,
+                        );
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
     module
 }
 
+#[allow(clippy::too_many_arguments)]
+fn lower_one_function(
+    module: &mut IrModule,
+    func_id: FuncId,
+    canonical_name: &str,
+    f: &ast::FunctionDecl,
+    resolution: &Resolution,
+    checked: &CheckedProgram,
+    struct_ids: &HashMap<String, StructId>,
+    fn_ids: &HashMap<String, FuncId>,
+) {
+    let sig = &checked.fn_signatures[canonical_name];
+    let ret_ty = IrType::from_velo_type(&sig.return_type, struct_ids);
+    let mut builder = FnLowerer {
+        module,
+        resolution,
+        checked,
+        struct_ids,
+        fn_ids,
+        fn_return_ty: ret_ty.clone(),
+        locals: Vec::new(),
+        sym_to_local: HashMap::new(),
+        blocks: Vec::new(),
+        current_bb: BlockId(0),
+        next_val: 0,
+        loop_stack: Vec::new(),
+    };
+    builder.new_block(); // bb0
+    let params: Vec<(String, IrType)> = f
+        .params
+        .iter()
+        .zip(sig.params.iter())
+        .enumerate()
+        .map(|(idx, (p, ty))| {
+            let ir_ty = IrType::from_velo_type(ty, struct_ids);
+            let local_id =
+                builder.alloc_local(p.name.name.clone(), ir_ty.clone(), false, true, p.span);
+            if let Some(&sym_id) = resolution.node_symbols.get(&p.id) {
+                builder.sym_to_local.insert(sym_id, local_id);
+            }
+            let pv = builder.emit(ir_ty.clone(), InstKind::ParamGet(idx as u32), p.span);
+            builder.emit(IrType::Unit, InstKind::LocalSet(local_id, pv), p.span);
+            (p.name.name.clone(), ir_ty)
+        })
+        .collect();
+
+    let tail_val = builder.lower_block(&f.body);
+    if !builder.is_current_terminated() {
+        let rv = if ret_ty == IrType::Unit {
+            builder.emit(IrType::Unit, InstKind::ConstUnit, f.body.span)
+        } else {
+            tail_val
+        };
+        builder.terminate(Terminator::Return(rv));
+    }
+
+    let locals = builder.locals;
+    let blocks = builder.blocks;
+    module.functions.push(IrFunction {
+        id: func_id,
+        is_pub: f.is_pub && !canonical_name.contains("::"),
+        name: canonical_name.to_string(),
+        params,
+        return_type: ret_ty,
+        effects: sig.effects.clone(),
+        locals,
+        blocks,
+    });
+}
+
 struct FnLowerer<'a> {
     module: &'a mut IrModule,
     resolution: &'a Resolution,
     checked: &'a CheckedProgram,
+    struct_ids: &'a HashMap<String, StructId>,
     fn_ids: &'a HashMap<String, FuncId>,
     fn_return_ty: IrType,
     locals: Vec<IrLocal>,
@@ -478,8 +672,67 @@ impl<'a> FnLowerer<'a> {
         self.checked
             .expr_types
             .get(&id)
-            .map(IrType::from_velo_type)
+            .map(|t| IrType::from_velo_type(t, self.struct_ids))
             .unwrap_or(IrType::Unit)
+    }
+
+    fn resolve_field_index(&self, base_ty: &IrType, field_name: &str) -> u32 {
+        let deref = match base_ty {
+            IrType::Ref { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        if let IrType::Struct(sid) = deref
+            && let Some(def) = self.module.structs.get(sid.0 as usize)
+            && let Some(pos) = def.fields.iter().position(|(n, _)| n == field_name)
+        {
+            return pos as u32;
+        }
+        0
+    }
+
+    /// Resolves a place expression (`x`, `x.a`, `x.0.b`) into `(root_local, field_indices)`.
+    fn resolve_place_expr(&self, expr: &ast::Expr) -> Option<(LocalId, Vec<u32>)> {
+        let mut rev_path = Vec::new();
+        let mut cur = expr;
+        loop {
+            match &cur.kind {
+                ast::ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                    let sym_id = *self.resolution.node_symbols.get(&cur.id)?;
+                    let local_id = *self.sym_to_local.get(&sym_id)?;
+                    rev_path.reverse();
+                    return Some((local_id, rev_path));
+                }
+                ast::ExprKind::Field { receiver, field } => {
+                    let recv_ty = self.expr_ir_type(receiver.id);
+                    let idx = self.resolve_field_index(&recv_ty, &field.name);
+                    rev_path.push(idx);
+                    cur = receiver;
+                }
+                ast::ExprKind::TupleIndex {
+                    receiver, index, ..
+                } => {
+                    rev_path.push(*index as u32);
+                    cur = receiver;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn resolve_assign_steps(&self, root_ty: &IrType, steps: &[ast::FieldStep]) -> Vec<u32> {
+        let mut cur_ty = root_ty.clone();
+        let mut path = Vec::with_capacity(steps.len());
+        for step in steps {
+            let idx = match step {
+                ast::FieldStep::Named(field) => self.resolve_field_index(&cur_ty, &field.name),
+                ast::FieldStep::Index(i, _) => *i as u32,
+            };
+            path.push(idx);
+            if let Some(next_ty) = self.module.field_type_at(&cur_ty, idx) {
+                cur_ty = next_ty;
+            }
+        }
+        path
     }
 
     fn lower_block(&mut self, block: &ast::Block) -> ValueId {
@@ -513,19 +766,36 @@ impl<'a> FnLowerer<'a> {
                         .checked
                         .symbol_types
                         .get(&sym_id)
-                        .map(IrType::from_velo_type)
+                        .map(|t| IrType::from_velo_type(t, self.struct_ids))
                         .unwrap_or_else(|| self.expr_ir_type(init.id));
                     let local_id = self.alloc_local(ident.name.clone(), ty, *mutable, false, ident.span);
                     self.sym_to_local.insert(sym_id, local_id);
                     self.emit(IrType::Unit, InstKind::LocalSet(local_id, val), stmt.span);
                 }
             }
-            ast::StmtKind::Assign { value, .. } => {
+            ast::StmtKind::Assign { target, value } => {
                 let val = self.lower_expr(value);
                 if let Some(&sym_id) = self.resolution.node_symbols.get(&stmt.id)
                     && let Some(&local_id) = self.sym_to_local.get(&sym_id)
                 {
-                    self.emit(IrType::Unit, InstKind::LocalSet(local_id, val), stmt.span);
+                    match target {
+                        ast::AssignTarget::Var(_) => {
+                            self.emit(IrType::Unit, InstKind::LocalSet(local_id, val), stmt.span);
+                        }
+                        ast::AssignTarget::Field { steps, .. } => {
+                            let root_ty = self.locals[local_id.0 as usize].ty.clone();
+                            let path = self.resolve_assign_steps(&root_ty, steps);
+                            self.emit(
+                                IrType::Unit,
+                                InstKind::FieldSet {
+                                    local: local_id,
+                                    path,
+                                    value: val,
+                                },
+                                stmt.span,
+                            );
+                        }
+                    }
                 }
             }
             ast::StmtKind::Return(expr) => {
@@ -638,12 +908,21 @@ impl<'a> FnLowerer<'a> {
                 match op {
                     ast::UnaryOp::Ref | ast::UnaryOp::RefMut => {
                         let mutable = *op == ast::UnaryOp::RefMut;
-                        if let Some(&sym_id) = self.resolution.node_symbols.get(&operand.id)
-                            && let Some(&local) = self.sym_to_local.get(&sym_id)
-                        {
+                        if let Some((local, path)) = self.resolve_place_expr(operand) {
+                            if path.is_empty() {
+                                return self.emit(
+                                    ir_ty,
+                                    InstKind::Borrow { local, mutable },
+                                    expr.span,
+                                );
+                            }
                             return self.emit(
                                 ir_ty,
-                                InstKind::Borrow { local, mutable },
+                                InstKind::BorrowField {
+                                    local,
+                                    path,
+                                    mutable,
+                                },
                                 expr.span,
                             );
                         }
@@ -870,7 +1149,21 @@ impl<'a> FnLowerer<'a> {
                                     expr.span,
                                 );
                             }
-                            _ => {}
+                            _ => {
+                                if let Some((canonical, _)) =
+                                    self.checked.resolved_methods.get(&expr.id)
+                                    && let Some(&fid) = self.fn_ids.get(canonical)
+                                {
+                                    return self.emit(
+                                        ir_ty,
+                                        InstKind::Call {
+                                            callee: fid,
+                                            args: arg_vals,
+                                        },
+                                        expr.span,
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -881,7 +1174,80 @@ impl<'a> FnLowerer<'a> {
                 method,
                 args,
             } => {
-                // Strictly left-to-right: receiver first, then args left-to-right
+                // Inherent `impl` method calls (VELO-SPEC-010): evaluate receiver first, then args left-to-right!
+                if let Some((canonical, recv_mode)) =
+                    self.checked.resolved_methods.get(&expr.id).cloned()
+                    && let Some(&fid) = self.fn_ids.get(&canonical)
+                {
+                    let recv_v = match recv_mode {
+                        MethodReceiver::Value | MethodReceiver::Static => self.lower_expr(receiver),
+                        MethodReceiver::Ref | MethodReceiver::RefMut => {
+                            let mutable = recv_mode == MethodReceiver::RefMut;
+                            let recv_raw_ty = self.expr_ir_type(receiver.id);
+                            let inner_ty = match recv_raw_ty {
+                                IrType::Ref { inner, .. } => *inner,
+                                other => other,
+                            };
+                            let ref_ty = IrType::Ref {
+                                mutable,
+                                inner: Box::new(inner_ty.clone()),
+                            };
+                            if let Some((local, path)) = self.resolve_place_expr(receiver) {
+                                if path.is_empty() {
+                                    self.emit(
+                                        ref_ty,
+                                        InstKind::Borrow { local, mutable },
+                                        receiver.span,
+                                    )
+                                } else {
+                                    self.emit(
+                                        ref_ty,
+                                        InstKind::BorrowField {
+                                            local,
+                                            path,
+                                            mutable,
+                                        },
+                                        receiver.span,
+                                    )
+                                }
+                            } else {
+                                // Temporary rvalue receiver for `&self` (e.g., `Invoice::new(...).total()`)
+                                let v = self.lower_expr(receiver);
+                                let tmp = self.alloc_local(
+                                    "__tmp_recv".to_string(),
+                                    inner_ty,
+                                    false,
+                                    false,
+                                    receiver.span,
+                                );
+                                self.emit(IrType::Unit, InstKind::LocalSet(tmp, v), receiver.span);
+                                self.emit(
+                                    ref_ty,
+                                    InstKind::Borrow {
+                                        local: tmp,
+                                        mutable,
+                                    },
+                                    receiver.span,
+                                )
+                            }
+                        }
+                    };
+                    let mut all_args = Vec::with_capacity(1 + args.len());
+                    all_args.push(recv_v);
+                    for a in args {
+                        all_args.push(self.lower_expr(a));
+                    }
+                    return self.emit(
+                        ir_ty,
+                        InstKind::Call {
+                            callee: fid,
+                            args: all_args,
+                        },
+                        expr.span,
+                    );
+                }
+
+                // Builtin methods: strictly left-to-right (receiver first, then args)
                 let recv_v = self.lower_expr(receiver);
                 let arg_vals: Vec<ValueId> = args.iter().map(|a| self.lower_expr(a)).collect();
                 match method.name.as_str() {
@@ -982,7 +1348,70 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             ast::ExprKind::Block(b) => self.lower_block(b),
-            ast::ExprKind::Field { receiver, .. } => self.lower_expr(receiver),
+            ast::ExprKind::StructLiteral { name, fields } => {
+                let sname = self
+                    .checked
+                    .resolved_structs
+                    .get(&expr.id)
+                    .map(String::as_str)
+                    .unwrap_or(&name.name);
+                let sid = self.struct_ids[sname];
+                // Evaluate field initializers STRICTLY left-to-right in source order!
+                let mut evaluated: HashMap<&str, ValueId> = HashMap::with_capacity(fields.len());
+                for f in fields {
+                    let v = self.lower_expr(&f.value);
+                    evaluated.insert(f.name.name.as_str(), v);
+                }
+                // Pack into canonical declaration field order
+                let field_order: Vec<String> = self.module.structs[sid.0 as usize]
+                    .fields
+                    .iter()
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                let ordered_vals: Vec<ValueId> = field_order
+                    .iter()
+                    .map(|fname| {
+                        evaluated.get(fname.as_str()).copied().unwrap_or_else(|| {
+                            self.emit(IrType::Unit, InstKind::ConstUnit, expr.span)
+                        })
+                    })
+                    .collect();
+                self.emit(
+                    IrType::Struct(sid),
+                    InstKind::StructNew {
+                        struct_id: sid,
+                        fields: ordered_vals,
+                    },
+                    expr.span,
+                )
+            }
+            ast::ExprKind::Tuple(elems) => {
+                let vals: Vec<ValueId> = elems.iter().map(|e| self.lower_expr(e)).collect();
+                self.emit(ir_ty, InstKind::TupleNew(vals), expr.span)
+            }
+            ast::ExprKind::Field { receiver, field } => {
+                let recv_ty = self.expr_ir_type(receiver.id);
+                let field_index = self.resolve_field_index(&recv_ty, &field.name);
+                let base = self.lower_borrowed_base(receiver);
+                self.emit(
+                    ir_ty,
+                    InstKind::FieldGet { base, field_index },
+                    expr.span,
+                )
+            }
+            ast::ExprKind::TupleIndex {
+                receiver, index, ..
+            } => {
+                let base = self.lower_borrowed_base(receiver);
+                self.emit(
+                    ir_ty,
+                    InstKind::FieldGet {
+                        base,
+                        field_index: *index as u32,
+                    },
+                    expr.span,
+                )
+            }
             ast::ExprKind::Try(inner) => {
                 // Real CFG early-return propagation for `?` on Result<T, E>
                 let res_v = self.lower_expr(inner);
@@ -1009,6 +1438,42 @@ impl<'a> FnLowerer<'a> {
                 self.emit(ir_ty, InstKind::ResultUnwrap(res_v), expr.span)
             }
         }
+    }
+
+    /// Borrows `receiver` when it is a local or field path so reading a field does not
+    /// move an owned non-Copy aggregate or clone its bytes unnecessarily.
+    fn lower_borrowed_base(&mut self, receiver: &ast::Expr) -> ValueId {
+        if let Some((local, path)) = self.resolve_place_expr(receiver) {
+            let recv_ty = self.expr_ir_type(receiver.id);
+            let inner = match recv_ty {
+                IrType::Ref { inner, .. } => *inner,
+                other => other,
+            };
+            let ref_ty = IrType::Ref {
+                mutable: false,
+                inner: Box::new(inner),
+            };
+            if path.is_empty() {
+                return self.emit(
+                    ref_ty,
+                    InstKind::Borrow {
+                        local,
+                        mutable: false,
+                    },
+                    receiver.span,
+                );
+            }
+            return self.emit(
+                ref_ty,
+                InstKind::BorrowField {
+                    local,
+                    path,
+                    mutable: false,
+                },
+                receiver.span,
+            );
+        }
+        self.lower_expr(receiver)
     }
 }
 
@@ -1186,9 +1651,25 @@ fn verify_inst(
         }
         InstKind::Borrow { local, mutable } => {
             if let Some(loc) = func.locals.get(local.0 as usize) {
+                let (inner_ty, can_mut) = match &loc.ty {
+                    IrType::Ref {
+                        mutable: orig_mut,
+                        inner,
+                    } => (inner.as_ref().clone(), *orig_mut),
+                    other => (other.clone(), true),
+                };
+                if *mutable && !can_mut {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "cannot mutably re-borrow immutable reference `{}`",
+                            loc.name
+                        ),
+                    });
+                }
                 let expected = IrType::Ref {
                     mutable: *mutable,
-                    inner: Box::new(loc.ty.clone()),
+                    inner: Box::new(inner_ty),
                 };
                 if inst.ty != expected {
                     errors.push(IrVerifyError {
@@ -1203,6 +1684,168 @@ fn verify_inst(
                 errors.push(IrVerifyError {
                     function: func.name.clone(),
                     message: format!("borrow target local {} out of bounds", local.0),
+                });
+            }
+        }
+        InstKind::BorrowField {
+            local,
+            path,
+            mutable,
+        } => {
+            if let Some(loc) = func.locals.get(local.0 as usize) {
+                let mut cur = loc.ty.clone();
+                let mut ok = true;
+                for &idx in path {
+                    if let Some(next) = module.field_type_at(&cur, idx) {
+                        cur = next;
+                    } else {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "borrow_field index {idx} out of bounds on `{cur}`"
+                            ),
+                        });
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    let expected = IrType::Ref {
+                        mutable: *mutable,
+                        inner: Box::new(cur),
+                    };
+                    if inst.ty != expected {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "borrow_field type mismatch: expected `{expected}`, found `{}`",
+                                inst.ty
+                            ),
+                        });
+                    }
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("borrow_field target local {} out of bounds", local.0),
+                });
+            }
+        }
+        InstKind::StructNew { struct_id, fields } => {
+            if let Some(def) = module.structs.get(struct_id.0 as usize) {
+                if inst.ty != IrType::Struct(*struct_id) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "struct_new result type mismatch: expected `struct#{}`, found `{}`",
+                            struct_id.0, inst.ty
+                        ),
+                    });
+                }
+                if fields.len() != def.fields.len() {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "struct_new `{}` arity mismatch: expected {}, found {}",
+                            def.name,
+                            def.fields.len(),
+                            fields.len()
+                        ),
+                    });
+                }
+                for (fv, (fname, fty)) in fields.iter().zip(def.fields.iter()) {
+                    if let Some(vt) = require_val(func, *fv, val_types, errors)
+                        && vt != fty
+                    {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "struct_new `{}` field `{fname}` mismatch: expected `{fty}`, found `{vt}`",
+                                def.name
+                            ),
+                        });
+                    }
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("struct_new references invalid StructId({})", struct_id.0),
+                });
+            }
+        }
+        InstKind::TupleNew(elems) => {
+            let mut elem_tys = Vec::with_capacity(elems.len());
+            for e in elems {
+                if let Some(vt) = require_val(func, *e, val_types, errors) {
+                    elem_tys.push(vt.clone());
+                }
+            }
+            if elem_tys.len() == elems.len() && inst.ty != IrType::Tuple(elem_tys) {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("tuple_new result type `{}` does not match element types", inst.ty),
+                });
+            }
+        }
+        InstKind::FieldGet { base, field_index } => {
+            if let Some(bty) = require_val(func, *base, val_types, errors) {
+                match module.field_type_at(bty, *field_index) {
+                    Some(fty) if fty == inst.ty => {}
+                    Some(fty) => errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "field_get type mismatch: field is `{fty}`, instruction produces `{}`",
+                            inst.ty
+                        ),
+                    }),
+                    None => errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "field_get index {} invalid for base type `{bty}`",
+                            field_index
+                        ),
+                    }),
+                }
+            }
+        }
+        InstKind::FieldSet { local, path, value } => {
+            if let Some(loc) = func.locals.get(local.0 as usize) {
+                let is_mut = loc.mutable || matches!(loc.ty, IrType::Ref { mutable: true, .. });
+                if !is_mut {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("field_set on immutable local `{}`", loc.name),
+                    });
+                }
+                let mut cur = loc.ty.clone();
+                let mut ok = true;
+                for &idx in path {
+                    if let Some(next) = module.field_type_at(&cur, idx) {
+                        cur = next;
+                    } else {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!("field_set index {idx} out of bounds on `{cur}`"),
+                        });
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok
+                    && let Some(vt) = require_val(func, *value, val_types, errors)
+                    && *vt != cur
+                {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!(
+                            "field_set value mismatch: target field is `{cur}`, value is `{vt}`"
+                        ),
+                    });
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("field_set local {} out of bounds", local.0),
                 });
             }
         }
@@ -1334,6 +1977,16 @@ impl fmt::Display for IrModule {
         for (i, s) in self.strings.iter().enumerate() {
             writeln!(f, "str @{i} = {s:?}")?;
         }
+        for s in &self.structs {
+            write!(f, "struct #{} {} {{ ", s.id.0, s.name)?;
+            for (i, (fname, fty)) in s.fields.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{fname}: {fty}")?;
+            }
+            writeln!(f, " }}")?;
+        }
         for func in &self.functions {
             write!(f, "fn @{}(", func.name)?;
             for (i, (pn, pt)) in func.params.iter().enumerate() {
@@ -1399,6 +2052,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout] {
             ir_version: VELO_IR_VERSION,
             name: "bad".into(),
             strings: vec![],
+            structs: vec![],
             entry: Some(FuncId(0)),
             functions: vec![IrFunction {
                 id: FuncId(0),

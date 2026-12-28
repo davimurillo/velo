@@ -136,6 +136,7 @@ mod tests {
             ir_version: VELO_IR_VERSION,
             name: "fold".into(),
             strings: vec![],
+            structs: vec![],
             entry: Some(FuncId(0)),
             functions: vec![IrFunction {
                 id: FuncId(0),

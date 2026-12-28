@@ -35,7 +35,7 @@ fn at_01_velo_doctor_reports_toolchain_and_abi() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("velo 0.1.0"));
-    assert!(stdout.contains("0x00000100"));
+    assert!(stdout.contains("0x00000200"));
     assert!(stdout.contains("wasmtime"));
 }
 
@@ -117,6 +117,7 @@ fn at_13_velo_ir_verifier_rejects_corrupted_ir() {
         ir_version: (9, 9, 9),
         name: "bad_ver".into(),
         strings: vec![],
+        structs: vec![],
         functions: vec![],
         entry: None,
     };

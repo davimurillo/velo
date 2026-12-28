@@ -1,14 +1,14 @@
-//! VELO Runtime ABI contract definitions (VELO-SPEC-007).
+//! VELO Runtime ABI contract definitions (VELO-SPEC-007, VELO-ADR-006).
 //!
 //! Versioned ABI constants shared between the compiler codegen and modular runtime.
 
 #![no_std]
 
-/// Major ABI version for VELO 0.1.
+/// Major ABI version for VELO 0.2.
 pub const VELO_ABI_MAJOR: u16 = 0;
-/// Minor ABI version for VELO 0.1.
-pub const VELO_ABI_MINOR: u16 = 1;
-/// Patch ABI version for VELO 0.1.
+/// Minor ABI version for VELO 0.2.
+pub const VELO_ABI_MINOR: u16 = 2;
+/// Patch ABI version for VELO 0.2.
 pub const VELO_ABI_PATCH: u16 = 0;
 
 /// Packed ABI version integer: `(major << 16) | (minor << 8) | patch`.
@@ -16,6 +16,7 @@ pub const VELO_ABI_VERSION: u32 =
     ((VELO_ABI_MAJOR as u32) << 16) | ((VELO_ABI_MINOR as u32) << 8) | (VELO_ABI_PATCH as u32);
 
 /// Stable ABI status codes returned across runtime boundaries.
+/// Codes `0..=8` are frozen from `VELO_ABI_V0_1`; new codes are strictly additive.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbiStatus {
@@ -28,6 +29,7 @@ pub enum AbiStatus {
     CurrencyMismatch = 6,
     AssertionFailed = 7,
     IoError = 8,
+    IndexOutOfBounds = 9,
 }
 
 #[cfg(test)]
@@ -35,7 +37,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn abi_version_is_v0_1_0() {
-        assert_eq!(VELO_ABI_VERSION, 0x0000_0100);
+    fn abi_version_is_v0_2_0_and_preserves_v0_1_codes() {
+        assert_eq!(VELO_ABI_VERSION, 0x0000_0200);
+        assert_eq!(AbiStatus::Ok as u32, 0);
+        assert_eq!(AbiStatus::IoError as u32, 8);
+        assert_eq!(AbiStatus::IndexOutOfBounds as u32, 9);
     }
 }
