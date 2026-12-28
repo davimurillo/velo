@@ -36,6 +36,10 @@ path = "semantics/effects_and_profiles_acceptance.rs"
 name = "backend_parity"
 path = "integration/backend_parity.rs"
 
+[[test]]
+name = "toolchain_acceptance"
+path = "integration/toolchain_v0_1_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

@@ -13,6 +13,8 @@ velo-driver = { path = "../driver" }
 velo-diagnostics = { path = "../diagnostics" }
 velo-optimizer = { path = "../optimizer" }
 velo-rt-abi = { path = "../../runtime/abi" }
+velo-vpm = { path = "../../vpm" }
+velo-fmt = { path = "../../tools/velo-fmt" }
 
 [lints]
 workspace = true

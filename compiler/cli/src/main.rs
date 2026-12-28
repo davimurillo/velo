@@ -1,16 +1,19 @@
-//! `velo` toolchain CLI entry point (VELO-SPEC-007).
+//! `velo` toolchain CLI entry point (VELO-SPEC-007, VELO-SPEC-009).
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use velo_diagnostics::DiagnosticPolicy;
 use velo_driver::{
     CompileOptions, CompileTarget, DiagnosticFormat, Profile, check_source, compile_source,
-    find_clang, find_native_runtime_lib, find_wasmtime, link_llvm_ir_to_native, run_wasm_sandboxed,
+    find_clang, find_native_runtime_lib, find_wasmtime, link_llvm_ir_to_native, run_velo_tests,
+    run_wasm_sandboxed,
 };
+use velo_fmt::format_source;
 use velo_optimizer::OptLevel;
 use velo_rt_abi::{VELO_ABI_MAJOR, VELO_ABI_MINOR, VELO_ABI_PATCH, VELO_ABI_VERSION};
+use velo_vpm::{VeloManifest, init_existing_dir, scaffold_new_project};
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -31,9 +34,13 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "doctor" => cmd_doctor(),
+        "new" => cmd_new(&args[1..]),
+        "init" => cmd_init(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "build" => cmd_build(&args[1..]),
         "run" => cmd_run(&args[1..]),
+        "test" => cmd_test(&args[1..]),
+        "fmt" => cmd_fmt(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`");
             print_usage();
@@ -50,21 +57,26 @@ fn print_usage() {
          \tvelo <COMMAND> [OPTIONS]\n\
          \n\
          COMMANDS:\n\
-         \tcheck <file.velo>   Type-check, ownership-check, and verify Default-Deny effects\n\
-         \tbuild <file.velo>   Compile to WebAssembly/WASI (.wasm) or native binary (--target native)\n\
-         \trun   <file.velo>   Compile and execute (WASI sandbox by default, or --target native)\n\
+         \tnew   <name>        Create a new VELO project with velo.toml, src/, and tests/\n\
+         \tinit  [name]        Initialize a VELO project in the current directory\n\
+         \tcheck [file.velo]   Type-check, ownership-check, and verify Default-Deny effects\n\
+         \tbuild [file.velo]   Compile to WebAssembly/WASI (.wasm) or native binary (--target native)\n\
+         \trun   [file.velo]   Compile and execute (WASI sandbox by default, or --target native)\n\
+         \ttest  [path]        Discover and execute `fn test_*()` suites\n\
+         \tfmt   <path>        Format `.velo` files canonically (use `--check` for CI)\n\
          \tdoctor              Inspect toolchain, ABI, backends, and active verifiers\n\
          \n\
          OPTIONS:\n\
          \t-o <path>                    Output path for `build`\n\
-         \t--target <wasm32-wasi|native> Backend target (default: wasm32-wasi)\n\
-         \t--profile <easy|pro|systems> Language profile (default: easy)\n\
+         \t--target <wasm32-wasi|native> Backend target (default: wasm32-wasi or velo.toml)\n\
+         \t--profile <easy|pro|systems> Language profile (default: easy or velo.toml)\n\
          \t--emit-ir                    Print verified VELO IR to stdout\n\
          \t--emit-llvm                  Print generated LLVM IR (.ll) to stdout\n\
          \t--opt-level <0|1>            Optimization level (default: 1)\n\
          \t--deny unused-result         Elevate W0101 unused Result warnings to errors\n\
          \t--deny warnings              Elevate all warnings to errors\n\
-         \t--format <text|json>         Diagnostic output format (default: text)"
+         \t--format <text|json>         Diagnostic output format (default: text)\n\
+         \t--check                      Check formatting without writing (`fmt`)"
     );
 }
 
@@ -77,6 +89,7 @@ fn cmd_doctor() -> ExitCode {
     println!("  decimal engine:  native 128-bit base-10 exact (38 digits, 6 rounding modes, zero f64)");
     println!("  active backends: wasm32-wasi (Default-Deny WASI sandbox), native (LLVM IR -> machine code)");
     println!("  active profiles: easy, pro, systems");
+    println!("  active tools:    check, build, run, test, fmt, new, init, vpm (velo.toml + SHA-256)");
     println!("  active checks:   lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, ir-verifier, ownership-cfg, effects-default-deny");
 
     let mut ok = true;
@@ -115,22 +128,98 @@ fn cmd_doctor() -> ExitCode {
     }
 }
 
+fn cmd_new(args: &[String]) -> ExitCode {
+    let Some(name) = args.first() else {
+        eprintln!("error: expected project name (`velo new <name>`)");
+        return ExitCode::from(2);
+    };
+    let dest = PathBuf::from(name);
+    match scaffold_new_project(&dest, name) {
+        Ok(dir) => {
+            println!("created VELO project `{name}` at {}", dir.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_init(args: &[String]) -> ExitCode {
+    let cwd = match env::current_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: cannot determine current directory: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let name = args.first().cloned().unwrap_or_else(|| {
+        cwd.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("velo_app")
+            .to_ascii_lowercase()
+            .replace(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-', "_")
+    });
+    match init_existing_dir(&cwd, &name) {
+        Ok(manifest) => {
+            println!(
+                "initialized VELO project `{}` v{} (sha256: {})",
+                manifest.name,
+                manifest.version,
+                manifest.manifest_sha256()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn load_cwd_manifest() -> Option<VeloManifest> {
+    let path = Path::new("velo.toml");
+    if path.exists() {
+        VeloManifest::from_file(path).ok()
+    } else {
+        None
+    }
+}
+
 struct ParsedArgs {
-    file: PathBuf,
+    file: Option<PathBuf>,
     output: Option<PathBuf>,
     emit_ir: bool,
     emit_llvm: bool,
+    check_only: bool,
     format: DiagnosticFormat,
     options: CompileOptions,
 }
 
 fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
+    let manifest = load_cwd_manifest();
+    let mut options = CompileOptions::default();
+
+    // Seed defaults from `velo.toml` if present in CWD; explicit CLI flags override them
+    if let Some(m) = &manifest {
+        if let Some(p) = Profile::parse(&m.profile) {
+            options.profile = p;
+        }
+        options.target = match m.target.as_str() {
+            "native" => CompileTarget::LlvmNative,
+            _ => CompileTarget::Wasm32Wasi,
+        };
+        options.policy.deny_unused_result = m.deny_unused_result;
+        options.policy.deny_warnings = m.deny_warnings;
+    }
+
     let mut file: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut emit_ir = false;
     let mut emit_llvm = false;
+    let mut check_only = false;
     let mut format = DiagnosticFormat::Text;
-    let mut options = CompileOptions::default();
 
     let mut i = 0;
     while i < args.len() {
@@ -146,14 +235,19 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
                 options.target = match tgt.as_str() {
                     "wasm32-wasi" | "wasm" => CompileTarget::Wasm32Wasi,
                     "native" | "llvm" => CompileTarget::LlvmNative,
-                    _ => return Err(format!("unknown target `{tgt}` (use `wasm32-wasi` or `native`)")),
+                    _ => {
+                        return Err(format!(
+                            "unknown target `{tgt}` (use `wasm32-wasi` or `native`)"
+                        ));
+                    }
                 };
             }
             "--profile" => {
                 i += 1;
                 let prof = args.get(i).ok_or("missing value after `--profile`")?;
-                options.profile = Profile::parse(prof)
-                    .ok_or_else(|| format!("unknown profile `{prof}` (use `easy`, `pro`, or `systems`)"))?;
+                options.profile = Profile::parse(prof).ok_or_else(|| {
+                    format!("unknown profile `{prof}` (use `easy`, `pro`, or `systems`)")
+                })?;
             }
             "--emit-ir" => {
                 emit_ir = true;
@@ -161,6 +255,9 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
             "--emit-llvm" => {
                 emit_llvm = true;
                 options.target = CompileTarget::LlvmNative;
+            }
+            "--check" => {
+                check_only = true;
             }
             "--opt-level" => {
                 i += 1;
@@ -204,7 +301,7 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
             }
             arg => {
                 if file.is_some() {
-                    return Err(format!("unexpected extra input file `{arg}`"));
+                    return Err(format!("unexpected extra input path `{arg}`"));
                 }
                 file = Some(PathBuf::from(arg));
             }
@@ -212,15 +309,25 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
         i += 1;
     }
 
-    let file = file.ok_or("missing input `.velo` source file")?;
     Ok(ParsedArgs {
         file,
         output,
         emit_ir,
         emit_llvm,
+        check_only,
         format,
         options,
     })
+}
+
+fn resolve_entry_file(parsed: &ParsedArgs) -> Result<PathBuf, String> {
+    if let Some(f) = &parsed.file {
+        return Ok(f.clone());
+    }
+    if let Some(m) = load_cwd_manifest() {
+        return Ok(PathBuf::from(m.entry));
+    }
+    Err("missing input `.velo` source file (or run inside a project with `velo.toml`)".to_string())
 }
 
 fn cmd_check(args: &[String]) -> ExitCode {
@@ -231,15 +338,22 @@ fn cmd_check(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match fs::read_to_string(&parsed.file) {
+    let file = match resolve_entry_file(&parsed) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let source = match fs::read_to_string(&file) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: cannot read `{}`: {e}", parsed.file.display());
+            eprintln!("error: cannot read `{}`: {e}", file.display());
             return ExitCode::from(1);
         }
     };
 
-    let result = check_source(parsed.file.display().to_string(), source, parsed.options);
+    let result = check_source(file.display().to_string(), source, parsed.options);
     let rendered = result.render_diagnostics(parsed.format);
     if !rendered.is_empty() && rendered != "[]" {
         eprint!("{rendered}");
@@ -259,15 +373,22 @@ fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match fs::read_to_string(&parsed.file) {
+    let file = match resolve_entry_file(&parsed) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let source = match fs::read_to_string(&file) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: cannot read `{}`: {e}", parsed.file.display());
+            eprintln!("error: cannot read `{}`: {e}", file.display());
             return ExitCode::from(1);
         }
     };
 
-    let result = compile_source(parsed.file.display().to_string(), source, parsed.options);
+    let result = compile_source(file.display().to_string(), source, parsed.options);
     let rendered = result.render_diagnostics(parsed.format);
     if !rendered.is_empty() && rendered != "[]" {
         eprint!("{rendered}");
@@ -287,7 +408,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             };
             let out_path = parsed.output.unwrap_or_else(|| {
-                let mut p = parsed.file.clone();
+                let mut p = file.clone();
                 p.set_extension("wasm");
                 p
             });
@@ -306,7 +427,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
                 print!("{ll}");
             }
             let out_path = parsed.output.unwrap_or_else(|| {
-                let mut p = parsed.file.clone();
+                let mut p = file.clone();
                 p.set_extension("");
                 p
             });
@@ -328,15 +449,22 @@ fn cmd_run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match fs::read_to_string(&parsed.file) {
+    let file = match resolve_entry_file(&parsed) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let source = match fs::read_to_string(&file) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: cannot read `{}`: {e}", parsed.file.display());
+            eprintln!("error: cannot read `{}`: {e}", file.display());
             return ExitCode::from(1);
         }
     };
 
-    let result = compile_source(parsed.file.display().to_string(), source, parsed.options);
+    let result = compile_source(file.display().to_string(), source, parsed.options);
     let rendered = result.render_diagnostics(parsed.format);
     if !rendered.is_empty() && rendered != "[]" {
         eprint!("{rendered}");
@@ -375,6 +503,161 @@ fn cmd_run(args: &[String]) -> ExitCode {
             forward_output(exec_res)
         }
     }
+}
+
+fn cmd_test(args: &[String]) -> ExitCode {
+    let parsed = match parse_compile_args(args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let target_path = parsed.file.unwrap_or_else(|| {
+        if Path::new("tests").is_dir() {
+            PathBuf::from("tests")
+        } else {
+            PathBuf::from(".")
+        }
+    });
+
+    let mut velo_files = Vec::new();
+    if let Err(e) = collect_velo_files(&target_path, &mut velo_files) {
+        eprintln!("error: {e}");
+        return ExitCode::from(1);
+    }
+    velo_files.sort();
+
+    let mut total_passed = 0usize;
+    let mut total_failed = 0usize;
+    let mut had_compile_error = false;
+
+    for file in velo_files {
+        let source = match fs::read_to_string(&file) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: cannot read `{}`: {e}", file.display());
+                return ExitCode::from(1);
+            }
+        };
+        let report = run_velo_tests(file.display().to_string(), source, parsed.options);
+        if let Some(err) = &report.compile_error {
+            had_compile_error = true;
+            eprintln!("COMPILE FAIL {}:\n{err}", report.file);
+            continue;
+        }
+        if report.cases.is_empty() {
+            continue;
+        }
+        println!("running {} test(s) in {}", report.cases.len(), report.file);
+        for case in &report.cases {
+            if case.passed {
+                println!("  test {} ... ok ({:.2} ms)", case.name, case.duration_ms);
+            } else {
+                println!("  test {} ... FAILED ({:.2} ms)", case.name, case.duration_ms);
+                if !case.stderr.is_empty() {
+                    eprintln!("    stderr: {}", case.stderr);
+                }
+            }
+        }
+        total_passed += report.passed_count();
+        total_failed += report.failed_count();
+    }
+
+    println!(
+        "\ntest result: {}. {} passed; {} failed",
+        if total_failed == 0 && !had_compile_error {
+            "ok"
+        } else {
+            "FAILED"
+        },
+        total_passed,
+        total_failed
+    );
+
+    if total_failed == 0 && !had_compile_error {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn cmd_fmt(args: &[String]) -> ExitCode {
+    let parsed = match parse_compile_args(args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let target_path = parsed.file.unwrap_or_else(|| PathBuf::from("."));
+    let mut files = Vec::new();
+    if let Err(e) = collect_velo_files(&target_path, &mut files) {
+        eprintln!("error: {e}");
+        return ExitCode::from(1);
+    }
+    files.sort();
+
+    let mut unformatted = 0usize;
+    for file in files {
+        let src = match fs::read_to_string(&file) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: cannot read `{}`: {e}", file.display());
+                return ExitCode::from(1);
+            }
+        };
+        let formatted = format_source(&src);
+        if formatted != src {
+            if parsed.check_only {
+                println!("needs formatting: {}", file.display());
+                unformatted += 1;
+            } else if let Err(e) = fs::write(&file, formatted) {
+                eprintln!("error: cannot write `{}`: {e}", file.display());
+                return ExitCode::from(1);
+            } else {
+                println!("formatted {}", file.display());
+            }
+        }
+    }
+
+    if parsed.check_only && unformatted > 0 {
+        eprintln!("{unformatted} file(s) need formatting; run `velo fmt`");
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn collect_velo_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if path.is_file() {
+        if path.extension().and_then(|e| e.to_str()) == Some("velo") {
+            out.push(path.to_path_buf());
+        }
+        return Ok(());
+    }
+    if !path.is_dir() {
+        return Err(format!("path does not exist: `{}`", path.display()));
+    }
+    let entries = fs::read_dir(path)
+        .map_err(|e| format!("cannot read directory `{}`: {e}", path.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let p = entry.path();
+        if let Some(name) = p.file_name().and_then(|n| n.to_str())
+            && matches!(name, "target" | ".git" | "node_modules")
+        {
+            continue;
+        }
+        if p.is_dir() {
+            collect_velo_files(&p, out)?;
+        } else if p.extension().and_then(|e| e.to_str()) == Some("velo") {
+            out.push(p);
+        }
+    }
+    Ok(())
 }
 
 fn forward_output(res: Result<std::process::Output, String>) -> ExitCode {
