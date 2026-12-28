@@ -1,25 +1,74 @@
-# VELO — Universal Programming Language (`v0.1.0`)
+# VELO — Universal Programming Language
 
-VELO es un lenguaje de programación independiente, multipropósito, seguro en memoria, determinista y con precisión decimal financiera nativa desde el compilador, la IR y el runtime.
+> 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
+>
+> **Status:** `v0.1.0` Verified · `v0.2.0-dev` in progress (`M7`, `M8`, `M9` `VERIFIED` · `M10–M11` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
-## Capacidades Verificadas en `v0.1.0`
+**VELO** is an independent, general-purpose, memory-safe, deterministic programming language with a **native 128-bit base-10 financial decimal engine** built directly into its compiler, Intermediate Representation (`VELO IR`), and modular runtime (`VELO_ABI_V0_2`).
 
-- **Motor Decimal Financiero Nativo (`#![no_std]`, cero `Float64`):** `0.1 + 0.2 == 0.3` exacto en compilación y ejecución, `Decimal` (38 dígitos base-10), `Decimal<P, S>`, los 6 modos de redondeo (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`), división explícita (`div_exact`, `div_round`), detección estricta de overflow y tipos financieros (`Money<C>`, `DynamicMoney`, `Rate<From, To>`).
-- **Seguridad Semántica y de Memoria:** Inmutabilidad por defecto (`let` vs `let mut`), cero conversiones numéricas implícitas, orden determinista izquierda-a-derecha, `Result<T, E>` con advertencia obligatoria `W0101` + propagación `?` + descarte explícito `discard(...)`, verificador de **Ownership & Borrowing sobre CFG (NLL)** (`E0402–E0404`), y análisis transitivo de **Efectos *Default Deny*** (`E0501`) con perfiles (`easy`, `pro`, `systems`).
-- **Doble Backend Oficial con Paridad Bit-a-Bit:**
-  - `wasm32-wasi` *(por defecto)*: binarios `.wasm` standalone de ~5 KB ejecutados en el sandbox *Default Deny* de Wasmtime.
-  - `native` (`--target native`): emisión de LLVM IR enlazada estáticamente con `velo-rt-ffi` (`VELO_ABI_V0_1` sobre `velo-rt-decimal`).
-- **Toolchain `velo` y base VPM:** `velo new`, `velo init`, `velo check`, `velo build`, `velo run`, `velo test`, `velo fmt`, `velo doctor` y manifiesto `velo.toml` con validación SemVer y hashing SHA-256 (FIPS 180-4).
-- **Cero dependencias externas de terceros** en todo el workspace Rust.
+---
 
-## Inicio Rápido
+## Verified Capabilities (`v0.1.0` → `v0.2.0-dev` M7–M9)
 
-Consulte [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md), el registro auditado [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) y los benchmarks reproducibles en [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
+- **Native Financial Decimal Engine (`#![no_std]`, zero `Float64`):**
+  - Exact base-10 literals by default (`0.1 + 0.2 == 0.3` at compile time and runtime).
+  - `Decimal` (38 significant base-10 digits), fixed `Decimal<P, S>`, all 6 rounding modes (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`), explicit division (`div_exact`, `div_round` — bare `/` is prohibited on decimals), strict overflow detection, and statically checked financial types (`Money<C>`, `Rate<From, To>`).
+- **Domain Types & Exhaustive Pattern Matching (`M7`, `M8`):**
+  - Nominal `struct`s, `impl` blocks (`Self`, associated functions, `self`, `&self`, `&mut self`), typed tuples (`.0`, chained `.0.1`), and inline flat value semantics without hidden aliasing.
+  - Algebraic `enum`s (unit + multi-field payload ADTs), first-class `Option<T>` (`Some`, `None`, `.is_some()`, `.is_none()`, `.unwrap()` with `AbiStatus::UnwrapNone`, `.unwrap_or()`), exhaustive `match` (`E0310` on missing cases, `W0102` on unreachable arms), and exact UTF-8 byte equality (`==` / `!=`) on `String`.
+- **Multi-File Modules, Standard Library & Reproducible VPM (`M9`):**
+  - Explicit `import` syntax (selective `import std::math { abs_dec }`, qualified `import billing::tax`, and aliased `import std::finance as fin`).
+  - Static missing-module (`E0204`), cycle detection (`E0205`), and strict `pub` privacy enforcement (`E0206`).
+  - Pure-VELO `standard_library/core`: [`std::math`](standard_library/core/math.velo) and [`std::finance`](standard_library/core/finance.velo).
+  - `velo.toml` manifest with SemVer + local `path` dependencies and deterministic `velo.lock` verified via FIPS 180-4 SHA-256 (`velo lock [--check]`).
+- **Memory Safety & Default-Deny Effects:**
+  - Immutable by default (`let` vs `let mut`), zero implicit numeric conversions (`E0302`), strict left-to-right evaluation order, mandatory `Result<T, E>` handling (`W0101` + `?` early-return propagation + explicit `discard(...)`).
+  - CFG-based **Ownership & Borrowing Checker with NLL** (`E0402–E0404`) covering primitives, structs, enums, fields, and methods.
+  - Transitive **Default-Deny Effect Analyzer** (`E0501–E0502`) across functions, methods, and modules, with profiles (`easy`, `pro`, `systems`).
+- **Dual Official Backends with Bit-for-Bit Parity:**
+  - `wasm32-wasi` *(default)*: standalone ~5 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` exports ready for browser HTML/JS (see [`examples/web/`](examples/web/index.html)).
+  - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_2` `0x0000_0200` over `#![no_std]` `velo-rt-decimal`).
+- **Zero Third-Party Rust Crates** across all 24 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **77/77** workspace tests passing, 0 Clippy warnings).
+
+---
+
+## Documentation Index
+
+| Document | English | Español |
+|---|---|---|
+| Getting Started & CLI Guide | [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) | [`docs/GETTING_STARTED.es.md`](docs/GETTING_STARTED.es.md) |
+| Language Tour (`v0.2.0-dev`) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) |
+| Changelog (`v0.1.0` → `v0.2.0-dev`) | [`CHANGELOG.md`](CHANGELOG.md) | [`CHANGELOG.es.md`](CHANGELOG.es.md) |
+| Reproducible Benchmarks | [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) | [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md) |
+| Audited Specification Registry | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
+
+---
+
+## Quick Start
 
 ```zsh
+# Build the VELO compiler CLI and native FFI runtime library
 cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo doctor
+
+# Run verified reference examples (Default-Deny WASM/WASI sandbox)
 ./target/debug/velo run examples/hello.velo
 ./target/debug/velo run examples/decimal_exact.velo
-./target/debug/velo run --target native examples/ownership_and_try.velo
+./target/debug/velo run examples/structs_and_impl.velo
+./target/debug/velo run examples/enums_and_match.velo
+./target/debug/velo run examples/stdlib_finance.velo
+
+# Run the exact same programs natively via LLVM
+./target/debug/velo run --target native examples/structs_and_impl.velo
+./target/debug/velo run --target native examples/enums_and_match.velo
+./target/debug/velo run --target native examples/stdlib_finance.velo
+```
+
+### Browser HTML + WebAssembly Demo
+
+Open [`examples/web/index.html`](examples/web/index.html) directly or serve it locally:
+
+```zsh
+python3 -m http.server 8080 --directory examples/web
+# Open http://localhost:8080
 ```

@@ -1,0 +1,40 @@
+# Registro de Cambios — VELO Universal Programming Language
+
+> 🌐 **Idioma / Language:** [English (`CHANGELOG.md`)](CHANGELOG.md) | **Español**
+
+---
+
+## `v0.2.0-dev` (En progreso en `feature/VELO-02`)
+
+### M9 — Módulos Multi-Archivo, `standard_library/core` y `velo.lock` (`VELO-SPEC-012`)
+- Se añadió la sintaxis `import`: selectiva (`import std::math { abs_dec }`), calificada (`import billing::tax`) y con alias (`import std::finance as fin`).
+- Se implementó `ModuleLoader` multi-archivo y enlazador AST sin colisiones preservando los `FileId`/`Span` originales de cada archivo en los diagnósticos.
+- Se añadieron diagnósticos estáticos de módulos: módulo faltante (`E0204`), detección de ciclos (`E0205`), privacidad estricta `pub` (`E0206`) y verificación transitiva de efectos *Default Deny* entre módulos (`E0501`).
+- Se creó la primera biblioteca estándar en VELO puro bajo `standard_library/core`: `std::math` y `std::finance`.
+- Se añadieron dependencias locales `path` en `velo.toml`, generación y verificación de `velo.lock` con SHA-256 (`velo lock [--check]`) y soporte multi-archivo en `velo check/build/run/test`.
+- Verificado con `AT-16a..c`, `examples/stdlib_finance.velo` y paridad bit-a-bit WASM/LLVM (77/77 pruebas en verde).
+
+### M8 — Enums Algebraicos (ADTs), `Option<T>` de Primera Clase y `match` Exhaustivo (`VELO-SPEC-011`)
+- Se implementaron declaraciones `enum` con variantes unitarias y con múltiples payloads, bloques `impl Enum` y detección de recursión mutua struct↔enum (`E0311`).
+- Se implementó `Option<T>` ejecutable (`Some`, `None`, `.is_some()`, `.is_none()`, `.unwrap()` con `AbiStatus::UnwrapNone = 10` y `.unwrap_or()`).
+- Se implementó `match` sobre `enum`, `Option<T>`, `Result<T, E>`, `Bool`, `Int*` y `String` con verificación obligatoria de exhaustividad (`E0310`) y advertencias de brazos inalcanzables (`W0102`).
+- Se implementó igualdad UTF-8 exacta (`==` / `!=`) sobre `String` (prestando operandos sin moverlos) tanto en WASM (`str_eq`) como en LLVM (`velo_abi_v0_2_str_eq`).
+- Se actualizó `find_native_runtime_lib` para elegir siempre el `libvelo_rt_ffi.a` más reciente.
+- Verificado con `AT-15a..d` y `examples/enums_and_match.velo`.
+
+### M7 — `struct` Nominales, `impl`, Tuplas, Licencia Dual y `VELO_ABI_V0_2` (`VELO-ADR-006`, `VELO-SPEC-010`)
+- Se unificó la licencia del repositorio y workspace bajo licencia dual **`MIT OR Apache-2.0`** (`VELO-ADR-006`).
+- Se evolucionó aditivamente la ABI a **`VELO_ABI_V0_2` (`0x0000_0200`)** conservando `AbiStatus 0..=8` y reservando `IndexOutOfBounds = 9`.
+- Se implementaron `struct` nominales, literales con shorthand y evaluación estricta izquierda-a-derecha, lectura/mutación de campos anidados, encadenamiento multilínea `.metodo()`, bloques `impl` (`Self`, funciones asociadas, `self`, `&self`, `&mut self`) y tuplas tipadas (`.0`, `.0.1`).
+- Se implementó semántica de valor plana inline y mutación in-place vía `&mut` en ambos backends (WASM `mem_copy`/`mem_clone` y LLVM `%VeloStruct_*` + `Result` genérico `{ i32, i32, T }`), además de reglas Copy/Move estructurales y diagnósticos `E0309`/`E0311`/`E0312`.
+- Verificado con `AT-14a..d` y `examples/structs_and_impl.velo`.
+
+---
+
+## `v0.1.0` (Línea Base Verificada en `main`)
+
+- **Interoperabilidad WebAssembly en Navegador:** Exportación automática de `pub fn` en binarios `.wasm` y calculadora financiera HTML+WASM [`examples/web/`](examples/web/index.html) (`invoice.velo` → `invoice.wasm` de 5.7 KB, funcional por HTTP y directamente vía `file://`).
+- **M6 (`VELO-SPEC-009`):** `velo new`, `velo init`, corredor nativo `velo test`, formateador canónico idempotente `velo fmt [--check]` y VPM `velo.toml` + SHA-256 FIPS 180-4.
+- **M5 (`VELO-SPEC-008`):** Analizador transitivo de efectos *Default Deny* (`E0501`, `E0502`), perfiles (`easy`, `pro`, `systems`) y backend nativo oficial LLVM IR (`--target native`, `--emit-llvm`) con paridad bit-a-bit respecto a WASM.
+- **M4 (`VELO-SPEC-008`):** Verificador de Ownership y Borrowing sobre CFG con NLL (`E0402–E0404`) y propagación real de `?` sobre `Result<T, E>`.
+- **M0–M3 (`VELO-ADR-001..005`, `VELO-SPEC-001..007`):** Compilador bootstrap en Rust sin dependencias externas, motor decimal financiero `#![no_std]` de 128 bits base-10, `VELO IR` + verificador obligatorio, constant folding exacto, backend WASM/WASI sin dependencias y benchmarks reproducibles.

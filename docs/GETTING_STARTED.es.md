@@ -1,0 +1,122 @@
+# Guía de Inicio Rápido — VELO (`v0.2.0-dev`)
+
+> 🌐 **Idioma / Language:** [English (`GETTING_STARTED.md`)](GETTING_STARTED.md) | **Español**
+
+---
+
+## 1. Requisitos del entorno
+
+- **Compilar el toolchain desde fuente:** Rust estable (`rustc` / `cargo`, fijado en [`rust-toolchain.toml`](../rust-toolchain.toml)).
+- **Backend de ejecución por defecto (sandbox WebAssembly/WASI):** `wasmtime`.
+- **Backend nativo LLVM (`--target native`):** `clang` (LLVM) y la biblioteca estática `velo-rt-ffi` (`cargo build -p velo-rt-ffi`).
+
+Verifica tu entorno local en cualquier momento con:
+
+```zsh
+cargo build --bin velo && cargo build -p velo-rt-ffi
+./target/debug/velo doctor
+```
+
+ABI esperada reportada por `velo doctor`: **`v0.2.0` (`0x00000200`)**.
+
+---
+
+## 2. Crear, Verificar, Ejecutar, Probar, Formatear y Bloquear un Proyecto VELO
+
+```zsh
+./target/debug/velo new mi_app
+cd mi_app
+
+# Verificar tipos, decimales, ownership CFG y efectos Default Deny
+../target/debug/velo check
+
+# Ejecutar en el sandbox WebAssembly/WASI (Default Deny)
+../target/debug/velo run
+
+# Descubrir y ejecutar pruebas nativas `fn test_*()` (soporta imports multi-archivo)
+../target/debug/velo test
+
+# Formatear código canónicamente (o validar en CI con `--check`)
+../target/debug/velo fmt --check
+
+# Generar y verificar el lockfile determinista `velo.lock` (SHA-256 FIPS 180-4)
+../target/debug/velo lock
+../target/debug/velo lock --check
+```
+
+---
+
+## 3. Módulos Multi-Archivo, Biblioteca Estándar y Dependencias Locales
+
+VELO resuelve sentencias `import` automáticamente entre `standard_library/core`, archivos locales bajo `src/` y dependencias locales `path` declaradas en `velo.toml`:
+
+```toml
+# velo.toml
+[package]
+name = "invoice_app"
+version = "0.2.0"
+profile = "easy"
+
+[build]
+target = "wasm32-wasi"
+entry = "src/main.velo"
+
+[dependencies]
+fx_kit = { path = "../fx_kit" }
+```
+
+```velo
+import std::math { abs_dec, clamp_dec }
+import std::finance as fin
+import fx_kit { usd_to_pen }
+```
+
+- Toda declaración es **privada por defecto**; marca ítems con `pub` para exportarlos entre módulos (`E0206` rechaza acceso a privados, `E0205` detecta ciclos, `E0204` reporta módulos inexistentes).
+
+---
+
+## 4. Compilación Nativa con LLVM (`--target native`)
+
+```zsh
+# Compilar y ejecutar en modo nativo (arm64 Mach-O en Apple Silicon)
+./target/debug/velo run --target native examples/structs_and_impl.velo
+./target/debug/velo run --target native examples/enums_and_match.velo
+./target/debug/velo run --target native examples/stdlib_finance.velo
+
+# Generar binario nativo standalone e inspeccionar la LLVM IR
+./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
+./hello_native
+```
+
+---
+
+## 5. Integración HTML + WebAssembly en el Navegador
+
+Toda función top-level marcada con `pub fn` se exporta automáticamente en el binario `.wasm`:
+
+```zsh
+./target/debug/velo build examples/web/invoice.velo -o examples/web/invoice.wasm
+python3 -m http.server 8080 --directory examples/web
+# Abrir http://localhost:8080 (o abrir examples/web/index.html directamente)
+```
+
+---
+
+## 6. Perfiles del lenguaje (`--profile`)
+
+- `easy` *(por defecto)*: ergonomía general; prohíbe efectos de bajo nivel `hw.*` y `sys.unsafe` (`E0502`).
+- `pro`: eleva automáticamente las advertencias de `Result` sin gestionar (`W0101`) a error (`--deny unused-result`).
+- `systems`: habilita efectos de bajo nivel (`hw.mmio`, `sys.unsafe`) manteniendo todas las verificaciones de tipos, decimales y memoria.
+
+---
+
+## 7. Pruebas de Regresión y Benchmarks Reproducibles
+
+```zsh
+# Suite completa: compilador, runtime, ownership, efectos, módulos, paridad WASM/LLVM y VPM (77 pruebas)
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Benchmarks reproducibles contra C, Rust, Bun, Python y Node.js
+python3 benchmarks/run_benchmarks.py
+```
