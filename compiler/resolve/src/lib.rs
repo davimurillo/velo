@@ -1,0 +1,396 @@
+//! Name and scope resolution for VELO (VELO-SPEC-003, VELO-SPEC-007).
+
+use std::collections::HashMap;
+use velo_ast::*;
+use velo_diagnostics::{Diagnostic, DiagnosticBag};
+use velo_span::Span;
+
+/// Unique resolved symbol identifier within a compilation unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SymbolId(pub u32);
+
+/// Classification of a resolved symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolKind {
+    Function,
+    Param,
+    Local { mutable: bool },
+    Struct,
+    Enum,
+    Const,
+    TypeAlias,
+    Builtin,
+}
+
+#[derive(Debug, Clone)]
+pub struct SymbolInfo {
+    pub id: SymbolId,
+    pub name: String,
+    pub kind: SymbolKind,
+    pub span: Span,
+}
+
+/// Resolution table produced by [`resolve_program`].
+#[derive(Debug, Default, Clone)]
+pub struct Resolution {
+    pub symbols: Vec<SymbolInfo>,
+    /// Maps declaration or reference AST `NodeId` to its resolved `SymbolId`.
+    pub node_symbols: HashMap<NodeId, SymbolId>,
+    /// Top-level items by name.
+    pub top_level: HashMap<String, SymbolId>,
+}
+
+impl Resolution {
+    pub fn symbol(&self, id: SymbolId) -> &SymbolInfo {
+        &self.symbols[id.0 as usize]
+    }
+
+    pub fn lookup_node(&self, node: NodeId) -> Option<&SymbolInfo> {
+        self.node_symbols.get(&node).map(|&id| self.symbol(id))
+    }
+}
+
+/// Performs lexical name and scope resolution on a parsed [`Program`].
+pub fn resolve_program(program: &Program, diags: &mut DiagnosticBag) -> Resolution {
+    let mut resolver = Resolver {
+        res: Resolution::default(),
+        scopes: Vec::new(),
+        diags,
+    };
+    resolver.resolve(program);
+    resolver.res
+}
+
+struct Resolver<'a> {
+    res: Resolution,
+    scopes: Vec<HashMap<String, SymbolId>>,
+    diags: &'a mut DiagnosticBag,
+}
+
+const PRELUDE_VALUES: &[&str] = &[
+    "print",
+    "println",
+    "Ok",
+    "Err",
+    "Some",
+    "None",
+    "Decimal",
+    "BigDecimal",
+    "Money",
+    "DynamicMoney",
+    "Rate",
+    "Percentage",
+    "RoundingMode",
+    "DecimalError",
+    "Error",
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "Float32",
+    "Float64",
+    "Bool",
+    "String",
+    "Unit",
+    "Never",
+    "USD",
+    "EUR",
+    "PEN",
+    "GBP",
+    "JPY",
+];
+
+impl<'a> Resolver<'a> {
+    fn alloc_symbol(&mut self, name: String, kind: SymbolKind, span: Span) -> SymbolId {
+        let id = SymbolId(self.res.symbols.len() as u32);
+        self.res.symbols.push(SymbolInfo {
+            id,
+            name,
+            kind,
+            span,
+        });
+        id
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn define_in_current_scope(
+        &mut self,
+        name: String,
+        kind: SymbolKind,
+        span: Span,
+        allow_shadow: bool,
+    ) -> SymbolId {
+        if !allow_shadow
+            && let Some(existing_id) = self.scopes.last().and_then(|s| s.get(&name)).copied()
+        {
+            let prev_span = self.res.symbol(existing_id).span;
+            self.diags.push(
+                Diagnostic::error(
+                    "E0202",
+                    format!("duplicate definition of `{name}` in the same scope"),
+                    span,
+                )
+                .with_label(prev_span, "previously defined here"),
+            );
+            return existing_id;
+        }
+        let id = self.alloc_symbol(name.clone(), kind, span);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name, id);
+        }
+        id
+    }
+
+    fn lookup(&self, name: &str) -> Option<SymbolId> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(&id) = scope.get(name) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    fn resolve(&mut self, program: &Program) {
+        // Scope 0: prelude builtins
+        self.push_scope();
+        for &builtin in PRELUDE_VALUES {
+            let id = self.alloc_symbol(builtin.to_string(), SymbolKind::Builtin, Span::DUMMY);
+            self.scopes[0].insert(builtin.to_string(), id);
+        }
+
+        // Scope 1: module top-level declarations (two-pass for mutual recursion)
+        self.push_scope();
+        for item in &program.items {
+            match item {
+                Item::Function(f) => {
+                    let id = self.define_in_current_scope(
+                        f.name.name.clone(),
+                        SymbolKind::Function,
+                        f.name.span,
+                        false,
+                    );
+                    self.res.node_symbols.insert(f.id, id);
+                    self.res.top_level.insert(f.name.name.clone(), id);
+                }
+                Item::Struct(s) => {
+                    let id = self.define_in_current_scope(
+                        s.name.name.clone(),
+                        SymbolKind::Struct,
+                        s.name.span,
+                        false,
+                    );
+                    self.res.node_symbols.insert(s.id, id);
+                    self.res.top_level.insert(s.name.name.clone(), id);
+                }
+                Item::Enum(e) => {
+                    let id = self.define_in_current_scope(
+                        e.name.name.clone(),
+                        SymbolKind::Enum,
+                        e.name.span,
+                        false,
+                    );
+                    self.res.node_symbols.insert(e.id, id);
+                    self.res.top_level.insert(e.name.name.clone(), id);
+                }
+                Item::Const(c) => {
+                    let id = self.define_in_current_scope(
+                        c.name.name.clone(),
+                        SymbolKind::Const,
+                        c.name.span,
+                        false,
+                    );
+                    self.res.node_symbols.insert(c.id, id);
+                    self.res.top_level.insert(c.name.name.clone(), id);
+                }
+                Item::TypeAlias(t) => {
+                    let id = self.define_in_current_scope(
+                        t.name.name.clone(),
+                        SymbolKind::TypeAlias,
+                        t.name.span,
+                        false,
+                    );
+                    self.res.node_symbols.insert(t.id, id);
+                    self.res.top_level.insert(t.name.name.clone(), id);
+                }
+            }
+        }
+
+        // Second pass: resolve function bodies and constants
+        for item in &program.items {
+            match item {
+                Item::Function(f) => self.resolve_function(f),
+                Item::Const(c) => self.resolve_expr(&c.value),
+                _ => {}
+            }
+        }
+
+        self.pop_scope();
+        self.pop_scope();
+    }
+
+    fn resolve_function(&mut self, func: &FunctionDecl) {
+        self.push_scope();
+        for param in &func.params {
+            let id = self.define_in_current_scope(
+                param.name.name.clone(),
+                SymbolKind::Param,
+                param.name.span,
+                false,
+            );
+            self.res.node_symbols.insert(param.id, id);
+        }
+        self.resolve_block(&func.body);
+        self.pop_scope();
+    }
+
+    fn resolve_block(&mut self, block: &Block) {
+        self.push_scope();
+        for stmt in &block.stmts {
+            self.resolve_stmt(stmt);
+        }
+        if let Some(tail) = &block.tail {
+            self.resolve_expr(tail);
+        }
+        self.pop_scope();
+    }
+
+    fn resolve_stmt(&mut self, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Let {
+                mutable,
+                name,
+                init,
+                ..
+            } => {
+                // Evaluate initializer BEFORE introducing the new binding
+                self.resolve_expr(init);
+                if let Some(ident) = name {
+                    let id = self.define_in_current_scope(
+                        ident.name.clone(),
+                        SymbolKind::Local { mutable: *mutable },
+                        ident.span,
+                        true,
+                    );
+                    self.res.node_symbols.insert(stmt.id, id);
+                }
+            }
+            StmtKind::Assign { target, value } => {
+                self.resolve_expr(value);
+                if let Some(id) = self.lookup(&target.name) {
+                    self.res.node_symbols.insert(stmt.id, id);
+                } else {
+                    self.diags.push(Diagnostic::error(
+                        "E0201",
+                        format!("undefined variable `{}`", target.name),
+                        target.span,
+                    ));
+                }
+            }
+            StmtKind::Return(expr) => {
+                if let Some(e) = expr {
+                    self.resolve_expr(e);
+                }
+            }
+            StmtKind::Discard(expr) | StmtKind::Expr(expr) => {
+                self.resolve_expr(expr);
+            }
+            StmtKind::Assert { cond, message } => {
+                self.resolve_expr(cond);
+                if let Some(m) = message {
+                    self.resolve_expr(m);
+                }
+            }
+            StmtKind::While { cond, body } => {
+                self.resolve_expr(cond);
+                self.resolve_block(body);
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+
+    fn resolve_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Literal(_) | ExprKind::Error => {}
+            ExprKind::Path { segments, .. } => {
+                if let Some(first) = segments.first() {
+                    if let Some(id) = self.lookup(&first.name) {
+                        self.res.node_symbols.insert(expr.id, id);
+                    } else {
+                        self.diags.push(Diagnostic::error(
+                            "E0201",
+                            format!("undefined identifier `{}`", first.name),
+                            first.span,
+                        ));
+                    }
+                }
+            }
+            ExprKind::Unary { operand, .. } => self.resolve_expr(operand),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.resolve_expr(lhs);
+                self.resolve_expr(rhs);
+            }
+            ExprKind::Call { callee, args } => {
+                self.resolve_expr(callee);
+                for arg in args {
+                    self.resolve_expr(arg);
+                }
+            }
+            ExprKind::MethodCall { receiver, args, .. } => {
+                self.resolve_expr(receiver);
+                for arg in args {
+                    self.resolve_expr(arg);
+                }
+            }
+            ExprKind::Field { receiver, .. } => self.resolve_expr(receiver),
+            ExprKind::Cast { expr: inner, .. } | ExprKind::Try(inner) => self.resolve_expr(inner),
+            ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                self.resolve_expr(cond);
+                self.resolve_block(then_branch);
+                if let Some(eb) = else_branch {
+                    self.resolve_expr(eb);
+                }
+            }
+            ExprKind::Block(b) => self.resolve_block(b),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use velo_lexer::lex;
+    use velo_parser::parse;
+    use velo_span::FileId;
+
+    #[test]
+    fn detects_undefined_identifier_and_duplicate_function() {
+        let src = r#"
+fn foo() -> Unit {
+    let x = unknown_var
+}
+fn foo() -> Unit {}
+"#;
+        let mut diags = DiagnosticBag::default();
+        let tokens = lex(FileId(0), src, &mut diags);
+        let prog = parse(&tokens, &mut diags);
+        let _ = resolve_program(&prog, &mut diags);
+        let codes: Vec<&str> = diags.items().iter().map(|d| d.code).collect();
+        assert!(codes.contains(&"E0201"));
+        assert!(codes.contains(&"E0202"));
+    }
+}

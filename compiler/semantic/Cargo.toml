@@ -1,0 +1,20 @@
+[package]
+name = "velo-semantic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+velo-span = { path = "../span" }
+velo-diagnostics = { path = "../diagnostics" }
+velo-ast = { path = "../ast" }
+velo-resolve = { path = "../resolve" }
+velo-types = { path = "../types" }
+velo-rt-decimal = { path = "../../runtime/decimal" }
+
+[dev-dependencies]
+velo-lexer = { path = "../lexer" }
+velo-parser = { path = "../parser" }
+
+[lints]
+workspace = true

@@ -1,0 +1,9 @@
+// VELO Reference Example 1 — First Executable Program (Paso 4)
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let message = "Hello from VELO"
+
+    print(message)
+
+    return Ok(())
+}

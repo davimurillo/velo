@@ -1,0 +1,22 @@
+[package]
+name = "velo-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+velo-span = { path = "../span" }
+velo-ast = { path = "../ast" }
+velo-resolve = { path = "../resolve" }
+velo-types = { path = "../types" }
+velo-semantic = { path = "../semantic" }
+velo-rt-abi = { path = "../../runtime/abi" }
+velo-rt-decimal = { path = "../../runtime/decimal" }
+
+[dev-dependencies]
+velo-diagnostics = { path = "../diagnostics" }
+velo-lexer = { path = "../lexer" }
+velo-parser = { path = "../parser" }
+
+[lints]
+workspace = true

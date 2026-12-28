@@ -1,0 +1,16 @@
+// VELO Reference Example 3 — Financial Types Safety (Money<C> & Rate<From, To>)
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let price = Money::<USD>::new(19.99)
+    let tax = Money::<USD>::new(3.60)
+    let total_usd = price + tax
+    assert(total_usd.amount() == 23.59)
+
+    // Explicit currency conversion with explicit Rate and RoundingMode
+    let usd_to_eur = Rate::<USD, EUR>::new(0.92)
+    let total_eur = total_usd.convert(usd_to_eur, 2, RoundingMode::HALF_EVEN).unwrap()
+    assert(total_eur.amount() == 21.70)
+    print(total_eur)
+
+    return Ok(())
+}

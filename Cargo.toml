@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "compiler/span",
+    "compiler/diagnostics",
+    "compiler/lexer",
+    "compiler/ast",
+    "compiler/parser",
+    "compiler/resolve",
+    "compiler/types",
+    "compiler/semantic",
+    "compiler/ownership",
+    "compiler/effects",
+    "compiler/ir",
+    "compiler/optimizer",
+    "compiler/codegen",
+    "compiler/driver",
+    "compiler/cli",
+    "runtime/abi",
+    "runtime/core",
+    "runtime/decimal",
+    "runtime/memory",
+    "runtime/io",
+    "tests",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = "warn"

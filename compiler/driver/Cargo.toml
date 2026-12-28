@@ -1,0 +1,19 @@
+[package]
+name = "velo-driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+velo-span = { path = "../span" }
+velo-diagnostics = { path = "../diagnostics" }
+velo-lexer = { path = "../lexer" }
+velo-parser = { path = "../parser" }
+velo-resolve = { path = "../resolve" }
+velo-semantic = { path = "../semantic" }
+velo-ir = { path = "../ir" }
+velo-optimizer = { path = "../optimizer" }
+velo-codegen = { path = "../codegen" }
+
+[lints]
+workspace = true

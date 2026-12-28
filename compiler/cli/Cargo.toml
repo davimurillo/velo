@@ -1,0 +1,18 @@
+[package]
+name = "velo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "velo"
+path = "src/main.rs"
+
+[dependencies]
+velo-driver = { path = "../driver" }
+velo-diagnostics = { path = "../diagnostics" }
+velo-optimizer = { path = "../optimizer" }
+velo-rt-abi = { path = "../../runtime/abi" }
+
+[lints]
+workspace = true

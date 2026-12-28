@@ -1,0 +1,42 @@
+// VELO Reference Example 2 — Native Financial Decimal Engine (Paso 5)
+
+fn add_dynamic(x: Decimal, y: Decimal) -> Decimal {
+    return x + y
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Exact decimal arithmetic (compile-time & runtime without Float64)
+    let a = 0.1
+    let b = 0.2
+    let c = a + b
+    assert(c == 0.3)
+
+    // Dynamic call prevents constant-folding false positives
+    let d = add_dynamic(0.1, 0.2)
+    assert(d == 0.3)
+    print(d)
+
+    // 2. Non-terminating division returns Err instead of silently truncating
+    let one = 1.0
+    let three = 3.0
+    let bad = one.div_exact(three)
+    assert(bad.is_err())
+
+    // Terminating exact division succeeds
+    let eighth = one.div_exact(8.0).unwrap()
+    assert(eighth == 0.125)
+
+    // 3. Explicit rounding modes
+    let half_up = 2.5.round(0, RoundingMode::HALF_UP).unwrap()
+    let half_even = 2.5.round(0, RoundingMode::HALF_EVEN).unwrap()
+    let one_third_down = one.div_round(three, 2, RoundingMode::DOWN).unwrap()
+    let one_third_up = one.div_round(three, 2, RoundingMode::UP).unwrap()
+
+    assert(half_up == 3.0)
+    assert(half_even == 2.0)
+    assert(one_third_down == 0.33)
+    assert(one_third_up == 0.34)
+    print(one_third_down)
+
+    return Ok(())
+}

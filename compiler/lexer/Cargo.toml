@@ -1,0 +1,12 @@
+[package]
+name = "velo-lexer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+velo-span = { path = "../span" }
+velo-diagnostics = { path = "../diagnostics" }
+
+[lints]
+workspace = true

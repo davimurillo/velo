@@ -1,0 +1,11 @@
+[package]
+name = "velo-ast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+velo-span = { path = "../span" }
+
+[lints]
+workspace = true
