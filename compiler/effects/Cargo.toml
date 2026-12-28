@@ -5,6 +5,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+velo-diagnostics = { path = "../diagnostics" }
+velo-ir = { path = "../ir" }
+velo-span = { path = "../span" }
+
+[dev-dependencies]
+velo-lexer = { path = "../lexer" }
+velo-parser = { path = "../parser" }
+velo-resolve = { path = "../resolve" }
+velo-semantic = { path = "../semantic" }
 
 [lints]
 workspace = true

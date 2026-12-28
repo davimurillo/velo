@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use velo_diagnostics::DiagnosticPolicy;
 use velo_driver::{
-    CompileOptions, DiagnosticFormat, check_source, compile_source_to_wasm, find_wasmtime,
-    run_wasm_sandboxed,
+    CompileOptions, CompileTarget, DiagnosticFormat, Profile, check_source, compile_source,
+    find_clang, find_native_runtime_lib, find_wasmtime, link_llvm_ir_to_native, run_wasm_sandboxed,
 };
 use velo_optimizer::OptLevel;
 use velo_rt_abi::{VELO_ABI_MAJOR, VELO_ABI_MINOR, VELO_ABI_PATCH, VELO_ABI_VERSION};
@@ -50,33 +50,36 @@ fn print_usage() {
          \tvelo <COMMAND> [OPTIONS]\n\
          \n\
          COMMANDS:\n\
-         \tcheck <file.velo>   Type-check and validate semantics without generating code\n\
-         \tbuild <file.velo>   Compile to standalone WebAssembly/WASI (.wasm)\n\
-         \trun   <file.velo>   Compile and execute inside Default-Deny WASI sandbox\n\
-         \tdoctor              Inspect toolchain, ABI, active backends, and verifier status\n\
+         \tcheck <file.velo>   Type-check, ownership-check, and verify Default-Deny effects\n\
+         \tbuild <file.velo>   Compile to WebAssembly/WASI (.wasm) or native binary (--target native)\n\
+         \trun   <file.velo>   Compile and execute (WASI sandbox by default, or --target native)\n\
+         \tdoctor              Inspect toolchain, ABI, backends, and active verifiers\n\
          \n\
          OPTIONS:\n\
-         \t-o <path>               Output path for `build`\n\
-         \t--emit-ir               Print verified VELO IR to stdout\n\
-         \t--opt-level <0|1>       IR optimization level (default: 1)\n\
-         \t--deny unused-result    Elevate W0101 unused Result warnings to errors\n\
-         \t--deny warnings         Elevate all warnings to errors\n\
-         \t--format <text|json>    Diagnostic output format (default: text)"
+         \t-o <path>                    Output path for `build`\n\
+         \t--target <wasm32-wasi|native> Backend target (default: wasm32-wasi)\n\
+         \t--profile <easy|pro|systems> Language profile (default: easy)\n\
+         \t--emit-ir                    Print verified VELO IR to stdout\n\
+         \t--emit-llvm                  Print generated LLVM IR (.ll) to stdout\n\
+         \t--opt-level <0|1>            Optimization level (default: 1)\n\
+         \t--deny unused-result         Elevate W0101 unused Result warnings to errors\n\
+         \t--deny warnings              Elevate all warnings to errors\n\
+         \t--format <text|json>         Diagnostic output format (default: text)"
     );
 }
 
 fn cmd_doctor() -> ExitCode {
     println!("VELO Toolchain Doctor");
-    println!("  compiler:      velo 0.1.0");
+    println!("  compiler:        velo 0.1.0");
     println!(
-        "  runtime ABI:   v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} (0x{VELO_ABI_VERSION:08x})"
+        "  runtime ABI:     v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} (0x{VELO_ABI_VERSION:08x})"
     );
-    println!("  decimal engine: native 128-bit base-10 exact (38 digits, 6 rounding modes, zero f64)");
-    println!("  active backend: wasm32-wasi (WebAssembly Core + WASI Preview 1, Default-Deny sandbox)");
-    println!("  planned backend: llvm-native (scheduled M5)");
-    println!("  active checks:  lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, ir-verifier, ownership-cfg");
-    println!("  planned checks: transitive effects checker (M5)");
+    println!("  decimal engine:  native 128-bit base-10 exact (38 digits, 6 rounding modes, zero f64)");
+    println!("  active backends: wasm32-wasi (Default-Deny WASI sandbox), native (LLVM IR -> machine code)");
+    println!("  active profiles: easy, pro, systems");
+    println!("  active checks:   lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, ir-verifier, ownership-cfg, effects-default-deny");
 
+    let mut ok = true;
     match find_wasmtime() {
         Some(bin) => {
             let ver = Command::new(&bin)
@@ -85,13 +88,30 @@ fn cmd_doctor() -> ExitCode {
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .unwrap_or_else(|| "available".to_string());
-            println!("  wasi runner:   OK ({bin} -> {ver})");
-            ExitCode::SUCCESS
+            println!("  wasi runner:     OK ({bin} -> {ver})");
         }
         None => {
-            println!("  wasi runner:   MISSING (install `wasmtime` to use `velo run`)");
-            ExitCode::from(1)
+            println!("  wasi runner:     MISSING (install `wasmtime`)");
+            ok = false;
         }
+    }
+
+    match (find_clang(), find_native_runtime_lib()) {
+        (Some(clang), Some(rt)) => {
+            println!("  llvm native:     OK ({clang} + {})", rt.display());
+        }
+        (Some(clang), None) => {
+            println!("  llvm native:     PARTIAL ({clang} found; run `cargo build -p velo-rt-ffi`)");
+        }
+        _ => {
+            println!("  llvm native:     MISSING (`clang` not found)");
+        }
+    }
+
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
     }
 }
 
@@ -99,6 +119,7 @@ struct ParsedArgs {
     file: PathBuf,
     output: Option<PathBuf>,
     emit_ir: bool,
+    emit_llvm: bool,
     format: DiagnosticFormat,
     options: CompileOptions,
 }
@@ -107,6 +128,7 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut file: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut emit_ir = false;
+    let mut emit_llvm = false;
     let mut format = DiagnosticFormat::Text;
     let mut options = CompileOptions::default();
 
@@ -118,8 +140,27 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
                 let path = args.get(i).ok_or("missing path after `-o`")?;
                 output = Some(PathBuf::from(path));
             }
+            "--target" => {
+                i += 1;
+                let tgt = args.get(i).ok_or("missing value after `--target`")?;
+                options.target = match tgt.as_str() {
+                    "wasm32-wasi" | "wasm" => CompileTarget::Wasm32Wasi,
+                    "native" | "llvm" => CompileTarget::LlvmNative,
+                    _ => return Err(format!("unknown target `{tgt}` (use `wasm32-wasi` or `native`)")),
+                };
+            }
+            "--profile" => {
+                i += 1;
+                let prof = args.get(i).ok_or("missing value after `--profile`")?;
+                options.profile = Profile::parse(prof)
+                    .ok_or_else(|| format!("unknown profile `{prof}` (use `easy`, `pro`, or `systems`)"))?;
+            }
             "--emit-ir" => {
                 emit_ir = true;
+            }
+            "--emit-llvm" => {
+                emit_llvm = true;
+                options.target = CompileTarget::LlvmNative;
             }
             "--opt-level" => {
                 i += 1;
@@ -176,6 +217,7 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
         file,
         output,
         emit_ir,
+        emit_llvm,
         format,
         options,
     })
@@ -225,7 +267,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         }
     };
 
-    let result = compile_source_to_wasm(parsed.file.display().to_string(), source, parsed.options);
+    let result = compile_source(parsed.file.display().to_string(), source, parsed.options);
     let rendered = result.render_diagnostics(parsed.format);
     if !rendered.is_empty() && rendered != "[]" {
         eprint!("{rendered}");
@@ -235,21 +277,47 @@ fn cmd_build(args: &[String]) -> ExitCode {
     {
         print!("{ir}");
     }
-    let Some(bytes) = result.wasm_bytes else {
-        return ExitCode::from(1);
-    };
-
-    let out_path = parsed.output.unwrap_or_else(|| {
-        let mut p = parsed.file.clone();
-        p.set_extension("wasm");
-        p
-    });
-    if let Err(e) = fs::write(&out_path, bytes) {
-        eprintln!("error: cannot write `{}`: {e}", out_path.display());
+    if !result.succeeded() {
         return ExitCode::from(1);
     }
-    println!("built {}", out_path.display());
-    ExitCode::SUCCESS
+
+    match parsed.options.target {
+        CompileTarget::Wasm32Wasi => {
+            let Some(bytes) = result.wasm_bytes else {
+                return ExitCode::from(1);
+            };
+            let out_path = parsed.output.unwrap_or_else(|| {
+                let mut p = parsed.file.clone();
+                p.set_extension("wasm");
+                p
+            });
+            if let Err(e) = fs::write(&out_path, bytes) {
+                eprintln!("error: cannot write `{}`: {e}", out_path.display());
+                return ExitCode::from(1);
+            }
+            println!("built {}", out_path.display());
+            ExitCode::SUCCESS
+        }
+        CompileTarget::LlvmNative => {
+            let Some(ll) = result.llvm_ir else {
+                return ExitCode::from(1);
+            };
+            if parsed.emit_llvm {
+                print!("{ll}");
+            }
+            let out_path = parsed.output.unwrap_or_else(|| {
+                let mut p = parsed.file.clone();
+                p.set_extension("");
+                p
+            });
+            if let Err(e) = link_llvm_ir_to_native(&ll, &out_path, parsed.options.opt_level) {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+            println!("built {}", out_path.display());
+            ExitCode::SUCCESS
+        }
+    }
 }
 
 fn cmd_run(args: &[String]) -> ExitCode {
@@ -268,25 +336,49 @@ fn cmd_run(args: &[String]) -> ExitCode {
         }
     };
 
-    let result = compile_source_to_wasm(parsed.file.display().to_string(), source, parsed.options);
+    let result = compile_source(parsed.file.display().to_string(), source, parsed.options);
     let rendered = result.render_diagnostics(parsed.format);
     if !rendered.is_empty() && rendered != "[]" {
         eprint!("{rendered}");
     }
-    let Some(bytes) = result.wasm_bytes else {
-        return ExitCode::from(1);
-    };
-
-    let tmp_path = env::temp_dir().join(format!("velo_run_{}.wasm", std::process::id()));
-    if let Err(e) = fs::write(&tmp_path, bytes) {
-        eprintln!("error: cannot write temporary wasm module: {e}");
+    if !result.succeeded() {
         return ExitCode::from(1);
     }
 
-    let exec_res = run_wasm_sandboxed(&tmp_path);
-    let _ = fs::remove_file(&tmp_path);
+    match parsed.options.target {
+        CompileTarget::Wasm32Wasi => {
+            let Some(bytes) = result.wasm_bytes else {
+                return ExitCode::from(1);
+            };
+            let tmp_path = env::temp_dir().join(format!("velo_run_{}.wasm", std::process::id()));
+            if let Err(e) = fs::write(&tmp_path, bytes) {
+                eprintln!("error: cannot write temporary wasm module: {e}");
+                return ExitCode::from(1);
+            }
+            let exec_res = run_wasm_sandboxed(&tmp_path);
+            let _ = fs::remove_file(&tmp_path);
+            forward_output(exec_res)
+        }
+        CompileTarget::LlvmNative => {
+            let Some(ll) = result.llvm_ir else {
+                return ExitCode::from(1);
+            };
+            let tmp_bin = env::temp_dir().join(format!("velo_run_native_{}", std::process::id()));
+            if let Err(e) = link_llvm_ir_to_native(&ll, &tmp_bin, parsed.options.opt_level) {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+            let exec_res = Command::new(&tmp_bin)
+                .output()
+                .map_err(|e| format!("failed to execute native binary: {e}"));
+            let _ = fs::remove_file(&tmp_bin);
+            forward_output(exec_res)
+        }
+    }
+}
 
-    match exec_res {
+fn forward_output(res: Result<std::process::Output, String>) -> ExitCode {
+    match res {
         Ok(output) => {
             print!("{}", String::from_utf8_lossy(&output.stdout));
             eprint!("{}", String::from_utf8_lossy(&output.stderr));

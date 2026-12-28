@@ -56,6 +56,7 @@ version = "0.1.0"
 dependencies = [
  "velo-codegen",
  "velo-diagnostics",
+ "velo-effects",
  "velo-ir",
  "velo-lexer",
  "velo-optimizer",
@@ -69,6 +70,15 @@ dependencies = [
 [[package]]
 name = "velo-effects"
 version = "0.1.0"
+dependencies = [
+ "velo-diagnostics",
+ "velo-ir",
+ "velo-lexer",
+ "velo-parser",
+ "velo-resolve",
+ "velo-semantic",
+ "velo-span",
+]
 
 [[package]]
 name = "velo-ir"
@@ -153,6 +163,14 @@ name = "velo-rt-decimal"
 version = "0.1.0"
 dependencies = [
  "velo-rt-abi",
+]
+
+[[package]]
+name = "velo-rt-ffi"
+version = "0.1.0"
+dependencies = [
+ "velo-rt-abi",
+ "velo-rt-decimal",
 ]
 
 [[package]]

@@ -1,35 +1,23 @@
-# VELO v0.1 — Benchmarks Reproducibles (Antes vs Después de Optimización)
+# VELO v0.1 — Benchmarks Reproducibles (WASM/WASI + LLVM Nativo)
 
 > **Principio (§2):** Toda cifra reportada proviene de ejecuciones reales reproducibles con verificación exacta de salida (`python3 benchmarks/run_benchmarks.py`).
 
 ## Entorno de Medición
 
 - **Hardware / SO:** Apple Silicon `arm64` — `macOS 27.3`
-- **VELO:** `v0.1.0` (`--release`, backend `wasm32-wasi` ejecutado en `wasmtime 52.0.1`)
-- **VELO Runtime Decimal Nativo (ref. M5 LLVM):** `velo-rt-decimal` (`#![no_std]`, `rustc 1.101.0 -O`)
-- **C:** Apple `clang 21.0.0 -O3` | **Rust:** `rustc 1.101.0 -O` | **Bun:** `1.4.4` | **Node.js:** `v24.14.1` | **Python:** `3.12.7`
+- **VELO:** `v0.1.0` (`--release`), medido en sus **dos backends oficiales**:
+  - `wasm32-wasi` (sandbox *Default Deny* ejecutado en `wasmtime 52.0.1`)
+  - `native` (VELO IR → LLVM IR → `clang -O2` + `libvelo_rt_ffi.a` sobre `#![no_std]` `velo-rt-decimal`)
+- **Referencias:** C (Apple `clang 21.0.0 -O3`), Rust (`rustc 1.101.0 -O`), Bun (`1.4.4`), Node.js (`v24.14.1`), Python (`3.12.7` + `decimal.Decimal` C `libmpdec`).
 - **Metodología:** 1 corrida de *warmup* + 5 corridas cronometradas (*wall-clock* incluyendo arranque de proceso), verificando salida idéntica en todos los lenguajes.
 
-## Optimizaciones Implementadas (100% Exactas, Cero `Float64`, 43/43 Pruebas Pasando)
+## Compilación y Tamaño de Binarios VELO
 
-1. **Crecimiento geométrico de memoria lineal WASM (`build_alloc` en `wasm_runtime.rs`):** duplica capacidad (`max(needed, cur_pages)`) en lugar de crecer de 1 en 1 página (`64 KiB`).
-2. **Tabla precalculada `POW10_U64` (`10^0..10^18`) en memoria estática WASM:** elimina bucles de multiplicación por 10 en alineación de escalas.
-3. **Fast-path exacto `u64` en hardware con fallback automático a `BigU512` (38 dígitos) en `dec_add_sub`, `dec_mul` y `dec_div_round`:** opera en registros `i64` nativos cuando los operandos caben en límites matemáticamente demostrados sin overflow (`<= 9e18` / `<= 3e9`), cayendo de forma transparente al motor completo de 512 bits para números de hasta 38 dígitos y detección estricta de overflow.
-4. **División binaria desde `highest_bit` (`i32.clz`) en `build_big_div_rem`:** evita iterar bits en cero en el slow-path de 512 bits.
-5. **Fast-path nativo `i128`/`u128` en `velo-rt-decimal` (`checked_mul` y `checked_div_round`):** reduce llamadas a `BigU512` en nativo.
-6. **Eliminación de chequeo redundante `divisor == 0` en `IntDiv`/`IntRem`** cuando el divisor es un `ConstInt` no nulo probado en IR.
-
----
-
-## Resumen Antes vs Después — VELO v0.1 (WASM/WASI + Wasmtime)
-
-| Benchmark | VELO Antes (mediana) | VELO Después (mediana) | Aceleración |
-|---|---:|---:|---:|
-| **Benchmark 2 — Contabilidad Decimal (50,000 tx)** | `237.44 ms` | **`8.36 ms`** | **28.4x más rápido** |
-| **Benchmark 3 — División `/ 3` + `HALF_EVEN` (20,000 cuotas)** | `103.39 ms` | **`7.25 ms`** | **14.3x más rápido** |
-| **Benchmark 1 — Bucle entero `Int64` (20,000,000 iters)** | `93.88 ms` | `127.34 ms` *(varianza CPU/layout)* | `0.74x` |
-
-*Tiempos de compilación VELO (`--release`): `7.02–8.32 ms` en caliente | Tamaño `.wasm` standalone: `~4.9–5.0 KB` | Arranque base Wasmtime: `~7.76 ms`.*
+| Programa | WASM (`velo build`) | LLVM Nativo (`velo build --target native`) |
+|---|---|---|
+| `benchmarks/int_loop/bench.velo` | `4,891 bytes` (~5 KB) | `97.20 ms` · Mach-O `arm64` estático (`1.52 MB` con runtime) |
+| `benchmarks/decimal_ledger/bench.velo` | `10.08 ms` · `4,997 bytes` | `79.36 ms` · Mach-O `arm64` |
+| `benchmarks/decimal_rounding/bench.velo` | `8.00 ms` · `5,008 bytes` | `78.65 ms` · Mach-O `arm64` |
 
 ---
 
@@ -37,25 +25,28 @@
 
 | Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo |
 |---|---:|---:|---:|---:|
-| C (Apple `clang -O3`) | **81.11** | 79.55 | 83.05 | `1.00x` |
-| Rust (`rustc -O`) | 102.99 | 96.50 | 105.76 | `1.27x` |
-| **VELO v0.1 (WASM/WASI + Wasmtime)** | **127.34** | 121.26 | 128.18 | **`1.57x`** |
-| Bun 1.4.4 (JSC JIT) | 689.52 | 679.12 | 947.95 | `8.50x` |
-| Python 3.12 (CPython) | 1607.23 | 1592.06 | 1619.92 | `19.82x` |
-| Node.js v24 (V8 JIT) | 2989.68 | 2965.73 | 3050.26 | `36.86x` |
+| Rust (`rustc -O`) | **79.78** | 79.64 | 81.63 | `1.00×` |
+| C (Apple `clang -O3`) | **80.89** | 79.61 | 81.12 | `1.01×` |
+| **VELO v0.1 (LLVM Nativo `--target native`)** | **81.46** | 80.24 | 82.10 | **`1.02×`** |
+| **VELO v0.1 (WASM/WASI + Wasmtime)** | **95.50** | 94.44 | 95.90 | **`1.20×`** |
+| Bun 1.4.4 (JSC JIT) | 671.86 | 669.55 | 941.99 | `8.42×` |
+| Python 3.12 (CPython) | 1614.46 | 1602.89 | 1817.57 | `20.24×` |
+| Node.js v24 (V8 JIT) | 2921.26 | 2893.96 | 3059.70 | `36.62×` |
 
 ---
 
 ## Benchmark 2 — Contabilidad Decimal Financiera Exacta (50,000 tx, salida exacta: `14755605.0000`)
 
+*Cero `Float64`. C, Bun y Node usan escala fija manual (`10^4`) sin detección automática de overflow; Python y VELO ejecutan aritmética decimal exacta general (38 dígitos en VELO).*
+
 | Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo |
 |---|---:|---:|---:|---:|
-| C (`-O3`, `__int128` escala fija manual) | **6.74** | 5.08 | 10.00 | `1.00x` |
-| **VELO v0.1 (WASM/WASI, `Decimal` nativo 128b)** | **8.36** | 8.04 | 10.94 | **`1.24x`** |
-| **VELO Runtime Nativo (`velo-rt-decimal -O`, ref. M5 LLVM)** | **8.84** | 7.41 | 16.74 | **`1.31x`** |
-| Bun 1.4.4 (`BigInt` escala fija manual) | 11.87 | 11.28 | 12.44 | `1.76x` |
-| Python 3.12 (`decimal.Decimal` C `libmpdec`) | 30.05 | 29.19 | 32.37 | `4.46x` |
-| Node.js v24 (`BigInt` escala fija manual) | 123.74 | 88.96 | 125.74 | `18.35x` |
+| C (`-O3`, `__int128` escala fija manual) | **6.44** | 6.15 | 9.36 | `1.00×` |
+| **VELO v0.1 (WASM/WASI, `Decimal` nativo 128b)** | **9.35** | 8.54 | 12.05 | **`1.45×`** |
+| **VELO v0.1 (LLVM Nativo `--target native`)** | **9.60** | 7.30 | 13.92 | **`1.49×`** |
+| Bun 1.4.4 (`BigInt` escala fija manual) | 12.09 | 11.43 | 12.47 | `1.88×` |
+| Python 3.12 (`decimal.Decimal` C `libmpdec`) | 31.67 | 29.25 | 32.33 | `4.92×` |
+| Node.js v24 (`BigInt` escala fija manual) | 90.24 | 85.86 | 135.97 | `14.01×` |
 
 ---
 
@@ -63,10 +54,18 @@
 
 | Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo |
 |---|---:|---:|---:|---:|
-| **VELO v0.1 (WASM/WASI, `div_round HALF_EVEN`)** | **7.25** | 6.94 | 8.08 | **`1.00x`** |
-| **VELO Runtime Nativo (`velo-rt-decimal -O`, ref. M5 LLVM)** | **8.56** | 5.49 | 9.18 | **`1.18x`** |
-| Bun 1.4.4 (`BigInt` `HALF_EVEN` manual) | 11.16 | 10.56 | 13.03 | `1.54x` |
-| Python 3.12 (`decimal.Decimal` `ROUND_HALF_EVEN`) | 30.68 | 29.58 | 31.47 | `4.23x` |
-| Node.js v24 (`BigInt` `HALF_EVEN` manual) | 93.03 | 90.11 | 97.96 | `12.84x` |
+| **VELO v0.1 (LLVM Nativo `--target native`)** | **5.51** | 4.40 | 9.56 | **`1.00×`** |
+| **VELO v0.1 (WASM/WASI, `div_round HALF_EVEN`)** | **6.92** | 6.30 | 7.71 | **`1.26×`** |
+| Bun 1.4.4 (`BigInt` `HALF_EVEN` manual) | 10.69 | 10.12 | 11.33 | `1.94×` |
+| Python 3.12 (`decimal.Decimal` `ROUND_HALF_EVEN`) | 29.75 | 28.70 | 30.73 | `5.40×` |
+| Node.js v24 (`BigInt` `HALF_EVEN` manual) | 89.86 | 89.12 | 93.64 | `16.31×` |
 
-> **Nota metodológica honesta:** Por debajo de `~10 ms`, el tiempo *wall-clock* en macOS incluye `~5–7 ms` de arranque del proceso/runtime (`wasmtime` o `dyld`), por lo que el cómputo decimal puro de VELO en Benchmarks 2 y 3 ya se sitúa en el rango de **~1–2 ms**. Para futuras comparaciones de throughput sostenido en M5 (con LLVM nativo), el siguiente paso es añadir corridas de mayor volumen (`1,000,000+` transacciones) y emisión directa de bucles estructurados WASM (eliminando el dispatcher `br_table` en bucles simples).
+---
+
+## Evolución Acumulada en VELO v0.1 (Antes de Optimizaciones → M5 Multi-Backend)
+
+| Benchmark | VELO WASM Inicial | VELO WASM Optimizado | VELO LLVM Nativo (M5) |
+|---|---:|---:|---:|
+| Bucle entero `i64` (20M) | `93.88 ms` | `95.50 ms` | **`81.46 ms`** (`1.02×` de Rust/C) |
+| Contabilidad decimal (50k tx) | `237.44 ms` | **`9.35 ms`** | **`9.60 ms`** (mín `7.30 ms`) |
+| División `/ 3` `HALF_EVEN` (20k) | `103.39 ms` | `6.92 ms` | **`5.51 ms`** (`1.00×`, #1) |

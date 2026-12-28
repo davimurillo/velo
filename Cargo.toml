@@ -21,6 +21,7 @@ members = [
     "runtime/decimal",
     "runtime/memory",
     "runtime/io",
+    "runtime/ffi",
     "tests",
 ]
 

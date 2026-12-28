@@ -28,6 +28,14 @@ path = "integration/cli_and_ir_acceptance.rs"
 name = "memory_acceptance"
 path = "memory/ownership_acceptance.rs"
 
+[[test]]
+name = "effects_acceptance"
+path = "semantics/effects_and_profiles_acceptance.rs"
+
+[[test]]
+name = "backend_parity"
+path = "integration/backend_parity.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

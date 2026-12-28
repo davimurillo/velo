@@ -3,8 +3,11 @@
 //! Defines the backend-independent [`CodegenBackend`] trait and implements the
 //! first official compiled backend: WebAssembly Core + WASI Preview 1.
 
+pub mod llvm;
 pub mod wasm_bin;
 mod wasm_runtime;
+
+pub use llvm::LlvmIrBackend;
 
 use std::collections::{HashMap, HashSet};
 use velo_diagnostics::Diagnostic;
@@ -18,6 +21,7 @@ use wasm_runtime::{RuntimeFuncs, StaticData, emit_runtime};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Wasm32Wasi,
+    LlvmNative,
 }
 
 /// Abstract backend interface isolating VELO IR from target code generation.

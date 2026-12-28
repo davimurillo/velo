@@ -326,6 +326,16 @@ impl<'a> Checker<'a> {
         }
         if let Some(tail) = &block.tail {
             let ty = self.check_expr(tail, expected);
+            if expected == Some(&Type::Unit) && ty.is_result() {
+                self.diags.push(
+                    Diagnostic::warning(
+                        "W0101",
+                        format!("unused `Result` value of type `{ty}` must be handled"),
+                        tail.span,
+                    )
+                    .with_help("bind and handle the result, or explicitly discard it with `discard(...)` or `.discard()`"),
+                );
+            }
             if diverges { Type::Never } else { ty }
         } else if diverges {
             Type::Never
