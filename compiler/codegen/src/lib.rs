@@ -6,7 +6,7 @@
 pub mod wasm_bin;
 mod wasm_runtime;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use velo_diagnostics::Diagnostic;
 use velo_ir::{CmpOp, FuncId, InstKind, IrFunction, IrModule, IrType, Terminator, ValueId};
 use velo_rt_abi::AbiStatus;
@@ -133,19 +133,34 @@ fn compile_function(
         local_slots.push(slot);
     }
 
-    // Allocate WASM locals for all SSA ValueIds across all blocks
+    // Allocate WASM locals for all SSA ValueIds across all blocks and track proven non-zero ints
     let mut val_slots: HashMap<ValueId, (u32, IrType)> = HashMap::new();
+    let mut nonzero_ints: HashSet<ValueId> = HashSet::new();
     for bb in &func.blocks {
         for inst in &bb.instructions {
             let slot = param_count + b.add_local(ir_to_valtype(&inst.ty));
             val_slots.insert(inst.result, (slot, inst.ty.clone()));
+            if let InstKind::ConstInt(v) = inst.kind
+                && v != 0
+            {
+                nonzero_ints.insert(inst.result);
+            }
         }
     }
+
+    let ctx = EmitCtx {
+        rt,
+        fn_map,
+        strings,
+        local_slots: &local_slots,
+        val_slots: &val_slots,
+        nonzero_ints: &nonzero_ints,
+    };
 
     if func.blocks.len() == 1 {
         let bb = &func.blocks[0];
         for inst in &bb.instructions {
-            emit_inst(&mut b, inst, rt, fn_map, strings, &local_slots, &val_slots)?;
+            emit_inst(&mut b, inst, &ctx)?;
         }
         match &bb.terminator {
             Some(Terminator::Return(v)) => {
@@ -187,7 +202,7 @@ fn compile_function(
     for (idx, bb) in func.blocks.iter().enumerate() {
         b.end(); // closes block for bb_{idx}
         for inst in &bb.instructions {
-            emit_inst(&mut b, inst, rt, fn_map, strings, &local_slots, &val_slots)?;
+            emit_inst(&mut b, inst, &ctx)?;
         }
         // Depth to jump back to outer dispatch loop from handler idx:
         // There are (n - 1 - idx) outer blocks still open, plus the loop itself -> depth = (n - 1 - idx)
@@ -231,15 +246,26 @@ fn compile_function(
     Ok(b)
 }
 
+struct EmitCtx<'a> {
+    rt: &'a RuntimeFuncs,
+    fn_map: &'a HashMap<FuncId, u32>,
+    strings: &'a [(i32, i32)],
+    local_slots: &'a [u32],
+    val_slots: &'a HashMap<ValueId, (u32, IrType)>,
+    nonzero_ints: &'a HashSet<ValueId>,
+}
+
 fn emit_inst(
     b: &mut FuncBody,
     inst: &velo_ir::Instruction,
-    rt: &RuntimeFuncs,
-    fn_map: &HashMap<FuncId, u32>,
-    strings: &[(i32, i32)],
-    local_slots: &[u32],
-    val_slots: &HashMap<ValueId, (u32, IrType)>,
+    ctx: &EmitCtx<'_>,
 ) -> Result<(), Diagnostic> {
+    let rt = ctx.rt;
+    let fn_map = ctx.fn_map;
+    let strings = ctx.strings;
+    let local_slots = ctx.local_slots;
+    let val_slots = ctx.val_slots;
+    let nonzero_ints = ctx.nonzero_ints;
     let dst = val_slots[&inst.result].0;
     let get = |v: ValueId| val_slots[&v].0;
 
@@ -318,24 +344,28 @@ fn emit_inst(
             b.local_set(dst);
         }
         InstKind::IntDiv(l, r) => {
-            b.local_get(get(*r));
-            b.i64_eqz();
-            b.if_(BlockType::Empty);
-            b.i32_const(AbiStatus::DivisionByZero as i32);
-            b.call(rt.trap);
-            b.end();
+            if !nonzero_ints.contains(r) {
+                b.local_get(get(*r));
+                b.i64_eqz();
+                b.if_(BlockType::Empty);
+                b.i32_const(AbiStatus::DivisionByZero as i32);
+                b.call(rt.trap);
+                b.end();
+            }
             b.local_get(get(*l));
             b.local_get(get(*r));
             b.i64_div_s();
             b.local_set(dst);
         }
         InstKind::IntRem(l, r) => {
-            b.local_get(get(*r));
-            b.i64_eqz();
-            b.if_(BlockType::Empty);
-            b.i32_const(AbiStatus::DivisionByZero as i32);
-            b.call(rt.trap);
-            b.end();
+            if !nonzero_ints.contains(r) {
+                b.local_get(get(*r));
+                b.i64_eqz();
+                b.if_(BlockType::Empty);
+                b.i32_const(AbiStatus::DivisionByZero as i32);
+                b.call(rt.trap);
+                b.end();
+            }
             b.local_get(get(*l));
             b.local_get(get(*r));
             b.i64_rem_s();
