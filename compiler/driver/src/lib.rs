@@ -4,6 +4,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Instant;
 use velo_codegen::{CodegenBackend, LlvmIrBackend, Target, WasmWasiBackend};
 use velo_diagnostics::{Diagnostic, DiagnosticBag, DiagnosticPolicy};
 use velo_effects::{LanguageProfile, check_effects};
@@ -379,4 +380,168 @@ pub fn run_wasm_sandboxed(wasm_path: &Path) -> Result<Output, String> {
         .arg(wasm_path)
         .output()
         .map_err(|e| format!("failed to execute wasmtime: {e}"))
+}
+
+/// Outcome of a single discovered `fn test_*()` case.
+#[derive(Debug, Clone)]
+pub struct TestCaseResult {
+    pub name: String,
+    pub passed: bool,
+    pub duration_ms: f64,
+    pub stderr: String,
+}
+
+/// Aggregated result of running all `test_*` functions inside a `.velo` file.
+#[derive(Debug)]
+pub struct TestFileReport {
+    pub file: String,
+    pub compile_error: Option<String>,
+    pub cases: Vec<TestCaseResult>,
+}
+
+impl TestFileReport {
+    pub fn passed_count(&self) -> usize {
+        self.cases.iter().filter(|c| c.passed).count()
+    }
+
+    pub fn failed_count(&self) -> usize {
+        self.cases.iter().filter(|c| !c.passed).count()
+    }
+
+    pub fn all_passed(&self) -> bool {
+        self.compile_error.is_none() && self.failed_count() == 0
+    }
+}
+
+/// Discovers and runs every zero-argument `fn test_*()` function in `source`
+/// using the full verified compiler pipeline (type, ownership, effects, and chosen backend).
+pub fn run_velo_tests(
+    file_name: impl Into<String>,
+    source: impl Into<String>,
+    options: CompileOptions,
+) -> TestFileReport {
+    let file_str = file_name.into();
+    let mut source_map = SourceMap::new();
+    let file_id = source_map.add_file(file_str.clone(), source);
+    let src_ref = source_map.get(file_id).unwrap().source.clone();
+    let mut diags = DiagnosticBag::new(options.effective_policy());
+
+    let tokens = lex(file_id, &src_ref, &mut diags);
+    let program = parse(&tokens, &mut diags);
+    let resolution = resolve_program(&program, &mut diags);
+    let checked = check_program(&program, &resolution, &mut diags);
+
+    if diags.has_errors() {
+        return TestFileReport {
+            file: file_str,
+            compile_error: Some(diags.render_text(&source_map)),
+            cases: Vec::new(),
+        };
+    }
+
+    let mut ir = lower_program(file_str.clone(), &program, &resolution, &checked);
+    if let Err(errs) = verify_module(&ir) {
+        for err in errs {
+            diags.push(Diagnostic::error("E0901", err.to_string(), Span::DUMMY));
+        }
+        return TestFileReport {
+            file: file_str,
+            compile_error: Some(diags.render_text(&source_map)),
+            cases: Vec::new(),
+        };
+    }
+
+    check_ownership(&ir, &mut diags);
+    check_effects(&ir, options.profile, &mut diags);
+    if diags.has_errors() {
+        return TestFileReport {
+            file: file_str,
+            compile_error: Some(diags.render_text(&source_map)),
+            cases: Vec::new(),
+        };
+    }
+
+    optimize_module(&mut ir, options.opt_level);
+    if let Err(errs) = verify_module(&ir) {
+        for err in errs {
+            diags.push(Diagnostic::error("E0901", err.to_string(), Span::DUMMY));
+        }
+        return TestFileReport {
+            file: file_str,
+            compile_error: Some(diags.render_text(&source_map)),
+            cases: Vec::new(),
+        };
+    }
+
+    let test_funcs: Vec<(velo_ir::FuncId, String)> = ir
+        .functions
+        .iter()
+        .filter(|f| f.name.starts_with("test_") && f.params.is_empty())
+        .map(|f| (f.id, f.name.clone()))
+        .collect();
+
+    let mut cases = Vec::with_capacity(test_funcs.len());
+    for (idx, (fid, name)) in test_funcs.into_iter().enumerate() {
+        let mut test_ir = ir.clone();
+        test_ir.entry = Some(fid);
+        let t0 = Instant::now();
+        let exec = match options.target {
+            Target::Wasm32Wasi => match WasmWasiBackend.compile(&test_ir) {
+                Ok(bytes) => {
+                    let tmp = env::temp_dir().join(format!(
+                        "velo_t_{}_{}_{}.wasm",
+                        std::process::id(),
+                        idx,
+                        name
+                    ));
+                    let res = fs::write(&tmp, bytes)
+                        .map_err(|e| format!("write temp wasm failed: {e}"))
+                        .and_then(|_| run_wasm_sandboxed(&tmp));
+                    let _ = fs::remove_file(&tmp);
+                    res
+                }
+                Err(d) => Err(d.message),
+            },
+            Target::LlvmNative => match LlvmIrBackend.compile(&test_ir) {
+                Ok(bytes) => {
+                    let ll = String::from_utf8(bytes).unwrap_or_default();
+                    let tmp = env::temp_dir().join(format!(
+                        "velo_tn_{}_{}_{}",
+                        std::process::id(),
+                        idx,
+                        name
+                    ));
+                    let res = link_llvm_ir_to_native(&ll, &tmp, options.opt_level).and_then(|_| {
+                        Command::new(&tmp)
+                            .output()
+                            .map_err(|e| format!("run native test failed: {e}"))
+                    });
+                    let _ = fs::remove_file(&tmp);
+                    res
+                }
+                Err(d) => Err(d.message),
+            },
+        };
+        let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        match exec {
+            Ok(out) => cases.push(TestCaseResult {
+                name,
+                passed: out.status.success(),
+                duration_ms,
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            }),
+            Err(e) => cases.push(TestCaseResult {
+                name,
+                passed: false,
+                duration_ms,
+                stderr: e,
+            }),
+        }
+    }
+
+    TestFileReport {
+        file: file_str,
+        compile_error: None,
+        cases,
+    }
 }

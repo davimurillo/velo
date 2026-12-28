@@ -28,8 +28,10 @@ version = "0.1.0"
 dependencies = [
  "velo-diagnostics",
  "velo-driver",
+ "velo-fmt",
  "velo-optimizer",
  "velo-rt-abi",
+ "velo-vpm",
 ]
 
 [[package]]
@@ -79,6 +81,10 @@ dependencies = [
  "velo-semantic",
  "velo-span",
 ]
+
+[[package]]
+name = "velo-fmt"
+version = "0.1.0"
 
 [[package]]
 name = "velo-ir"
@@ -205,3 +211,7 @@ version = "0.1.0"
 dependencies = [
  "velo-rt-decimal",
 ]
+
+[[package]]
+name = "velo-vpm"
+version = "0.1.0"

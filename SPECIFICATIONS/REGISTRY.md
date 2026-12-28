@@ -1,4 +1,4 @@
-# VELO — Registro Maestro de Especificaciones y Funcionalidades
+# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.
 
@@ -25,7 +25,7 @@
 
 ---
 
-## 2. Registro de Especificaciones Formales (v0.1)
+## 2. Registro de Especificaciones Formales (`v0.1.0`)
 
 | ID | Versión | Título | Estado | Ubicación |
 |---|---|---|---|---|
@@ -37,24 +37,26 @@
 | `VELO-SPEC-006` | 0.1.0 | Modelo de Errores, `Result<T,E>` y Diagnósticos Estructurados | `VERIFIED` | `SPECIFICATIONS/SEMANTICS/VELO-SPEC-006-errors-and-diagnostics.md` |
 | `VELO-SPEC-007` | 0.1.0 | Modelo de Módulos, Runtime Modular y ABI v0.1 | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-007-modules-runtime-abi.md` |
 | `VELO-SPEC-008` | 0.1.0 | Ownership, Borrowing, Efectos y Perfiles del Lenguaje | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-008-memory-effects-profiles.md` |
+| `VELO-SPEC-009` | 0.1.0 | Toolchain `velo`, `velo test`, `velo fmt` y Manifiesto VPM (`velo.toml`) | `VERIFIED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-009-toolchain-and-vpm.md` |
 
 ---
 
-## 3. Matriz de Funcionalidades (Fase 1 — M0 a M3)
+## 3. Matriz de Funcionalidades (`VELO v0.1.0` — Hitos M0 a M6 Completados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
-| `velo-span` & `velo-diagnostics` | `VELO-SPEC-006` | `VERIFIED` | Unitarias (`velo-span`, `velo-diagnostics`) + `AT-02` (texto y JSON) |
-| `velo-lexer` | `VELO-SPEC-001` | `VERIFIED` | Unitarias (`velo-lexer`) + `AT-02` (decimales exactos, negativos `E0001–E0005`) |
-| `velo-ast` & `velo-parser` | `VELO-SPEC-002` | `VERIFIED` | Unitarias (`velo-parser`) + `AT-02` (recuperación de múltiples errores) |
-| `velo-resolve` | `VELO-SPEC-003`, `VELO-SPEC-007` | `VERIFIED` | Unitarias (`velo-resolve`) + `tests/negative/negative_cases.rs` |
-| `velo-types` & `velo-semantic` | `VELO-SPEC-003`, `VELO-SPEC-004` | `VERIFIED` | Unitarias (`velo-types`, `velo-semantic`) + `AT-06`, `AT-07`, `AT-08`, `AT-09` |
-| `velo-rt-decimal` (`#![no_std]`) | `VELO-SPEC-004` | `VERIFIED` | 8 unitarias + paridad diferencial nativo vs WASM en `AT-04`, `AT-05`, `AT-05b` |
-| `velo-ir` & verificador de IR | `VELO-SPEC-005` | `VERIFIED` | Unitarias (`velo-ir`) + `AT-10` (orden izq.->der.) + `AT-13` (IR corrupta rechazada) |
-| `velo-optimizer` (constant folding decimal) | `VELO-SPEC-004`, `VELO-SPEC-005` | `VERIFIED` | Unitarias (`velo-optimizer`) + `AT-04` (`--opt-level 0` y `1`) |
-| `velo-codegen` (WASM/WASI) | `VELO-SPEC-005`, `VELO-SPEC-007` | `VERIFIED` | `AT-03`, `AT-04`, `AT-05`, `AT-05b`, `AT-06`, `AT-08`, `AT-10` ejecutados en Wasmtime |
-| `velo-rt-abi`, `velo-rt-core`, `velo-rt-io` | `VELO-SPEC-007` | `VERIFIED` | Unitarias (`velo-rt-abi`) + `AT-01`, `AT-03` |
-| `velo-driver` & `velo` CLI | `VELO-SPEC-006`, `VELO-SPEC-007` | `VERIFIED` | `AT-01` (`velo doctor`), `AT-03` (`velo run`), `AT-09` (`--deny`), `AT-02` (`--format json`) |
-| `velo-ownership` (CFG borrow checker + NLL) | `VELO-SPEC-008` | `VERIFIED` | Unitarias (`velo-ownership`) + `AT-11a..d` (`E0402–E0404`, loops, ramas, NLL, `?`) |
-| `velo-effects` (verificador transitivo *Default Deny*) | `VELO-SPEC-008` | `VERIFIED` | Unitarias (`velo-effects`) + `AT-12a..c` (`E0501`, `E0502`, perfiles `easy`/`pro`/`systems`) |
-| Backend LLVM Nativo (`--target native` + `velo-rt-ffi`) | `VELO-SPEC-005`, `VELO-SPEC-007` | `VERIFIED` | `tests/integration/backend_parity.rs` (paridad bit-a-bit WASM vs LLVM nativo + `VELO_ABI_V0_1`) |
+| `velo-span` & `velo-diagnostics` | `VELO-SPEC-006` | `VERIFIED` | Unitarias + `AT-02` (texto y `--format json`) |
+| `velo-lexer` | `VELO-SPEC-001` | `VERIFIED` | Unitarias + `AT-02` (decimales exactos, negativos `E0001–E0005`) |
+| `velo-ast` & `velo-parser` | `VELO-SPEC-002` | `VERIFIED` | Unitarias + `AT-02` (Pratt + recuperación multi-error) |
+| `velo-resolve` | `VELO-SPEC-003`, `VELO-SPEC-007` | `VERIFIED` | Unitarias + `tests/negative/negative_cases.rs` |
+| `velo-types` & `velo-semantic` | `VELO-SPEC-003`, `VELO-SPEC-004` | `VERIFIED` | Unitarias + `AT-06`, `AT-07`, `AT-08`, `AT-09` (incl. `W0101` en tail) |
+| `velo-rt-decimal` (`#![no_std]`) | `VELO-SPEC-004` | `VERIFIED` | 8 unitarias + paridad diferencial nativo vs WASM en `AT-04`, `AT-05`, `AT-05b`, `AT-05c` |
+| `velo-ir` & verificador de IR | `VELO-SPEC-005` | `VERIFIED` | Unitarias + `AT-10` (orden izq.→der.) + `AT-13` (IR corrupta rechazada) |
+| `velo-optimizer` (constant folding exacto) | `VELO-SPEC-004`, `VELO-SPEC-005` | `VERIFIED` | Unitarias + `AT-04` (`--opt-level 0` y `1`) |
+| `velo-ownership` (CFG borrow checker + NLL) | `VELO-SPEC-008` | `VERIFIED` | Unitarias + `AT-11a..d` (`E0402–E0404`, loops, ramas, NLL, `?`) |
+| `velo-effects` (verificador transitivo *Default Deny*) | `VELO-SPEC-008` | `VERIFIED` | Unitarias + `AT-12a..c` (`E0501`, `E0502`, perfiles `easy`/`pro`/`systems`) |
+| `velo-codegen` (WASM/WASI + LLVM Nativo) | `VELO-SPEC-005`, `VELO-SPEC-007` | `VERIFIED` | `tests/integration/backend_parity.rs` (paridad bit-a-bit WASM vs LLVM nativo) |
+| `velo-rt-abi`, `core`, `io`, `ffi` (`VELO_ABI_V0_1`) | `VELO-SPEC-007` | `VERIFIED` | Unitarias + `AT-01`, `AT-03`, `backend_parity` |
+| `velo-vpm` (`velo.toml`, SemVer, SHA-256) | `VELO-SPEC-009` | `VERIFIED` | Unitarias (`velo-vpm` + vectores NIST SHA-256) + `toolchain_acceptance` |
+| `velo-fmt` (formateador canónico idempotente) | `VELO-SPEC-009` | `VERIFIED` | Unitarias (`velo-fmt`) + `toolchain_acceptance` (`--check` + idempotencia) |
+| `velo-driver` & `velo` CLI (`new`/`init`/`test`/`fmt`/`check`/`build`/`run`/`doctor`) | `VELO-SPEC-006`, `VELO-SPEC-007`, `VELO-SPEC-009` | `VERIFIED` | `toolchain_acceptance` (flujo completo WASM y LLVM nativo) |

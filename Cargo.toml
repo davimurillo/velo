@@ -22,6 +22,8 @@ members = [
     "runtime/memory",
     "runtime/io",
     "runtime/ffi",
+    "vpm",
+    "tools/velo-fmt",
     "tests",
 ]
 
