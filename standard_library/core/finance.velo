@@ -1,0 +1,51 @@
+// VELO Standard Library — `std::finance` (VELO-SPEC-012)
+// Exact base-10 financial helpers (zero Float64, explicit RoundingMode).
+
+pub enum TaxMode {
+    Exclusive,
+    Inclusive,
+}
+
+pub struct TaxBreakdown {
+    pub net: Decimal,
+    pub tax: Decimal,
+    pub gross: Decimal,
+}
+
+// Private helper — must NOT be importable outside `std::finance` (E0206)
+fn one_plus(rate: Decimal) -> Decimal {
+    return 1.0 + rate
+}
+
+pub fn compute_tax(amount: Decimal, rate: Decimal, mode: TaxMode, rounding: RoundingMode) -> Result<TaxBreakdown, DecimalError> {
+    return match mode {
+        TaxMode::Exclusive => {
+            let tax = (amount * rate).round(2, rounding)?
+            let gross = amount + tax
+            Ok(TaxBreakdown {
+                net: amount,
+                tax: tax,
+                gross: gross,
+            })
+        },
+        TaxMode::Inclusive => {
+            let divisor = one_plus(rate)
+            let net = amount.div_round(divisor, 2, rounding)?
+            let tax = amount - net
+            Ok(TaxBreakdown {
+                net: net,
+                tax: tax,
+                gross: amount,
+            })
+        },
+    }
+}
+
+pub fn apply_discount(amount: Decimal, discount_rate: Decimal, rounding: RoundingMode) -> Result<Decimal, DecimalError> {
+    let discount = (amount * discount_rate).round(2, rounding)?
+    return Ok(amount - discount)
+}
+
+pub fn split_installment(total: Decimal, months: Int64, rounding: RoundingMode) -> Result<Decimal, DecimalError> {
+    return total.div_round(Decimal::from_i64(months), 2, rounding)
+}

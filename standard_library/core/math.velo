@@ -1,0 +1,64 @@
+// VELO Standard Library — `std::math` (VELO-SPEC-012)
+// Pure deterministic integer and exact base-10 Decimal math utilities.
+
+pub fn abs_i64(x: Int64) -> Int64 {
+    if x < 0 {
+        return - x
+    }
+    return x
+}
+
+pub fn min_i64(a: Int64, b: Int64) -> Int64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+pub fn max_i64(a: Int64, b: Int64) -> Int64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+pub fn clamp_i64(x: Int64, lo: Int64, hi: Int64) -> Int64 {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+pub fn abs_dec(x: Decimal) -> Decimal {
+    if x < 0.0 {
+        return - x
+    }
+    return x
+}
+
+pub fn min_dec(a: Decimal, b: Decimal) -> Decimal {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+pub fn max_dec(a: Decimal, b: Decimal) -> Decimal {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+pub fn clamp_dec(x: Decimal, lo: Decimal, hi: Decimal) -> Decimal {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}

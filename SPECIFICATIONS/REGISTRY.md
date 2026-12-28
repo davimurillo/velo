@@ -41,6 +41,7 @@
 | `VELO-SPEC-009` | 0.1.0 | Toolchain `velo`, `velo test`, `velo fmt` y Manifiesto VPM (`velo.toml`) | `VERIFIED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-009-toolchain-and-vpm.md` |
 | `VELO-SPEC-010` | 0.2.0 | Structs Nominales, Bloques `impl` y Tuplas (Hito M7) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-010-structs-impl-tuples.md` |
 | `VELO-SPEC-011` | 0.2.0 | Enums con Datos (ADTs), `Option<T>` y `match` Exhaustivo (Hito M8) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-011-enums-option-match.md` |
+| `VELO-SPEC-012` | 0.2.0 | Módulos Multi-Archivo (`import`), Visibilidad `pub`, `std::core` y `velo.lock` (Hito M9) | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-012-modules-stdlib-vpm-lock.md` |
 
 ---
 
@@ -66,10 +67,11 @@
 
 ---
 
-## 4. Matriz de Funcionalidades (`VELO v0.2.0` — En progreso: M7–M8 Completados)
+## 4. Matriz de Funcionalidades (`VELO v0.2.0` — En progreso: M7–M9 Completados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
 | Licencia dual `MIT OR Apache-2.0` & `VELO_ABI_V0_2` (`0x0000_0200`) | `VELO-ADR-006` | `VERIFIED` | `velo-rt-abi` + `AT-01` (`velo doctor`) |
 | `struct` nominales, `impl` (`self`/`&self`/`&mut self`) y Tuplas (`.0`, `.0.1`) | `VELO-SPEC-010` | `VERIFIED` | `AT-14a..d` (paridad bit-a-bit WASM vs LLVM nativo + `E0309`, `E0311`, `E0312`, `E0401–E0403`, `E0501`) + `examples/structs_and_impl.velo` |
 | `enum` (ADT), `Option<T>`, `match` exhaustivo y `String ==` | `VELO-SPEC-011` | `VERIFIED` | `AT-15a..d` (paridad bit-a-bit WASM vs LLVM, `AbiStatus::UnwrapNone`, `E0310`, `W0102`, `E0311`, `E0312`, `E0402`) + `examples/enums_and_match.velo` |
+| Módulos multi-archivo (`import`), privacidad `pub`, `std::core` y `velo.lock` | `VELO-SPEC-012` | `VERIFIED` | `AT-16a..c` (`std::math`, `std::finance`, proyecto multi-paquete + `velo test` + `velo lock --check` SHA-256 + `E0204–E0206`, `E0501`) + `examples/stdlib_finance.velo` |

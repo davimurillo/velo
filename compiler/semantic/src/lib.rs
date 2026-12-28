@@ -2309,6 +2309,7 @@ impl<'a> Checker<'a> {
                         enum_name,
                         variant,
                         bindings,
+                        ..
                     } => {
                         let resolved_ename = if enum_name.name == "Self" {
                             self.current_self.clone().unwrap_or_else(|| enum_name.name.clone())

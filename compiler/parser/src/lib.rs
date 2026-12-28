@@ -7,14 +7,25 @@ use velo_span::Span;
 
 /// Parses a lexed token stream into a VELO [`Program`], accumulating syntax diagnostics.
 pub fn parse(tokens: &[Token], diags: &mut DiagnosticBag) -> Program {
+    parse_with_base_id(tokens, 1, diags).0
+}
+
+/// Parses a lexed token stream starting AST [`NodeId`] allocation at `base_id`,
+/// returning `(Program, next_free_id)` for globally unique IDs across multi-file builds.
+pub fn parse_with_base_id(
+    tokens: &[Token],
+    base_id: u32,
+    diags: &mut DiagnosticBag,
+) -> (Program, u32) {
     let mut parser = Parser {
         tokens,
         pos: 0,
-        next_id: 1,
+        next_id: base_id,
         allow_struct_lit: true,
         diags,
     };
-    parser.parse_program()
+    let prog = parser.parse_program();
+    (prog, parser.next_id)
 }
 
 struct Parser<'a> {
@@ -110,6 +121,7 @@ impl<'a> Parser<'a> {
             self.peek_kind(),
             TokenKind::Eof
                 | TokenKind::KwPub
+                | TokenKind::KwImport
                 | TokenKind::KwFn
                 | TokenKind::KwStruct
                 | TokenKind::KwEnum
@@ -164,6 +176,16 @@ impl<'a> Parser<'a> {
             false
         };
         match self.peek_kind() {
+            TokenKind::KwImport => {
+                if is_pub {
+                    self.diags.push(Diagnostic::error(
+                        "E0101",
+                        "`import` declarations cannot be marked `pub` in VELO v0.2",
+                        self.current().span,
+                    ));
+                }
+                self.parse_import().map(Item::Import)
+            }
             TokenKind::KwFn => self.parse_function(is_pub).map(Item::Function),
             TokenKind::KwStruct => self.parse_struct(is_pub).map(Item::Struct),
             TokenKind::KwEnum => self.parse_enum(is_pub).map(Item::Enum),
@@ -183,13 +205,64 @@ impl<'a> Parser<'a> {
                 let span = self.current().span;
                 self.diags.push(Diagnostic::error(
                     "E0101",
-                    format!("expected top-level item (`fn`, `struct`, `enum`, `impl`, `const`, `type`), found `{other:?}`"),
+                    format!("expected top-level item (`import`, `fn`, `struct`, `enum`, `impl`, `const`, `type`), found `{other:?}`"),
                     span,
                 ));
                 self.bump();
                 None
             }
         }
+    }
+
+    fn parse_import(&mut self) -> Option<ImportDecl> {
+        let start = self.bump().span; // 'import'
+        let first = self.parse_ident("module name")?;
+        let mut end = first.span;
+        let mut path = vec![first];
+        while *self.peek_kind() == TokenKind::ColonColon {
+            self.bump();
+            let seg = self.parse_ident("module path segment")?;
+            end = seg.span;
+            path.push(seg);
+        }
+
+        let spec = if *self.peek_kind() == TokenKind::LBrace {
+            self.bump();
+            self.skip_newlines();
+            let mut symbols = Vec::new();
+            while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+                if let Some(sym) = self.parse_ident("imported symbol name") {
+                    symbols.push(sym);
+                } else {
+                    break;
+                }
+                self.skip_newlines();
+                if *self.peek_kind() == TokenKind::Comma {
+                    self.bump();
+                    self.skip_newlines();
+                } else {
+                    break;
+                }
+            }
+            if let Some(rb) = self.expect(TokenKind::RBrace, "`}`") {
+                end = rb;
+            }
+            ImportSpec::Symbols(symbols)
+        } else if *self.peek_kind() == TokenKind::KwAs {
+            self.bump();
+            let alias = self.parse_ident("module alias")?;
+            end = alias.span;
+            ImportSpec::Module { alias: Some(alias) }
+        } else {
+            ImportSpec::Module { alias: None }
+        };
+
+        Some(ImportDecl {
+            id: self.alloc_id(),
+            path,
+            spec,
+            span: start.merge(end),
+        })
     }
 
     fn parse_impl(&mut self) -> Option<ImplDecl> {
@@ -1569,10 +1642,21 @@ impl<'a> Parser<'a> {
                 };
                 if *self.peek_kind() == TokenKind::ColonColon {
                     self.bump();
-                    let variant = self.parse_ident("enum variant name").unwrap_or(Ident {
+                    let second = self.parse_ident("enum or variant name").unwrap_or(Ident {
                         name: String::new(),
                         span: start,
                     });
+                    let (module_alias, enum_name, variant) =
+                        if *self.peek_kind() == TokenKind::ColonColon {
+                            self.bump();
+                            let third = self.parse_ident("enum variant name").unwrap_or(Ident {
+                                name: String::new(),
+                                span: second.span,
+                            });
+                            (Some(ident), second, third)
+                        } else {
+                            (None, ident, second)
+                        };
                     let mut end = variant.span;
                     let mut bindings = Vec::new();
                     if *self.peek_kind() == TokenKind::LParen {
@@ -1595,7 +1679,8 @@ impl<'a> Parser<'a> {
                     return Pattern {
                         id: self.alloc_id(),
                         kind: PatternKind::Variant {
-                            enum_name: ident,
+                            module_alias,
+                            enum_name,
                             variant,
                             bindings,
                         },

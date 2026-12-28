@@ -223,7 +223,7 @@ impl<'a> Resolver<'a> {
                     self.res.node_symbols.insert(t.id, id);
                     self.res.top_level.insert(t.name.name.clone(), id);
                 }
-                Item::Impl(_) => {}
+                Item::Import(_) | Item::Impl(_) => {}
             }
         }
 

@@ -56,6 +56,7 @@ dependencies = [
 name = "velo-driver"
 version = "0.1.0"
 dependencies = [
+ "velo-ast",
  "velo-codegen",
  "velo-diagnostics",
  "velo-effects",
@@ -67,6 +68,7 @@ dependencies = [
  "velo-resolve",
  "velo-semantic",
  "velo-span",
+ "velo-vpm",
 ]
 
 [[package]]
