@@ -1,5 +1,7 @@
 //! Compiler pipeline driver orchestrating all VELO phases.
 
+pub mod modules;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,10 +11,8 @@ use velo_codegen::{CodegenBackend, LlvmIrBackend, Target, WasmWasiBackend};
 use velo_diagnostics::{Diagnostic, DiagnosticBag, DiagnosticPolicy};
 use velo_effects::{LanguageProfile, check_effects};
 use velo_ir::{IrModule, lower_program, verify_module};
-use velo_lexer::lex;
 use velo_optimizer::{OptLevel, optimize_module};
 use velo_ownership::check_ownership;
-use velo_parser::parse;
 use velo_resolve::resolve_program;
 use velo_semantic::check_program;
 use velo_span::{SourceMap, Span};
@@ -81,21 +81,54 @@ impl CompilationOutput {
     }
 }
 
-/// Runs full static verification: lex, parse, resolve, types/decimals, IR verify,
-/// CFG ownership/borrowing (`E0402–E0404`), and Default-Deny effects (`E0501–E0502`).
+/// Runs full static verification on an in-memory source string (supports `import std::*`).
 pub fn check_source(
     file_name: impl Into<String>,
     source: impl Into<String>,
     options: CompileOptions,
 ) -> CompilationOutput {
-    let name_str = file_name.into();
+    check_source_internal(file_name.into(), source.into(), None, options)
+}
+
+/// Runs full static verification on an on-disk `.velo` file with multi-file `import`
+/// resolution (`std::*`, local modules, and `velo.toml` path dependencies).
+pub fn check_file(path: &Path, options: CompileOptions) -> Result<CompilationOutput, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    Ok(check_source_internal(
+        path.display().to_string(),
+        source,
+        Some(path),
+        options,
+    ))
+}
+
+fn check_source_internal(
+    name_str: String,
+    source: String,
+    root_file_path: Option<&Path>,
+    options: CompileOptions,
+) -> CompilationOutput {
     let mut source_map = SourceMap::new();
-    let file_id = source_map.add_file(name_str.clone(), source);
-    let src_ref = source_map.get(file_id).unwrap().source.clone();
     let mut diags = DiagnosticBag::new(options.effective_policy());
 
-    let tokens = lex(file_id, &src_ref, &mut diags);
-    let program = parse(&tokens, &mut diags);
+    let program = modules::load_and_link_program(
+        &name_str,
+        &source,
+        root_file_path,
+        &mut source_map,
+        &mut diags,
+    );
+    if diags.has_errors() {
+        return CompilationOutput {
+            source_map,
+            diagnostics: diags,
+            ir: None,
+            wasm_bytes: None,
+            llvm_ir: None,
+        };
+    }
+
     let resolution = resolve_program(&program, &mut diags);
     let checked = check_program(&program, &resolution, &mut diags);
 
@@ -128,20 +161,53 @@ pub fn check_source(
     }
 }
 
-/// Compiles VELO source through the entire verified pipeline for the requested backend.
+/// Compiles VELO in-memory source through the entire verified pipeline (supports `import std::*`).
 pub fn compile_source(
     file_name: impl Into<String>,
     source: impl Into<String>,
     options: CompileOptions,
 ) -> CompilationOutput {
-    let name_str = file_name.into();
+    compile_source_internal(file_name.into(), source.into(), None, options)
+}
+
+/// Compiles an on-disk `.velo` entry file with full multi-file `import` linking.
+pub fn compile_file(path: &Path, options: CompileOptions) -> Result<CompilationOutput, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    Ok(compile_source_internal(
+        path.display().to_string(),
+        source,
+        Some(path),
+        options,
+    ))
+}
+
+fn compile_source_internal(
+    name_str: String,
+    source: String,
+    root_file_path: Option<&Path>,
+    options: CompileOptions,
+) -> CompilationOutput {
     let mut source_map = SourceMap::new();
-    let file_id = source_map.add_file(name_str.clone(), source);
-    let src_ref = source_map.get(file_id).unwrap().source.clone();
     let mut diags = DiagnosticBag::new(options.effective_policy());
 
-    let tokens = lex(file_id, &src_ref, &mut diags);
-    let program = parse(&tokens, &mut diags);
+    let program = modules::load_and_link_program(
+        &name_str,
+        &source,
+        root_file_path,
+        &mut source_map,
+        &mut diags,
+    );
+    if diags.has_errors() {
+        return CompilationOutput {
+            source_map,
+            diagnostics: diags,
+            ir: None,
+            wasm_bytes: None,
+            llvm_ir: None,
+        };
+    }
+
     let resolution = resolve_program(&program, &mut diags);
     let checked = check_program(&program, &resolution, &mut diags);
 
@@ -427,14 +493,49 @@ pub fn run_velo_tests(
     source: impl Into<String>,
     options: CompileOptions,
 ) -> TestFileReport {
-    let file_str = file_name.into();
+    run_velo_tests_internal(file_name.into(), source.into(), None, options)
+}
+
+/// Discovers and runs every `fn test_*()` in an on-disk `.velo` file with multi-file `import` resolution.
+pub fn run_velo_tests_file(path: &Path, options: CompileOptions) -> TestFileReport {
+    let file_str = path.display().to_string();
+    let source = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            return TestFileReport {
+                file: file_str,
+                compile_error: Some(format!("cannot read `{}`: {e}", path.display())),
+                cases: Vec::new(),
+            };
+        }
+    };
+    run_velo_tests_internal(file_str, source, Some(path), options)
+}
+
+fn run_velo_tests_internal(
+    file_str: String,
+    source: String,
+    root_file_path: Option<&Path>,
+    options: CompileOptions,
+) -> TestFileReport {
     let mut source_map = SourceMap::new();
-    let file_id = source_map.add_file(file_str.clone(), source);
-    let src_ref = source_map.get(file_id).unwrap().source.clone();
     let mut diags = DiagnosticBag::new(options.effective_policy());
 
-    let tokens = lex(file_id, &src_ref, &mut diags);
-    let program = parse(&tokens, &mut diags);
+    let program = modules::load_and_link_program(
+        &file_str,
+        &source,
+        root_file_path,
+        &mut source_map,
+        &mut diags,
+    );
+    if diags.has_errors() {
+        return TestFileReport {
+            file: file_str,
+            compile_error: Some(diags.render_text(&source_map)),
+            cases: Vec::new(),
+        };
+    }
+
     let resolution = resolve_program(&program, &mut diags);
     let checked = check_program(&program, &resolution, &mut diags);
 

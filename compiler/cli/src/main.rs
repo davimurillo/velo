@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use velo_diagnostics::DiagnosticPolicy;
 use velo_driver::{
-    CompileOptions, CompileTarget, DiagnosticFormat, Profile, check_source, compile_source,
-    find_clang, find_native_runtime_lib, find_wasmtime, link_llvm_ir_to_native, run_velo_tests,
+    CompileOptions, CompileTarget, DiagnosticFormat, Profile, check_file, compile_file, find_clang,
+    find_native_runtime_lib, find_wasmtime, link_llvm_ir_to_native, run_velo_tests_file,
     run_wasm_sandboxed,
 };
 use velo_fmt::format_source;
 use velo_optimizer::OptLevel;
 use velo_rt_abi::{VELO_ABI_MAJOR, VELO_ABI_MINOR, VELO_ABI_PATCH, VELO_ABI_VERSION};
-use velo_vpm::{VeloManifest, init_existing_dir, scaffold_new_project};
+use velo_vpm::{VeloLockfile, VeloManifest, init_existing_dir, scaffold_new_project};
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -41,6 +41,7 @@ fn main() -> ExitCode {
         "run" => cmd_run(&args[1..]),
         "test" => cmd_test(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
+        "lock" => cmd_lock(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`");
             print_usage();
@@ -64,6 +65,7 @@ fn print_usage() {
          \trun   [file.velo]   Compile and execute (WASI sandbox by default, or --target native)\n\
          \ttest  [path]        Discover and execute `fn test_*()` suites\n\
          \tfmt   <path>        Format `.velo` files canonically (use `--check` for CI)\n\
+         \tlock  [--check]     Generate or verify deterministic `velo.lock` (SHA-256)\n\
          \tdoctor              Inspect toolchain, ABI, backends, and active verifiers\n\
          \n\
          OPTIONS:\n\
@@ -345,15 +347,13 @@ fn cmd_check(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match fs::read_to_string(&file) {
-        Ok(s) => s,
+    let result = match check_file(&file, parsed.options) {
+        Ok(r) => r,
         Err(e) => {
-            eprintln!("error: cannot read `{}`: {e}", file.display());
+            eprintln!("error: {e}");
             return ExitCode::from(1);
         }
     };
-
-    let result = check_source(file.display().to_string(), source, parsed.options);
     let rendered = result.render_diagnostics(parsed.format);
     if !rendered.is_empty() && rendered != "[]" {
         eprint!("{rendered}");
@@ -380,15 +380,13 @@ fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match fs::read_to_string(&file) {
-        Ok(s) => s,
+    let result = match compile_file(&file, parsed.options) {
+        Ok(r) => r,
         Err(e) => {
-            eprintln!("error: cannot read `{}`: {e}", file.display());
+            eprintln!("error: {e}");
             return ExitCode::from(1);
         }
     };
-
-    let result = compile_source(file.display().to_string(), source, parsed.options);
     let rendered = result.render_diagnostics(parsed.format);
     if !rendered.is_empty() && rendered != "[]" {
         eprint!("{rendered}");
@@ -456,15 +454,13 @@ fn cmd_run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let source = match fs::read_to_string(&file) {
-        Ok(s) => s,
+    let result = match compile_file(&file, parsed.options) {
+        Ok(r) => r,
         Err(e) => {
-            eprintln!("error: cannot read `{}`: {e}", file.display());
+            eprintln!("error: {e}");
             return ExitCode::from(1);
         }
     };
-
-    let result = compile_source(file.display().to_string(), source, parsed.options);
     let rendered = result.render_diagnostics(parsed.format);
     if !rendered.is_empty() && rendered != "[]" {
         eprint!("{rendered}");
@@ -534,14 +530,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
     let mut had_compile_error = false;
 
     for file in velo_files {
-        let source = match fs::read_to_string(&file) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("error: cannot read `{}`: {e}", file.display());
-                return ExitCode::from(1);
-            }
-        };
-        let report = run_velo_tests(file.display().to_string(), source, parsed.options);
+        let report = run_velo_tests_file(&file, parsed.options);
         if let Some(err) = &report.compile_error {
             had_compile_error = true;
             eprintln!("COMPILE FAIL {}:\n{err}", report.file);
@@ -628,6 +617,43 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+fn cmd_lock(args: &[String]) -> ExitCode {
+    let check_only = args.iter().any(|a| a == "--check");
+    let root = match env::current_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: cannot determine current directory: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    if check_only {
+        match VeloLockfile::verify(&root) {
+            Ok(()) => {
+                println!("velo.lock verified (SHA-256 integrity OK)");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            }
+        }
+    } else {
+        match VeloLockfile::write_to(&root) {
+            Ok(lock) => {
+                println!(
+                    "wrote velo.lock ({} package(s) locked with SHA-256)",
+                    lock.packages.len()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            }
+        }
     }
 }
 

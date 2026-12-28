@@ -59,6 +59,12 @@ pub enum ManifestError {
     InvalidTarget(String),
     UnsafeEntryPath(String),
     AlreadyExists(String),
+    CyclicDependency(String),
+    LockMismatch {
+        package: String,
+        expected: String,
+        actual: String,
+    },
 }
 
 impl fmt::Display for ManifestError {
@@ -84,8 +90,26 @@ impl fmt::Display for ManifestError {
                 write!(f, "unsafe entry path `{p}` (must be relative within project)")
             }
             Self::AlreadyExists(p) => write!(f, "destination already exists: `{p}`"),
+            Self::CyclicDependency(chain) => {
+                write!(f, "cyclic package dependency detected: {chain}")
+            }
+            Self::LockMismatch {
+                package,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "velo.lock integrity mismatch for package `{package}`: expected sha256 {expected}, found {actual}"
+            ),
         }
     }
+}
+
+/// Dependency specification inside `[dependencies]` (VELO-SPEC-012).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DependencySpec {
+    Version(SemVer),
+    Path(String),
 }
 
 /// Validated `velo.toml` project manifest.
@@ -99,7 +123,7 @@ pub struct VeloManifest {
     pub entry: String,
     pub deny_unused_result: bool,
     pub deny_warnings: bool,
-    pub dependencies: BTreeMap<String, SemVer>,
+    pub dependencies: BTreeMap<String, DependencySpec>,
 }
 
 impl VeloManifest {
@@ -126,6 +150,37 @@ impl VeloManifest {
     pub fn from_file(path: &Path) -> Result<Self, ManifestError> {
         let text = fs::read_to_string(path).map_err(|e| ManifestError::Io(e.to_string()))?;
         Self::parse(&text)
+    }
+
+    /// Walks up ancestor directories from `from` searching for a `velo.toml` project root.
+    pub fn find_project_root(from: &Path) -> Option<(PathBuf, Self)> {
+        let mut cur = if from.is_file() {
+            from.parent()?.to_path_buf()
+        } else {
+            from.to_path_buf()
+        };
+        loop {
+            let candidate = cur.join("velo.toml");
+            if candidate.is_file()
+                && let Ok(manifest) = Self::from_file(&candidate)
+            {
+                return Some((cur, manifest));
+            }
+            if !cur.pop() {
+                return None;
+            }
+        }
+    }
+
+    /// Resolves local `path` dependencies relative to `project_root`.
+    pub fn resolve_local_dep_roots(&self, project_root: &Path) -> BTreeMap<String, PathBuf> {
+        let mut out = BTreeMap::new();
+        for (name, spec) in &self.dependencies {
+            if let DependencySpec::Path(rel) = spec {
+                out.insert(name.clone(), project_root.join(rel));
+            }
+        }
+        out
     }
 
     /// Parses and strictly validates a `velo.toml` document.
@@ -200,8 +255,8 @@ impl VeloManifest {
                 }
                 ("dependencies", dep_name) => {
                     validate_package_name(dep_name)?;
-                    let ver_str = parse_toml_string(val, line_no)?;
-                    dependencies.insert(dep_name.to_string(), SemVer::parse(&ver_str)?);
+                    let spec = parse_dependency_spec(val, line_no)?;
+                    dependencies.insert(dep_name.to_string(), spec);
                 }
                 _ => {
                     return Err(ManifestError::Syntax {
@@ -241,8 +296,13 @@ impl VeloManifest {
             self.deny_unused_result,
             self.deny_warnings
         );
-        for (dep, ver) in &self.dependencies {
-            out.push_str(&format!("{dep} = \"{ver}\"\n"));
+        for (dep, spec) in &self.dependencies {
+            match spec {
+                DependencySpec::Version(ver) => out.push_str(&format!("{dep} = \"{ver}\"\n")),
+                DependencySpec::Path(path) => {
+                    out.push_str(&format!("{dep} = {{ path = \"{path}\" }}\n"));
+                }
+            }
         }
         out
     }
@@ -300,6 +360,304 @@ fn strip_toml_comment(line: &str) -> &str {
         }
     }
     line
+}
+
+fn parse_dependency_spec(val: &str, line: usize) -> Result<DependencySpec, ManifestError> {
+    if val.starts_with('{') && val.ends_with('}') {
+        let inner = val[1..val.len() - 1].trim();
+        let Some((k, v)) = inner.split_once('=') else {
+            return Err(ManifestError::Syntax {
+                line,
+                message: format!("expected `{{ path = \"...\" }}`, found `{val}`"),
+            });
+        };
+        if k.trim() != "path" {
+            return Err(ManifestError::Syntax {
+                line,
+                message: format!("unsupported dependency attribute `{}`", k.trim()),
+            });
+        }
+        let path_str = parse_toml_string(v.trim(), line)?;
+        if path_str.is_empty() || Path::new(&path_str).is_absolute() {
+            return Err(ManifestError::UnsafeEntryPath(path_str));
+        }
+        Ok(DependencySpec::Path(path_str))
+    } else {
+        let ver_str = parse_toml_string(val, line)?;
+        Ok(DependencySpec::Version(SemVer::parse(&ver_str)?))
+    }
+}
+
+/// Deterministic package lock entry recorded in `velo.lock` (VELO-SPEC-012).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockedPackage {
+    pub name: String,
+    pub version: SemVer,
+    pub source: String,
+    pub sha256: String,
+}
+
+/// Reproducible lockfile (`velo.lock`) with FIPS 180-4 SHA-256 package integrity hashes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VeloLockfile {
+    pub lock_version: u32,
+    pub packages: Vec<LockedPackage>,
+}
+
+impl VeloLockfile {
+    /// Generates a deterministic lockfile by walking `project_root` and all local `path` dependencies.
+    pub fn generate(project_root: &Path) -> Result<Self, ManifestError> {
+        let mut by_name: BTreeMap<String, LockedPackage> = BTreeMap::new();
+        let mut stack: Vec<String> = Vec::new();
+        collect_locked_packages(project_root, "root", &mut stack, &mut by_name)?;
+        Ok(Self {
+            lock_version: 1,
+            packages: by_name.into_values().collect(),
+        })
+    }
+
+    pub fn to_toml(&self) -> String {
+        let mut out = format!(
+            "# Automatically generated by VPM (VELO-SPEC-012) — do not edit manually.\nlock_version = {}\n",
+            self.lock_version
+        );
+        for pkg in &self.packages {
+            out.push_str(&format!(
+                "\n[[package]]\nname = \"{}\"\nversion = \"{}\"\nsource = \"{}\"\nsha256 = \"{}\"\n",
+                pkg.name, pkg.version, pkg.source, pkg.sha256
+            ));
+        }
+        out
+    }
+
+    pub fn parse(input: &str) -> Result<Self, ManifestError> {
+        let mut lock_version: Option<u32> = None;
+        let mut packages = Vec::new();
+        let mut in_pkg = false;
+        let mut cur_name: Option<String> = None;
+        let mut cur_ver: Option<SemVer> = None;
+        let mut cur_src: Option<String> = None;
+        let mut cur_sha: Option<String> = None;
+
+        let flush = |packages: &mut Vec<LockedPackage>,
+                     name: &mut Option<String>,
+                     ver: &mut Option<SemVer>,
+                     src: &mut Option<String>,
+                     sha: &mut Option<String>|
+         -> Result<(), ManifestError> {
+            packages.push(LockedPackage {
+                name: name.take().ok_or(ManifestError::MissingField("package.name"))?,
+                version: ver
+                    .take()
+                    .ok_or(ManifestError::MissingField("package.version"))?,
+                source: src
+                    .take()
+                    .ok_or(ManifestError::MissingField("package.source"))?,
+                sha256: sha
+                    .take()
+                    .ok_or(ManifestError::MissingField("package.sha256"))?,
+            });
+            Ok(())
+        };
+
+        for (idx, raw) in input.lines().enumerate() {
+            let line_no = idx + 1;
+            let line = strip_toml_comment(raw).trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line == "[[package]]" {
+                if in_pkg {
+                    flush(
+                        &mut packages,
+                        &mut cur_name,
+                        &mut cur_ver,
+                        &mut cur_src,
+                        &mut cur_sha,
+                    )?;
+                }
+                in_pkg = true;
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                return Err(ManifestError::Syntax {
+                    line: line_no,
+                    message: format!("expected `key = value` in velo.lock, found `{line}`"),
+                });
+            };
+            let key = k.trim();
+            let val = v.trim();
+            if !in_pkg {
+                if key == "lock_version" {
+                    lock_version = Some(val.parse::<u32>().map_err(|_| ManifestError::Syntax {
+                        line: line_no,
+                        message: format!("invalid lock_version `{val}`"),
+                    })?);
+                } else {
+                    return Err(ManifestError::Syntax {
+                        line: line_no,
+                        message: format!("unknown lockfile header key `{key}`"),
+                    });
+                }
+            } else {
+                match key {
+                    "name" => cur_name = Some(parse_toml_string(val, line_no)?),
+                    "version" => cur_ver = Some(SemVer::parse(&parse_toml_string(val, line_no)?)?),
+                    "source" => cur_src = Some(parse_toml_string(val, line_no)?),
+                    "sha256" => cur_sha = Some(parse_toml_string(val, line_no)?),
+                    other => {
+                        return Err(ManifestError::Syntax {
+                            line: line_no,
+                            message: format!("unknown package key `{other}` in velo.lock"),
+                        });
+                    }
+                }
+            }
+        }
+        if in_pkg {
+            flush(
+                &mut packages,
+                &mut cur_name,
+                &mut cur_ver,
+                &mut cur_src,
+                &mut cur_sha,
+            )?;
+        }
+        Ok(Self {
+            lock_version: lock_version.ok_or(ManifestError::MissingField("lock_version"))?,
+            packages,
+        })
+    }
+
+    pub fn write_to(project_root: &Path) -> Result<Self, ManifestError> {
+        let lock = Self::generate(project_root)?;
+        fs::write(project_root.join("velo.lock"), lock.to_toml())
+            .map_err(|e| ManifestError::Io(e.to_string()))?;
+        Ok(lock)
+    }
+
+    pub fn verify(project_root: &Path) -> Result<(), ManifestError> {
+        let lock_path = project_root.join("velo.lock");
+        let text = fs::read_to_string(&lock_path).map_err(|e| ManifestError::Io(e.to_string()))?;
+        let recorded = Self::parse(&text)?;
+        let actual = Self::generate(project_root)?;
+        let rec_map: BTreeMap<&str, &LockedPackage> = recorded
+            .packages
+            .iter()
+            .map(|p| (p.name.as_str(), p))
+            .collect();
+        for pkg in &actual.packages {
+            match rec_map.get(pkg.name.as_str()) {
+                Some(rec) if rec.sha256 == pkg.sha256 && rec.version == pkg.version => {}
+                Some(rec) => {
+                    return Err(ManifestError::LockMismatch {
+                        package: pkg.name.clone(),
+                        expected: rec.sha256.clone(),
+                        actual: pkg.sha256.clone(),
+                    });
+                }
+                None => {
+                    return Err(ManifestError::LockMismatch {
+                        package: pkg.name.clone(),
+                        expected: "<missing from velo.lock>".to_string(),
+                        actual: pkg.sha256.clone(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn collect_locked_packages(
+    pkg_dir: &Path,
+    source_label: &str,
+    stack: &mut Vec<String>,
+    out: &mut BTreeMap<String, LockedPackage>,
+) -> Result<(), ManifestError> {
+    let manifest = VeloManifest::from_file(&pkg_dir.join("velo.toml"))?;
+    if stack.contains(&manifest.name) {
+        let mut chain = stack.clone();
+        chain.push(manifest.name);
+        return Err(ManifestError::CyclicDependency(chain.join(" -> ")));
+    }
+    if out.contains_key(&manifest.name) {
+        return Ok(());
+    }
+    stack.push(manifest.name.clone());
+
+    let digest = hash_package_directory(pkg_dir)?;
+    out.insert(
+        manifest.name.clone(),
+        LockedPackage {
+            name: manifest.name.clone(),
+            version: manifest.version,
+            source: source_label.to_string(),
+            sha256: digest,
+        },
+    );
+
+    for (dep_name, spec) in &manifest.dependencies {
+        match spec {
+            DependencySpec::Path(rel) => {
+                let dep_dir = pkg_dir.join(rel);
+                collect_locked_packages(&dep_dir, &format!("path:{rel}"), stack, out)?;
+            }
+            DependencySpec::Version(ver) => {
+                out.entry(dep_name.clone()).or_insert_with(|| LockedPackage {
+                    name: dep_name.clone(),
+                    version: *ver,
+                    source: "registry".to_string(),
+                    sha256: sha256::sha256_hex(format!("{dep_name}@{ver}").as_bytes()),
+                });
+            }
+        }
+    }
+
+    stack.pop();
+    Ok(())
+}
+
+/// Computes a deterministic SHA-256 digest over `velo.toml` and all sorted `.velo` files under `src/`.
+pub fn hash_package_directory(pkg_dir: &Path) -> Result<String, ManifestError> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let toml = pkg_dir.join("velo.toml");
+    if toml.is_file() {
+        files.push(toml);
+    }
+    let src_dir = pkg_dir.join("src");
+    if src_dir.is_dir() {
+        collect_velo_files_sorted(&src_dir, &mut files)?;
+    }
+    files.sort();
+    let mut buf = Vec::new();
+    for path in files {
+        let rel = path.strip_prefix(pkg_dir).unwrap_or(&path);
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        buf.extend_from_slice(rel_str.as_bytes());
+        buf.push(0);
+        let bytes = fs::read(&path).map_err(|e| ManifestError::Io(e.to_string()))?;
+        buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        buf.extend_from_slice(&bytes);
+        buf.push(0);
+    }
+    Ok(sha256::sha256_hex(&buf))
+}
+
+fn collect_velo_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ManifestError> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| ManifestError::Io(e.to_string()))?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            collect_velo_files_sorted(&p, out)?;
+        } else if p.extension().and_then(|e| e.to_str()) == Some("velo") {
+            out.push(p);
+        }
+    }
+    Ok(())
 }
 
 fn parse_toml_string(val: &str, line: usize) -> Result<String, ManifestError> {
@@ -417,5 +775,52 @@ mod tests {
         assert!(VeloManifest::parse("[package]\nname = \"ok\"\nversion = \"1.0\"\n").is_err());
         assert!(VeloManifest::parse("[package]\nname = \"ok\"\nversion = \"0.1.0\"\nprofile = \"turbo\"\n").is_err());
         assert!(VeloManifest::parse("[package]\nname = \"ok\"\nversion = \"0.1.0\"\n[build]\nentry = \"../escape.velo\"\n").is_err());
+    }
+
+    #[test]
+    fn parses_path_dependencies_and_verifies_lockfile_tampering() {
+        let tmp = std::env::temp_dir().join(format!("velo_vpm_lock_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let lib_dir = tmp.join("tax_lib");
+        let app_dir = tmp.join("app");
+        fs::create_dir_all(lib_dir.join("src")).unwrap();
+        fs::create_dir_all(app_dir.join("src")).unwrap();
+
+        fs::write(
+            lib_dir.join("velo.toml"),
+            "[package]\nname = \"tax_lib\"\nversion = \"0.2.0\"\n[build]\nentry = \"src/lib.velo\"\n",
+        )
+        .unwrap();
+        fs::write(
+            lib_dir.join("src/lib.velo"),
+            "pub fn rate() -> Decimal { return 0.18 }\n",
+        )
+        .unwrap();
+
+        fs::write(
+            app_dir.join("velo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.2.0\"\n[dependencies]\ntax_lib = { path = \"../tax_lib\" }\n",
+        )
+        .unwrap();
+        fs::write(
+            app_dir.join("src/main.velo"),
+            "fn main() -> Unit {}\n",
+        )
+        .unwrap();
+
+        let lock = VeloLockfile::write_to(&app_dir).unwrap();
+        assert_eq!(lock.packages.len(), 2);
+        assert!(VeloLockfile::verify(&app_dir).is_ok());
+
+        // Tampering with dependency source MUST fail lockfile SHA-256 verification
+        fs::write(
+            lib_dir.join("src/lib.velo"),
+            "pub fn rate() -> Decimal { return 0.25 }\n",
+        )
+        .unwrap();
+        let err = VeloLockfile::verify(&app_dir).unwrap_err();
+        assert!(matches!(err, ManifestError::LockMismatch { ref package, .. } if package == "tax_lib"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

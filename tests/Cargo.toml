@@ -48,6 +48,10 @@ path = "semantics/structs_impl_tuples_acceptance.rs"
 name = "enums_acceptance"
 path = "semantics/enums_option_match_acceptance.rs"
 
+[[test]]
+name = "modules_acceptance"
+path = "integration/modules_stdlib_vpm_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

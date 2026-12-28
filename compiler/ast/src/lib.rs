@@ -35,12 +35,30 @@ pub struct Program {
 /// Top-level item declarations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
+    Import(ImportDecl),
     Function(FunctionDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
     Impl(ImplDecl),
     Const(ConstDecl),
     TypeAlias(TypeAliasDecl),
+}
+
+/// Module import declaration (`import std::finance { compute_tax }` or `import billing::tax as tx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportDecl {
+    pub id: NodeId,
+    pub path: Vec<Ident>,
+    pub spec: ImportSpec,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportSpec {
+    /// Imports module namespace (`import a::b` or `import a::b as alias`).
+    Module { alias: Option<Ident> },
+    /// Imports explicit `pub` symbols into local scope (`import a::b { Foo, bar }`).
+    Symbols(Vec<Ident>),
 }
 
 /// Inherent `impl TypeName { fn ... }` block (VELO-SPEC-010).
@@ -341,6 +359,7 @@ pub enum PatternKind {
     Ok(PatternBinding),
     Err(PatternBinding),
     Variant {
+        module_alias: Option<Ident>,
         enum_name: Ident,
         variant: Ident,
         bindings: Vec<PatternBinding>,
