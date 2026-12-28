@@ -76,6 +76,7 @@ fn main() -> Unit {
                 deny_unused_result: true,
                 deny_warnings: false,
             },
+            ..CompileOptions::default()
         },
     );
     assert!(!denied.succeeded());
@@ -99,6 +100,7 @@ fn main() -> Unit {
                 deny_unused_result: true,
                 deny_warnings: true,
             },
+            ..CompileOptions::default()
         },
     );
     assert!(clean.succeeded());

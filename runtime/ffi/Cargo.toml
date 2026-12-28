@@ -1,0 +1,19 @@
+[package]
+name = "velo-rt-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+velo-rt-abi = { path = "../abi" }
+velo-rt-decimal = { path = "../decimal" }
+
+[lints.rust]
+unsafe_code = "allow"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = "warn"

@@ -36,7 +36,7 @@
 | `VELO-SPEC-005` | 0.1.0 | VELO Intermediate Representation (VELO IR v0.1) | `VERIFIED` | `SPECIFICATIONS/INTERMEDIATE_REPRESENTATION/VELO-SPEC-005-velo-ir.md` |
 | `VELO-SPEC-006` | 0.1.0 | Modelo de Errores, `Result<T,E>` y Diagnósticos Estructurados | `VERIFIED` | `SPECIFICATIONS/SEMANTICS/VELO-SPEC-006-errors-and-diagnostics.md` |
 | `VELO-SPEC-007` | 0.1.0 | Modelo de Módulos, Runtime Modular y ABI v0.1 | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-007-modules-runtime-abi.md` |
-| `VELO-SPEC-008` | 0.1.0 | Ownership, Borrowing, Efectos y Perfiles del Lenguaje | `SPECIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-008-memory-effects-profiles.md` |
+| `VELO-SPEC-008` | 0.1.0 | Ownership, Borrowing, Efectos y Perfiles del Lenguaje | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-008-memory-effects-profiles.md` |
 
 ---
 
@@ -56,5 +56,5 @@
 | `velo-rt-abi`, `velo-rt-core`, `velo-rt-io` | `VELO-SPEC-007` | `VERIFIED` | Unitarias (`velo-rt-abi`) + `AT-01`, `AT-03` |
 | `velo-driver` & `velo` CLI | `VELO-SPEC-006`, `VELO-SPEC-007` | `VERIFIED` | `AT-01` (`velo doctor`), `AT-03` (`velo run`), `AT-09` (`--deny`), `AT-02` (`--format json`) |
 | `velo-ownership` (CFG borrow checker + NLL) | `VELO-SPEC-008` | `VERIFIED` | Unitarias (`velo-ownership`) + `AT-11a..d` (`E0402–E0404`, loops, ramas, NLL, `?`) |
-| `velo-effects` (verificador transitivo) | `VELO-SPEC-008` | `SPECIFIED` | Planificado para **M5** (cláusulas `effects [...]` parseadas y preservadas en IR) |
-| Backend LLVM Nativo | `VELO-SPEC-005`, `VELO-SPEC-007` | `SPECIFIED` | Planificado para **M5** |
+| `velo-effects` (verificador transitivo *Default Deny*) | `VELO-SPEC-008` | `VERIFIED` | Unitarias (`velo-effects`) + `AT-12a..c` (`E0501`, `E0502`, perfiles `easy`/`pro`/`systems`) |
+| Backend LLVM Nativo (`--target native` + `velo-rt-ffi`) | `VELO-SPEC-005`, `VELO-SPEC-007` | `VERIFIED` | `tests/integration/backend_parity.rs` (paridad bit-a-bit WASM vs LLVM nativo + `VELO_ABI_V0_1`) |

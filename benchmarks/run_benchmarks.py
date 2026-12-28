@@ -81,6 +81,14 @@ def compile_velo(src: Path, dst: Path):
     return compile_ms, size_bytes
 
 
+def compile_velo_native(src: Path, dst: Path):
+    t0 = time.perf_counter()
+    run_cmd([str(VELO), "build", "--target", "native", str(src), "-o", str(dst)])
+    compile_ms = (time.perf_counter() - t0) * 1000.0
+    size_bytes = dst.stat().st_size
+    return compile_ms, size_bytes
+
+
 def print_table(title, rows):
     print(f"\n### {title}")
     print(f"| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo al más rápido |")
@@ -101,6 +109,7 @@ def main():
     # Build release artifacts first
     print("\nBuilding release binaries...")
     run_cmd([CARGO, "build", "--release", "--bin", "velo"])
+    run_cmd([CARGO, "build", "--release", "-p", "velo-rt-ffi"])
     run_cmd([CARGO, "build", "--release", "-p", "velo-rt-decimal", "--examples"])
 
     # Compile C and Rust benchmarks
@@ -111,17 +120,24 @@ def main():
     run_cmd([RUSTC, "-O", str(BENCH_DIR / "int_loop/bench.rs"), "-o", str(int_rs_bin)])
     run_cmd([CLANG, "-O3", str(BENCH_DIR / "decimal_ledger/bench.c"), "-o", str(dec_c_bin)])
 
-    # Compile VELO benchmarks to standalone WASM
+    # Compile VELO benchmarks to standalone WASM AND LLVM Native arm64 Mach-O
     int_wasm = OUT_DIR / "int_loop.wasm"
     ledger_wasm = OUT_DIR / "decimal_ledger.wasm"
     round_wasm = OUT_DIR / "decimal_rounding.wasm"
+    int_native = OUT_DIR / "int_loop_velo_native"
+    ledger_native = OUT_DIR / "decimal_ledger_velo_native"
+    round_native = OUT_DIR / "decimal_rounding_velo_native"
+
     c1_ms, s1 = compile_velo(BENCH_DIR / "int_loop/bench.velo", int_wasm)
     c2_ms, s2 = compile_velo(BENCH_DIR / "decimal_ledger/bench.velo", ledger_wasm)
     c3_ms, s3 = compile_velo(BENCH_DIR / "decimal_rounding/bench.velo", round_wasm)
-    print(f"\nVELO compile times & WASM binary sizes:")
-    print(f"  int_loop.velo:         {c1_ms:.2f} ms | {s1} bytes")
-    print(f"  decimal_ledger.velo:   {c2_ms:.2f} ms | {s2} bytes")
-    print(f"  decimal_rounding.velo: {c3_ms:.2f} ms | {s3} bytes")
+    n1_ms, ns1 = compile_velo_native(BENCH_DIR / "int_loop/bench.velo", int_native)
+    n2_ms, ns2 = compile_velo_native(BENCH_DIR / "decimal_ledger/bench.velo", ledger_native)
+    n3_ms, ns3 = compile_velo_native(BENCH_DIR / "decimal_rounding/bench.velo", round_native)
+    print(f"\nVELO compile times & binary sizes:")
+    print(f"  int_loop.velo:         WASM {c1_ms:.2f} ms ({s1} B) | LLVM Native {n1_ms:.2f} ms ({ns1} B)")
+    print(f"  decimal_ledger.velo:   WASM {c2_ms:.2f} ms ({s2} B) | LLVM Native {n2_ms:.2f} ms ({ns2} B)")
+    print(f"  decimal_rounding.velo: WASM {c3_ms:.2f} ms ({s3} B) | LLVM Native {n3_ms:.2f} ms ({ns3} B)")
 
     # Measure bare Wasmtime startup overhead on hello.velo
     hello_wasm = OUT_DIR / "hello.wasm"
@@ -137,6 +153,7 @@ def main():
     b1_rows = [
         bench_command("C (Apple clang -O3)", [str(int_c_bin)], expected_int),
         bench_command("Rust (rustc -O)", [str(int_rs_bin)], expected_int),
+        bench_command("VELO v0.1 (LLVM Nativo --target native)", [str(int_native)], expected_int),
         bench_command("VELO v0.1 (WASM/WASI + Wasmtime)", [WASMTIME, "run", str(int_wasm)], expected_int),
         bench_command("Node.js v24 (V8 JIT)", [NODE, str(BENCH_DIR / "int_loop/bench.js")], expected_int),
         bench_command("Bun 1.4.4 (JSC JIT)", [BUN, str(BENCH_DIR / "int_loop/bench.js")], expected_int),
@@ -151,11 +168,11 @@ def main():
     print(f"\n[Benchmark 2] Expected exact output: {expected_ledger}")
     b2_rows = [
         bench_command("C (-O3, __int128 escala fija manual)", [str(dec_c_bin)], expected_ledger),
-        bench_command("VELO Runtime Nativo (velo-rt-decimal -O, ref. M5 LLVM)", [str(ROOT / "target/release/examples/bench_ledger")], expected_ledger),
-        bench_command("Node.js v24 (BigInt escala fija manual)", [NODE, str(BENCH_DIR / "decimal_ledger/bench.js")], expected_ledger),
+        bench_command("VELO v0.1 (LLVM Nativo --target native)", [str(ledger_native)], expected_ledger),
+        bench_command("VELO v0.1 (WASM/WASI, Decimal nativo 128b)", [WASMTIME, "run", str(ledger_wasm)], expected_ledger),
         bench_command("Bun 1.4.4 (BigInt escala fija manual)", [BUN, str(BENCH_DIR / "decimal_ledger/bench.js")], expected_ledger),
         bench_command("Python 3.12 (decimal.Decimal C libmpdec)", [PYTHON, str(BENCH_DIR / "decimal_ledger/bench.py")], expected_ledger),
-        bench_command("VELO v0.1 (WASM/WASI, Decimal nativo 128b)", [WASMTIME, "run", str(ledger_wasm)], expected_ledger),
+        bench_command("Node.js v24 (BigInt escala fija manual)", [NODE, str(BENCH_DIR / "decimal_ledger/bench.js")], expected_ledger),
     ]
     print_table("Benchmark 2 — Contabilidad Decimal Financiera Exacta (50,000 tx)", b2_rows)
 
@@ -165,11 +182,11 @@ def main():
     expected_round = run_cmd([PYTHON, str(BENCH_DIR / "decimal_rounding/bench.py")])
     print(f"\n[Benchmark 3] Expected exact output: {expected_round}")
     b3_rows = [
-        bench_command("VELO Runtime Nativo (velo-rt-decimal -O, ref. M5 LLVM)", [str(ROOT / "target/release/examples/bench_rounding")], expected_round),
-        bench_command("Bun 1.4.4 (BigInt HALF_EVEN manual)", [BUN, str(BENCH_DIR / "decimal_rounding/bench.js")], expected_round),
-        bench_command("Node.js v24 (BigInt HALF_EVEN manual)", [NODE, str(BENCH_DIR / "decimal_rounding/bench.js")], expected_round),
-        bench_command("Python 3.12 (decimal.Decimal ROUND_HALF_EVEN)", [PYTHON, str(BENCH_DIR / "decimal_rounding/bench.py")], expected_round),
+        bench_command("VELO v0.1 (LLVM Nativo --target native)", [str(round_native)], expected_round),
         bench_command("VELO v0.1 (WASM/WASI, div_round HALF_EVEN)", [WASMTIME, "run", str(round_wasm)], expected_round),
+        bench_command("Bun 1.4.4 (BigInt HALF_EVEN manual)", [BUN, str(BENCH_DIR / "decimal_rounding/bench.js")], expected_round),
+        bench_command("Python 3.12 (decimal.Decimal ROUND_HALF_EVEN)", [PYTHON, str(BENCH_DIR / "decimal_rounding/bench.py")], expected_round),
+        bench_command("Node.js v24 (BigInt HALF_EVEN manual)", [NODE, str(BENCH_DIR / "decimal_rounding/bench.js")], expected_round),
     ]
     print_table("Benchmark 3 — División Exacta / 3 con Redondeo Bancario HALF_EVEN (20,000 cuotas)", b3_rows)
 

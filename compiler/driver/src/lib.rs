@@ -1,9 +1,12 @@
 //! Compiler pipeline driver orchestrating all VELO phases.
 
-use std::path::Path;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use velo_codegen::{CodegenBackend, WasmWasiBackend};
+use velo_codegen::{CodegenBackend, LlvmIrBackend, Target, WasmWasiBackend};
 use velo_diagnostics::{Diagnostic, DiagnosticBag, DiagnosticPolicy};
+use velo_effects::{LanguageProfile, check_effects};
 use velo_ir::{IrModule, lower_program, verify_module};
 use velo_lexer::lex;
 use velo_optimizer::{OptLevel, optimize_module};
@@ -12,6 +15,9 @@ use velo_parser::parse;
 use velo_resolve::resolve_program;
 use velo_semantic::check_program;
 use velo_span::{SourceMap, Span};
+
+pub use velo_codegen::Target as CompileTarget;
+pub use velo_effects::LanguageProfile as Profile;
 
 /// Output format for compiler diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +29,8 @@ pub enum DiagnosticFormat {
 /// Compilation options passed to the driver.
 #[derive(Debug, Clone, Copy)]
 pub struct CompileOptions {
+    pub target: Target,
+    pub profile: LanguageProfile,
     pub opt_level: OptLevel,
     pub policy: DiagnosticPolicy,
 }
@@ -30,9 +38,22 @@ pub struct CompileOptions {
 impl Default for CompileOptions {
     fn default() -> Self {
         Self {
+            target: Target::Wasm32Wasi,
+            profile: LanguageProfile::Easy,
             opt_level: OptLevel::O1,
             policy: DiagnosticPolicy::default(),
         }
+    }
+}
+
+impl CompileOptions {
+    fn effective_policy(&self) -> DiagnosticPolicy {
+        let mut policy = self.policy;
+        // VELO PRO enables strict unused-result enforcement by default (VELO-SPEC-008 §4)
+        if self.profile == LanguageProfile::Pro {
+            policy.deny_unused_result = true;
+        }
+        policy
     }
 }
 
@@ -43,6 +64,7 @@ pub struct CompilationOutput {
     pub diagnostics: DiagnosticBag,
     pub ir: Option<IrModule>,
     pub wasm_bytes: Option<Vec<u8>>,
+    pub llvm_ir: Option<String>,
 }
 
 impl CompilationOutput {
@@ -58,8 +80,8 @@ impl CompilationOutput {
     }
 }
 
-/// Runs lexical analysis, parsing, name resolution, semantic/type checking, IR verification,
-/// and CFG ownership & borrowing verification (`E0402–E0404`).
+/// Runs full static verification: lex, parse, resolve, types/decimals, IR verify,
+/// CFG ownership/borrowing (`E0402–E0404`), and Default-Deny effects (`E0501–E0502`).
 pub fn check_source(
     file_name: impl Into<String>,
     source: impl Into<String>,
@@ -69,7 +91,7 @@ pub fn check_source(
     let mut source_map = SourceMap::new();
     let file_id = source_map.add_file(name_str.clone(), source);
     let src_ref = source_map.get(file_id).unwrap().source.clone();
-    let mut diags = DiagnosticBag::new(options.policy);
+    let mut diags = DiagnosticBag::new(options.effective_policy());
 
     let tokens = lex(file_id, &src_ref, &mut diags);
     let program = parse(&tokens, &mut diags);
@@ -82,6 +104,7 @@ pub fn check_source(
             diagnostics: diags,
             ir: None,
             wasm_bytes: None,
+            llvm_ir: None,
         };
     }
 
@@ -92,6 +115,7 @@ pub fn check_source(
         }
     } else {
         check_ownership(&ir, &mut diags);
+        check_effects(&ir, options.profile, &mut diags);
     }
 
     CompilationOutput {
@@ -99,11 +123,12 @@ pub fn check_source(
         diagnostics: diags,
         ir: Some(ir),
         wasm_bytes: None,
+        llvm_ir: None,
     }
 }
 
-/// Compiles VELO source through the entire pipeline into a standalone WebAssembly/WASI binary.
-pub fn compile_source_to_wasm(
+/// Compiles VELO source through the entire verified pipeline for the requested backend.
+pub fn compile_source(
     file_name: impl Into<String>,
     source: impl Into<String>,
     options: CompileOptions,
@@ -112,7 +137,7 @@ pub fn compile_source_to_wasm(
     let mut source_map = SourceMap::new();
     let file_id = source_map.add_file(name_str.clone(), source);
     let src_ref = source_map.get(file_id).unwrap().source.clone();
-    let mut diags = DiagnosticBag::new(options.policy);
+    let mut diags = DiagnosticBag::new(options.effective_policy());
 
     let tokens = lex(file_id, &src_ref, &mut diags);
     let program = parse(&tokens, &mut diags);
@@ -125,12 +150,12 @@ pub fn compile_source_to_wasm(
             diagnostics: diags,
             ir: None,
             wasm_bytes: None,
+            llvm_ir: None,
         };
     }
 
     let mut ir = lower_program(name_str, &program, &resolution, &checked);
 
-    // Mandatory IR verification before ownership checking and optimization
     if let Err(errs) = verify_module(&ir) {
         for err in errs {
             diags.push(Diagnostic::error("E0901", err.to_string(), Span::DUMMY));
@@ -140,23 +165,25 @@ pub fn compile_source_to_wasm(
             diagnostics: diags,
             ir: Some(ir),
             wasm_bytes: None,
+            llvm_ir: None,
         };
     }
 
-    // Mandatory CFG Ownership & Borrowing verification (VELO-SPEC-008, M4)
+    // Mandatory CFG Ownership & Borrowing + Default-Deny Effects checks
     check_ownership(&ir, &mut diags);
+    check_effects(&ir, options.profile, &mut diags);
     if diags.has_errors() {
         return CompilationOutput {
             source_map,
             diagnostics: diags,
             ir: Some(ir),
             wasm_bytes: None,
+            llvm_ir: None,
         };
     }
 
     optimize_module(&mut ir, options.opt_level);
 
-    // Re-verify IR invariants after optimization
     if let Err(errs) = verify_module(&ir) {
         for err in errs {
             diags.push(Diagnostic::error("E0901", err.to_string(), Span::DUMMY));
@@ -166,27 +193,69 @@ pub fn compile_source_to_wasm(
             diagnostics: diags,
             ir: Some(ir),
             wasm_bytes: None,
+            llvm_ir: None,
         };
     }
 
-    let backend = WasmWasiBackend;
-    match backend.compile(&ir) {
-        Ok(bytes) => CompilationOutput {
-            source_map,
-            diagnostics: diags,
-            ir: Some(ir),
-            wasm_bytes: Some(bytes),
-        },
-        Err(err) => {
-            diags.push(err);
-            CompilationOutput {
-                source_map,
-                diagnostics: diags,
-                ir: Some(ir),
-                wasm_bytes: None,
+    match options.target {
+        Target::Wasm32Wasi => {
+            let backend = WasmWasiBackend;
+            match backend.compile(&ir) {
+                Ok(bytes) => CompilationOutput {
+                    source_map,
+                    diagnostics: diags,
+                    ir: Some(ir),
+                    wasm_bytes: Some(bytes),
+                    llvm_ir: None,
+                },
+                Err(err) => {
+                    diags.push(err);
+                    CompilationOutput {
+                        source_map,
+                        diagnostics: diags,
+                        ir: Some(ir),
+                        wasm_bytes: None,
+                        llvm_ir: None,
+                    }
+                }
+            }
+        }
+        Target::LlvmNative => {
+            let backend = LlvmIrBackend;
+            match backend.compile(&ir) {
+                Ok(bytes) => {
+                    let ll = String::from_utf8(bytes).unwrap_or_default();
+                    CompilationOutput {
+                        source_map,
+                        diagnostics: diags,
+                        ir: Some(ir),
+                        wasm_bytes: None,
+                        llvm_ir: Some(ll),
+                    }
+                }
+                Err(err) => {
+                    diags.push(err);
+                    CompilationOutput {
+                        source_map,
+                        diagnostics: diags,
+                        ir: Some(ir),
+                        wasm_bytes: None,
+                        llvm_ir: None,
+                    }
+                }
             }
         }
     }
+}
+
+/// Backwards-compatible helper compiling directly to WebAssembly/WASI.
+pub fn compile_source_to_wasm(
+    file_name: impl Into<String>,
+    source: impl Into<String>,
+    mut options: CompileOptions,
+) -> CompilationOutput {
+    options.target = Target::Wasm32Wasi;
+    compile_source(file_name, source, options)
 }
 
 /// Locates the `wasmtime` runner binary on the system.
@@ -201,6 +270,103 @@ pub fn find_wasmtime() -> Option<String> {
         }
     }
     None
+}
+
+/// Locates the `clang` LLVM compiler driver on the system.
+pub fn find_clang() -> Option<String> {
+    for candidate in ["clang", "/usr/bin/clang", "/opt/homebrew/opt/llvm/bin/clang"] {
+        if Command::new(candidate)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+/// Locates the compiled `libvelo_rt_ffi.a` native static library for LLVM linking.
+pub fn find_native_runtime_lib() -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("VELO_NATIVE_RT") {
+        let p = PathBuf::from(explicit);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("libvelo_rt_ffi.a"));
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join("release/libvelo_rt_ffi.a"));
+            candidates.push(parent.join("debug/libvelo_rt_ffi.a"));
+            if let Some(grand) = parent.parent() {
+                candidates.push(grand.join("release/libvelo_rt_ffi.a"));
+                candidates.push(grand.join("debug/libvelo_rt_ffi.a"));
+            }
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        candidates.push(cwd.join("target/release/libvelo_rt_ffi.a"));
+        candidates.push(cwd.join("target/debug/libvelo_rt_ffi.a"));
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.join("target/release/libvelo_rt_ffi.a"));
+            candidates.push(parent.join("target/debug/libvelo_rt_ffi.a"));
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+/// Compiles emitted LLVM IR (`.ll`) and links statically with `libvelo_rt_ffi.a`
+/// into a standalone native executable using `clang`.
+pub fn link_llvm_ir_to_native(
+    llvm_ir: &str,
+    out_bin: &Path,
+    opt_level: OptLevel,
+) -> Result<(), String> {
+    let clang = find_clang()
+        .ok_or_else(|| "clang (LLVM backend) not found on PATH or /usr/bin/clang".to_string())?;
+    let rt_lib = find_native_runtime_lib().ok_or_else(|| {
+        "native runtime `libvelo_rt_ffi.a` not found; run `cargo build -p velo-rt-ffi` first"
+            .to_string()
+    })?;
+
+    let tmp_ll = env::temp_dir().join(format!(
+        "velo_llvm_{}_{}.ll",
+        std::process::id(),
+        out_bin
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("out")
+    ));
+    fs::write(&tmp_ll, llvm_ir).map_err(|e| format!("failed to write temp LLVM IR: {e}"))?;
+
+    let opt_flag = match opt_level {
+        OptLevel::O0 => "-O0",
+        OptLevel::O1 => "-O2",
+    };
+
+    let output = Command::new(&clang)
+        .arg(opt_flag)
+        .arg("-Wno-override-module")
+        .arg(&tmp_ll)
+        .arg(&rt_lib)
+        .arg("-o")
+        .arg(out_bin)
+        .output()
+        .map_err(|e| format!("failed to invoke `{clang}`: {e}"))?;
+
+    let _ = fs::remove_file(&tmp_ll);
+
+    if !output.status.success() {
+        return Err(format!(
+            "LLVM native link failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
 }
 
 /// Executes a compiled `.wasm` module inside Wasmtime's Default-Deny WASI sandbox

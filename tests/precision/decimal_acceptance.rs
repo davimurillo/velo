@@ -33,6 +33,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout] {
             CompileOptions {
                 opt_level: level,
                 policy: DiagnosticPolicy::default(),
+                ..CompileOptions::default()
             },
         );
         assert!(
@@ -106,6 +107,7 @@ fn at_05_differential_parity_all_six_rounding_modes_native_vs_wasm() {
         CompileOptions {
             opt_level: OptLevel::O0,
             policy: DiagnosticPolicy::default(),
+            ..CompileOptions::default()
         },
     );
     assert!(
@@ -135,6 +137,7 @@ fn main() -> Unit {
         CompileOptions {
             opt_level: OptLevel::O0,
             policy: DiagnosticPolicy::default(),
+            ..CompileOptions::default()
         },
     );
     assert_eq!(out.status.code(), Some(AbiStatus::Overflow as i32));
@@ -158,6 +161,7 @@ fn main() -> Result<Unit, Error> {
         CompileOptions {
             opt_level: OptLevel::O0,
             policy: DiagnosticPolicy::default(),
+            ..CompileOptions::default()
         },
     );
     assert!(
@@ -224,6 +228,7 @@ fn main() -> Unit effects [io.stdout] {
         CompileOptions {
             opt_level: OptLevel::O0,
             policy: DiagnosticPolicy::default(),
+            ..CompileOptions::default()
         },
     );
     assert!(
