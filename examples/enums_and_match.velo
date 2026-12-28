@@ -1,0 +1,63 @@
+// VELO v0.2 Reference Example — Algebraic Enums (ADT), `Option<T>`, and Exhaustive `match` (M8)
+
+enum PaymentStatus {
+    Pending,
+    Settled(Money<USD>),
+    Split(Money<USD>, Money<USD>),
+    Failed(String),
+}
+
+impl PaymentStatus {
+    fn total_settled(&self) -> Option<Money<USD>> {
+        return match self {
+            PaymentStatus::Pending => None,
+            PaymentStatus::Settled(amt) => Some(amt),
+            PaymentStatus::Split(a, b) => Some(a + b),
+            PaymentStatus::Failed(_) => None,
+        }
+    }
+
+    fn label(&self) -> String {
+        return match self {
+            PaymentStatus::Pending => "PENDING",
+            PaymentStatus::Settled(_) => "SETTLED",
+            PaymentStatus::Split(_, _) => "SPLIT",
+            PaymentStatus::Failed(reason) => reason,
+        }
+    }
+}
+
+fn rate_for_code(code: String) -> Decimal {
+    return match code {
+        "USD" => 1.00,
+        "PEN" => 3.75,
+        "EUR" => 0.92,
+        _ => 0.00,
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let p1 = PaymentStatus::Split(Money::<USD>::new(40.25), Money::<USD>::new(19.75))
+    let settled = p1.total_settled()
+    assert(settled.is_some())
+    print(p1.label())
+    print(settled.unwrap())
+
+    let p2 = PaymentStatus::Failed("INSUFFICIENT_FUNDS")
+    assert(p2.total_settled().is_none())
+    let fallback = p2.total_settled().unwrap_or(Money::<USD>::new(0.00))
+    print(p2.label())
+    print(fallback)
+
+    let fx = rate_for_code("PEN")
+    assert(fx == 3.75)
+    print(fx)
+
+    let div_out = match 1.0.div_exact(3.0) {
+        Ok(q) => q,
+        Err(_) => 0.33,
+    }
+    print(div_out)
+
+    return Ok(())
+}

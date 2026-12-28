@@ -30,6 +30,7 @@ pub enum AbiStatus {
     AssertionFailed = 7,
     IoError = 8,
     IndexOutOfBounds = 9,
+    UnwrapNone = 10,
 }
 
 #[cfg(test)]
@@ -42,5 +43,6 @@ mod tests {
         assert_eq!(AbiStatus::Ok as u32, 0);
         assert_eq!(AbiStatus::IoError as u32, 8);
         assert_eq!(AbiStatus::IndexOutOfBounds as u32, 9);
+        assert_eq!(AbiStatus::UnwrapNone as u32, 10);
     }
 }

@@ -317,7 +317,14 @@ pub fn find_native_runtime_lib() -> Option<PathBuf> {
             candidates.push(parent.join("target/debug/libvelo_rt_ffi.a"));
         }
     }
-    candidates.into_iter().find(|p| p.exists())
+    candidates
+        .into_iter()
+        .filter(|p| p.exists())
+        .max_by_key(|p| {
+            fs::metadata(p)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+        })
 }
 
 /// Compiles emitted LLVM IR (`.ll`) and links statically with `libvelo_rt_ffi.a`
