@@ -98,6 +98,31 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_effect_segment(&mut self, label: &str) -> Option<Ident> {
+        match self.peek_kind().clone() {
+            TokenKind::Ident(name) => {
+                let span = self.bump().span;
+                Some(Ident { name, span })
+            }
+            TokenKind::KwUnsafe => {
+                let span = self.bump().span;
+                Some(Ident {
+                    name: "unsafe".to_string(),
+                    span,
+                })
+            }
+            other => {
+                let span = self.current().span;
+                self.diags.push(Diagnostic::error(
+                    "E0101",
+                    format!("expected {label}, found `{other:?}`"),
+                    span,
+                ));
+                None
+            }
+        }
+    }
+
     fn parse_ident(&mut self, label: &str) -> Option<Ident> {
         match self.peek_kind().clone() {
             TokenKind::Ident(name) => {
@@ -122,6 +147,7 @@ impl<'a> Parser<'a> {
             TokenKind::Eof
                 | TokenKind::KwPub
                 | TokenKind::KwImport
+                | TokenKind::KwExtern
                 | TokenKind::KwFn
                 | TokenKind::KwStruct
                 | TokenKind::KwEnum
@@ -187,7 +213,8 @@ impl<'a> Parser<'a> {
                 }
                 self.parse_import().map(Item::Import)
             }
-            TokenKind::KwFn => self.parse_function(is_pub).map(Item::Function),
+            TokenKind::KwFn => self.parse_function(is_pub, None).map(Item::Function),
+            TokenKind::KwExtern => self.parse_extern_item(is_pub),
             TokenKind::KwStruct => self.parse_struct(is_pub).map(Item::Struct),
             TokenKind::KwEnum => self.parse_enum(is_pub).map(Item::Enum),
             TokenKind::KwImpl => {
@@ -281,7 +308,7 @@ impl<'a> Parser<'a> {
                 false
             };
             if *self.peek_kind() == TokenKind::KwFn {
-                if let Some(m) = self.parse_function(m_pub) {
+                if let Some(m) = self.parse_function(m_pub, None) {
                     methods.push(m);
                 } else {
                     self.synchronize_item();
@@ -331,7 +358,118 @@ impl<'a> Parser<'a> {
         params
     }
 
-    fn parse_function(&mut self, is_pub: bool) -> Option<FunctionDecl> {
+    fn parse_extern_item(&mut self, is_pub: bool) -> Option<Item> {
+        let start = self.bump().span; // 'extern'
+        let (abi, abi_span) = match self.peek_kind().clone() {
+            TokenKind::StringLiteral(s) => {
+                let sp = self.bump().span;
+                (s, sp)
+            }
+            other => {
+                let sp = self.current().span;
+                self.diags.push(Diagnostic::error(
+                    "E0101",
+                    format!("expected ABI string literal (e.g. `\"C\"`) after `extern`, found `{other:?}`"),
+                    sp,
+                ));
+                return None;
+            }
+        };
+        self.skip_newlines();
+        match self.peek_kind() {
+            TokenKind::KwFn => self
+                .parse_function(is_pub, Some((abi, abi_span)))
+                .map(Item::Function),
+            TokenKind::LBrace => {
+                self.bump(); // '{'
+                self.skip_separators();
+                let mut functions = Vec::new();
+                while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+                    let fn_pub = if *self.peek_kind() == TokenKind::KwPub {
+                        self.bump();
+                        true
+                    } else {
+                        is_pub
+                    };
+                    if *self.peek_kind() != TokenKind::KwFn {
+                        let sp = self.current().span;
+                        self.diags.push(Diagnostic::error(
+                            "E0101",
+                            format!("expected `fn` declaration inside `extern` block, found `{:?}`", self.peek_kind()),
+                            sp,
+                        ));
+                        self.bump();
+                        self.skip_separators();
+                        continue;
+                    }
+                    let fn_start = self.bump().span; // 'fn'
+                    let name = self.parse_ident("extern function name")?;
+                    self.expect(TokenKind::LParen, "`(`")?;
+                    self.skip_newlines();
+                    let mut params = Vec::new();
+                    while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                        let p_name = self.parse_ident("parameter name")?;
+                        self.expect(TokenKind::Colon, "`:`")?;
+                        let p_ty = self.parse_type_expr()?;
+                        let p_span = p_name.span.merge(p_ty.span);
+                        params.push(Param {
+                            id: self.alloc_id(),
+                            name: p_name,
+                            ty: p_ty,
+                            receiver: ReceiverKind::None,
+                            span: p_span,
+                        });
+                        self.skip_newlines();
+                        if *self.peek_kind() == TokenKind::Comma {
+                            self.bump();
+                            self.skip_newlines();
+                        } else {
+                            break;
+                        }
+                    }
+                    let rparen = self.expect(TokenKind::RParen, "`)`")?;
+                    let (return_type, fn_end) = if *self.peek_kind() == TokenKind::Arrow {
+                        self.bump();
+                        let rt = self.parse_type_expr()?;
+                        let end = rt.span;
+                        (Some(rt), end)
+                    } else {
+                        (None, rparen)
+                    };
+                    functions.push(ExternFnDecl {
+                        id: self.alloc_id(),
+                        is_pub: fn_pub,
+                        name,
+                        link_name: None,
+                        params,
+                        return_type,
+                        span: fn_start.merge(fn_end),
+                    });
+                    self.skip_separators();
+                }
+                let end = self.expect(TokenKind::RBrace, "`}`")?;
+                Some(Item::ExternBlock(ExternBlockDecl {
+                    id: self.alloc_id(),
+                    is_pub,
+                    abi,
+                    abi_span,
+                    functions,
+                    span: start.merge(end),
+                }))
+            }
+            other => {
+                let sp = self.current().span;
+                self.diags.push(Diagnostic::error(
+                    "E0101",
+                    format!("expected `{{` or `fn` after `extern \"{abi}\"`, found `{other:?}`"),
+                    sp,
+                ));
+                None
+            }
+        }
+    }
+
+    fn parse_function(&mut self, is_pub: bool, extern_abi: Option<(String, Span)>) -> Option<FunctionDecl> {
         let start = self.bump().span; // 'fn'
         let name = self.parse_ident("function name")?;
         let type_params = self.parse_type_params();
@@ -451,12 +589,12 @@ impl<'a> Parser<'a> {
             self.expect(TokenKind::LBracket, "`[` after `effects`")?;
             self.skip_newlines();
             while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
-                let first = self.parse_ident("effect name")?;
+                let first = self.parse_effect_segment("effect name")?;
                 let mut segs = vec![first.name];
                 let mut eff_span = first.span;
                 while *self.peek_kind() == TokenKind::Dot {
                     self.bump();
-                    let next = self.parse_ident("effect segment")?;
+                    let next = self.parse_effect_segment("effect segment")?;
                     eff_span = eff_span.merge(next.span);
                     segs.push(next.name);
                 }
@@ -481,6 +619,8 @@ impl<'a> Parser<'a> {
         Some(FunctionDecl {
             id: self.alloc_id(),
             is_pub,
+            extern_abi,
+            link_name: None,
             name,
             type_params,
             params,

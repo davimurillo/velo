@@ -18,6 +18,7 @@ use velo_semantic::check_program;
 use velo_span::{SourceMap, Span};
 
 pub use velo_codegen::Target as CompileTarget;
+pub use velo_codegen::{emit_c_header, emit_web_bindings};
 pub use velo_effects::LanguageProfile as Profile;
 
 /// Output format for compiler diagnostics.
@@ -400,17 +401,25 @@ pub fn link_llvm_ir_to_native(
     out_bin: &Path,
     opt_level: OptLevel,
 ) -> Result<(), String> {
+    link_llvm_ir_to_native_with_links(llvm_ir, out_bin, opt_level, &[])
+}
+
+/// Compiles emitted LLVM IR (`.ll`) into either a relocatable `.o` object file (when `out_path`
+/// ends with `.o`) or a standalone native executable linked against `extra_links` (`.c`/`.o`/`.a`)
+/// and `libvelo_rt_ffi.a`.
+pub fn link_llvm_ir_to_native_with_links(
+    llvm_ir: &str,
+    out_path: &Path,
+    opt_level: OptLevel,
+    extra_links: &[PathBuf],
+) -> Result<(), String> {
     let clang = find_clang()
         .ok_or_else(|| "clang (LLVM backend) not found on PATH or /usr/bin/clang".to_string())?;
-    let rt_lib = find_native_runtime_lib().ok_or_else(|| {
-        "native runtime `libvelo_rt_ffi.a` not found; run `cargo build -p velo-rt-ffi` first"
-            .to_string()
-    })?;
 
     let tmp_ll = env::temp_dir().join(format!(
         "velo_llvm_{}_{}.ll",
         std::process::id(),
-        out_bin
+        out_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("out")
@@ -422,13 +431,24 @@ pub fn link_llvm_ir_to_native(
         OptLevel::O1 => "-O2",
     };
 
-    let output = Command::new(&clang)
-        .arg(opt_flag)
-        .arg("-Wno-override-module")
-        .arg(&tmp_ll)
-        .arg(&rt_lib)
-        .arg("-o")
-        .arg(out_bin)
+    let is_object = out_path.extension().and_then(|e| e.to_str()) == Some("o");
+    let mut cmd = Command::new(&clang);
+    cmd.arg(opt_flag).arg("-Wno-override-module");
+    if is_object {
+        cmd.arg("-c").arg(&tmp_ll).arg("-o").arg(out_path);
+    } else {
+        let rt_lib = find_native_runtime_lib().ok_or_else(|| {
+            "native runtime `libvelo_rt_ffi.a` not found; run `cargo build -p velo-rt-ffi` first"
+                .to_string()
+        })?;
+        cmd.arg(&tmp_ll);
+        for extra in extra_links {
+            cmd.arg(extra);
+        }
+        cmd.arg(&rt_lib).arg("-o").arg(out_path);
+    }
+
+    let output = cmd
         .output()
         .map_err(|e| format!("failed to invoke `{clang}`: {e}"))?;
 

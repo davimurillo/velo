@@ -2,13 +2,13 @@
 
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
-> **Estado:** `v0.1.0` Verificado · `v0.2.0-dev` en progreso (`M7`, `M8`, `M9`, `M10` `VERIFIED` · `M11` planificado) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Estado:** **`v0.2.0` Verificado** (`M0–M11` `VERIFIED`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_2`).
 
 ---
 
-## Capacidades Verificadas (`v0.1.0` → `v0.2.0-dev` M7–M10)
+## Capacidades Verificadas (`v0.2.0` — M0–M11)
 
 - **Motor Decimal Financiero Nativo (`#![no_std]`, cero `Float64`):**
   - Literales decimales exactos por defecto (`0.1 + 0.2 == 0.3` en compilación y ejecución).
@@ -29,10 +29,14 @@
   - Inmutabilidad por defecto (`let` vs `let mut`), cero conversiones numéricas implícitas (`E0302`), evaluación estricta izquierda-a-derecha, manejo obligatorio de `Result<T, E>` (`W0101` + propagación `?` + descarte explícito `discard(...)`).
   - Verificador de **Ownership & Borrowing sobre CFG (NLL)** (`E0402–E0404`) sobre primitivos, structs, enums, vectores, campos y métodos.
   - Analizador transitivo de **Efectos *Default Deny*** (`E0501–E0502`) a través de funciones, métodos y módulos, con perfiles (`easy`, `pro`, `systems`).
+- **Interoperabilidad Universal Nivel 1 (`M11`, `VELO-SPEC-014`):**
+  - Importaciones `extern "C" { ... }` y exportaciones sin mangling `pub extern "C" fn ...` con validación estricta de tipos en frontera FFI (`E0601`, `E0602`).
+  - Efecto *Default Deny* `ffi.unsafe` verificado transitivamente (`E0501`) y restringido exclusivamente al perfil `--profile systems` (`E0502`).
+  - Generador determinista de cabeceras C99/C++11 (`--emit-c-header`), salida de objeto nativo `.o` + `--link <archivo.c|o|a>`, y generador cero dependencias de bindings WebAssembly ES Module + TypeScript (`--emit-web-bindings` → `.mjs` + `.d.ts`).
 - **Doble Backend Oficial con Paridad Bit-a-Bit:**
-  - `wasm32-wasi` *(por defecto)*: binarios `.wasm` standalone de ~5 KB ejecutados en el sandbox *Default Deny* de Wasmtime, con exportación automática de `pub fn` para HTML/JS en el navegador (ver [`examples/web/`](examples/web/index.html)).
+  - `wasm32-wasi` *(por defecto)*: binarios `.wasm` standalone de ~5.5 KB ejecutados en el sandbox *Default Deny* de Wasmtime, con exportación automática de `pub fn` / `pub extern "C" fn` e importaciones de host `"env"` para navegador y Node.js (ver [`examples/web/`](examples/web/index.html) y [`examples/interop/`](examples/interop/velo_exports.velo)).
   - `native` (`--target native`): LLVM IR enlazada estáticamente con `velo-rt-ffi` (`VELO_ABI_V0_2` `0x0000_0200` sobre `#![no_std]` `velo-rt-decimal`).
-- **Cero dependencias externas de terceros** en los 24 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **84/84** pruebas en verde, 0 advertencias de Clippy).
+- **Cero dependencias externas de terceros** en los 24 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **87/87** pruebas en verde, 0 advertencias de Clippy).
 
 ---
 
@@ -41,8 +45,8 @@
 | Documento | Español | English |
 |---|---|---|
 | Guía de Inicio Rápido y CLI | [`docs/GETTING_STARTED.es.md`](docs/GETTING_STARTED.es.md) | [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) |
-| Recorrido del Lenguaje (`v0.2.0-dev`) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) |
-| Registro de Cambios (`v0.1.0` → `v0.2.0-dev`) | [`CHANGELOG.es.md`](CHANGELOG.es.md) | [`CHANGELOG.md`](CHANGELOG.md) |
+| Recorrido del Lenguaje (`v0.2.0`) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) |
+| Registro de Cambios (`v0.1.0` → `v0.2.0`) | [`CHANGELOG.es.md`](CHANGELOG.es.md) | [`CHANGELOG.md`](CHANGELOG.md) |
 | Benchmarks Reproducibles | [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md) | [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) |
 | Registro Auditado de Especificaciones | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
@@ -68,6 +72,14 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native examples/enums_and_match.velo
 ./target/debug/velo run --target native examples/stdlib_finance.velo
 ./target/debug/velo run --target native examples/collections_and_for.velo
+
+# Interoperabilidad Nivel 1 C-ABI y WebAssembly (`M11`)
+./target/debug/velo run --target native --profile systems \
+  --link examples/interop/c_helper.c examples/interop/c_calls.velo
+./target/debug/velo build --target native --emit-c-header /tmp/velo_exports.h \
+  examples/interop/velo_exports.velo -o /tmp/velo_exports.o
+./target/debug/velo build --emit-web-bindings /tmp/velo_web \
+  examples/interop/velo_exports.velo -o /tmp/velo_web/velo_exports.wasm
 ```
 
 ### Demo HTML + WebAssembly en el Navegador

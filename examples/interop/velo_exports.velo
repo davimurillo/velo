@@ -1,0 +1,26 @@
+// VELO M11 (VELO-SPEC-014): Pure VELO library exporting C-ABI & WebAssembly functions.
+// Emit C header + object:
+//   ./target/debug/velo build --target native --emit-c-header velo_exports.h \
+//       examples/interop/velo_exports.velo -o velo_exports.o
+// Emit WebAssembly + JS/TS bindings:
+//   ./target/debug/velo build --emit-web-bindings ./web_out \
+//       examples/interop/velo_exports.velo -o ./web_out/velo_exports.wasm
+
+pub extern "C" fn velo_verify_exact_tax(net_cents: Int64, tax_bps: Int64, expected_tax_cents: Int64) -> Bool {
+    let net = Decimal::from_i64(net_cents).div_exact(100.0).unwrap()
+    let rate = Decimal::from_i64(tax_bps).div_exact(10000.0).unwrap()
+    let computed = (net * rate).round(2, RoundingMode::HALF_EVEN).unwrap()
+    let expected = Decimal::from_i64(expected_tax_cents).div_exact(100.0).unwrap()
+    return computed == expected
+}
+
+pub extern "C" fn velo_net_plus_fee_cents(subtotal_cents: Int64, fee_cents: Int64) -> Int64 {
+    let sum = subtotal_cents + fee_cents
+    assert(Decimal::from_i64(subtotal_cents) + Decimal::from_i64(fee_cents) == Decimal::from_i64(sum))
+    return sum
+}
+
+pub extern "C" fn velo_print_exact_amount(cents: Int64) -> Unit effects [io.stdout] {
+    let dec = Decimal::from_i64(cents).div_exact(100.0).unwrap()
+    print(dec)
+}

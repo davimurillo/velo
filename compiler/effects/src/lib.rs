@@ -53,6 +53,9 @@ pub fn effect_covered(declared: &[String], required: &str) -> bool {
 fn is_systems_only_effect(eff: &str) -> bool {
     eff == "sys.unsafe"
         || eff.starts_with("sys.unsafe.")
+        || eff == "ffi.unsafe"
+        || eff.starts_with("ffi.unsafe.")
+        || eff == "ffi"
         || eff == "hw"
         || eff.starts_with("hw.")
 }
@@ -193,6 +196,7 @@ fn primitive_effect(kind: &InstKind) -> Option<&'static str> {
         | InstKind::PrintInt(_)
         | InstKind::PrintDec(_)
         | InstKind::PrintBool(_) => Some("io.stdout"),
+        InstKind::ExternCall { .. } => Some("ffi.unsafe"),
         _ => None,
     }
 }

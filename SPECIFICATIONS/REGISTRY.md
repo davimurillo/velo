@@ -1,4 +1,4 @@
-# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.2.0-dev`)
+# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.2.0`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.
 
@@ -43,6 +43,7 @@
 | `VELO-SPEC-011` | 0.2.0 | Enums con Datos (ADTs), `Option<T>` y `match` Exhaustivo (Hito M8) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-011-enums-option-match.md` |
 | `VELO-SPEC-012` | 0.2.0 | Módulos Multi-Archivo (`import`), Visibilidad `pub`, `std::core` y `velo.lock` (Hito M9) | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-012-modules-stdlib-vpm-lock.md` |
 | `VELO-SPEC-013` | 0.2.0 | Colecciones Seguras (`Vec<T>`), `String` Dinámico, `for`, `Percentage`, `DynamicMoney` y `runtime/memory` (Hito M10) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-013-collections-strings-for-memory.md` |
+| `VELO-SPEC-014` | 0.2.0 | Interoperabilidad Nivel 1 (`extern "C"`, `ffi.unsafe`, `--emit-c-header` y `--emit-web-bindings`) (Hito M11) | `VERIFIED` | `SPECIFICATIONS/INTEROPERABILITY/VELO-SPEC-014-interop-level1-ffi-bindings.md` |
 
 ---
 
@@ -68,7 +69,7 @@
 
 ---
 
-## 4. Matriz de Funcionalidades (`VELO v0.2.0` — En progreso: M7–M10 Completados)
+## 4. Matriz de Funcionalidades (`VELO v0.2.0` — Hitos M7 a M11 Completados y Verificados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
@@ -77,3 +78,4 @@
 | `enum` (ADT), `Option<T>`, `match` exhaustivo y `String ==` | `VELO-SPEC-011` | `VERIFIED` | `AT-15a..d` (paridad bit-a-bit WASM vs LLVM, `AbiStatus::UnwrapNone`, `E0310`, `W0102`, `E0311`, `E0312`, `E0402`) + `examples/enums_and_match.velo` |
 | Módulos multi-archivo (`import`), privacidad `pub`, `std::core` y `velo.lock` | `VELO-SPEC-012` | `VERIFIED` | `AT-16a..c` (`std::math`, `std::finance`, proyecto multi-paquete + `velo test` + `velo lock --check` SHA-256 + `E0204–E0206`, `E0501`) + `examples/stdlib_finance.velo` |
 | `Vec<T>`, `for`, `String` dinámico, `Percentage`, `DynamicMoney` y `velo-rt-memory` | `VELO-SPEC-013` | `VERIFIED` | `AT-17a..d` + `velo-rt-memory` (paridad bit-a-bit WASM vs LLVM, traps `IndexOutOfBounds (9)` y `CurrencyMismatch (6)`, `E0401–E0403`) + `examples/collections_and_for.velo` |
+| Interop Nivel 1 (`extern "C"`, `ffi.unsafe`, `--emit-c-header`, `--emit-web-bindings`, `--link`, `.o`) | `VELO-SPEC-014` | `VERIFIED` | `AT-18a..c` (VELO→C99 real, C99 `-Wall -Wextra -Werror`→VELO `.h`/`.o`, Node.js v24↔WASM `.mjs`/`.d.ts`, `E0501`/`E0502`/`E0601`/`E0602`) + `examples/interop/` |

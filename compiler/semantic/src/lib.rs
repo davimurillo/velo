@@ -24,6 +24,8 @@ pub struct CheckedProgram {
     pub expr_types: HashMap<NodeId, Type>,
     pub symbol_types: HashMap<SymbolId, Type>,
     pub fn_signatures: HashMap<String, FnSignature>,
+    /// Foreign functions declared inside `extern "C" { ... }` blocks (VELO-SPEC-014).
+    pub extern_fns: HashMap<String, FnSignature>,
     pub structs: HashMap<String, StructInfo>,
     pub struct_order: Vec<String>,
     pub enums: HashMap<String, EnumInfo>,
@@ -186,6 +188,54 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .map(|t| self.resolve_type_expr(t))
                         .unwrap_or(Type::Unit);
+                    if let Some((abi, abi_span)) = &f.extern_abi {
+                        if abi != "C" {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0601",
+                                    format!("unsupported foreign ABI `\"{abi}\"` on function `{}` (only `\"C\"` is supported in VELO v0.2)", f.name.name),
+                                    *abi_span,
+                                )
+                                .with_help("use `extern \"C\"` for Level 1 native/WebAssembly FFI boundaries"),
+                            );
+                        }
+                        if !f.type_params.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0602",
+                                format!("`extern \"C\"` function `{}` cannot declare generic type parameters", f.name.name),
+                                f.name.span,
+                            ));
+                        }
+                        for (p, p_ty) in f.params.iter().zip(params.iter()) {
+                            if !is_c_abi_param_type(p_ty) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0602",
+                                        format!(
+                                            "type `{p_ty}` is not FFI-safe across an `extern \"C\"` parameter boundary in function `{}`",
+                                            f.name.name
+                                        ),
+                                        p.ty.span,
+                                    )
+                                    .with_help("VELO v0.2 `extern \"C\"` parameters allow `Int64`, `Float64`, and `Bool`"),
+                                );
+                            }
+                        }
+                        if !is_c_abi_return_type(&return_type) {
+                            let rspan = f.return_type.as_ref().map(|t| t.span).unwrap_or(f.name.span);
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0602",
+                                    format!(
+                                        "return type `{return_type}` is not FFI-safe across an `extern \"C\"` boundary in function `{}`",
+                                        f.name.name
+                                    ),
+                                    rspan,
+                                )
+                                .with_help("VELO v0.2 `extern \"C\"` returns allow `Int64`, `Float64`, `Bool`, and `Unit`"),
+                            );
+                        }
+                    }
                     let effects = f.effects.iter().map(|e| e.display_path()).collect();
                     self.out.fn_signatures.insert(
                         f.name.name.clone(),
@@ -196,6 +246,67 @@ impl<'a> Checker<'a> {
                             effects,
                         },
                     );
+                }
+                Item::ExternBlock(blk) => {
+                    if blk.abi != "C" {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0601",
+                                format!("unsupported foreign ABI `\"{}\"` in `extern` block (only `\"C\"` is supported in VELO v0.2)", blk.abi),
+                                blk.abi_span,
+                            )
+                            .with_help("use `extern \"C\" { ... }` for Level 1 native/WebAssembly FFI imports"),
+                        );
+                    }
+                    for ef in &blk.functions {
+                        let params: Vec<Type> = ef
+                            .params
+                            .iter()
+                            .map(|p| self.resolve_type_expr(&p.ty))
+                            .collect();
+                        let return_type = ef
+                            .return_type
+                            .as_ref()
+                            .map(|t| self.resolve_type_expr(t))
+                            .unwrap_or(Type::Unit);
+                        for (p, p_ty) in ef.params.iter().zip(params.iter()) {
+                            if !is_c_abi_param_type(p_ty) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0602",
+                                        format!(
+                                            "type `{p_ty}` is not FFI-safe across an `extern \"C\"` parameter boundary in `{}`",
+                                            ef.name.name
+                                        ),
+                                        p.ty.span,
+                                    )
+                                    .with_help("VELO v0.2 `extern \"C\"` parameters allow `Int64`, `Float64`, and `Bool`"),
+                                );
+                            }
+                        }
+                        if !is_c_abi_return_type(&return_type) {
+                            let rspan = ef.return_type.as_ref().map(|t| t.span).unwrap_or(ef.name.span);
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0602",
+                                    format!(
+                                        "return type `{return_type}` is not FFI-safe across an `extern \"C\"` boundary in `{}`",
+                                        ef.name.name
+                                    ),
+                                    rspan,
+                                )
+                                .with_help("VELO v0.2 `extern \"C\"` returns allow `Int64`, `Float64`, `Bool`, and `Unit`"),
+                            );
+                        }
+                        let sig = FnSignature {
+                            name: ef.name.name.clone(),
+                            params,
+                            return_type,
+                            effects: vec!["ffi.unsafe".to_string()],
+                        };
+                        self.out.extern_fns.insert(ef.name.name.clone(), sig.clone());
+                        self.out.fn_signatures.insert(ef.name.name.clone(), sig);
+                    }
                 }
                 Item::Const(c) => {
                     let ty = self.resolve_type_expr(&c.ty);
@@ -1344,7 +1455,7 @@ impl<'a> Checker<'a> {
                 if sym.kind == SymbolKind::Builtin {
                     return Type::Named(sym.name.clone());
                 }
-                if sym.kind == SymbolKind::Function {
+                if matches!(sym.kind, SymbolKind::Function | SymbolKind::ExternFunction) {
                     return Type::Named(sym.name.clone());
                 }
             }
@@ -2897,6 +3008,22 @@ fn contains_ref_type(ty: &Type) -> bool {
         Type::Result(ok, err) => contains_ref_type(ok) || contains_ref_type(err),
         _ => false,
     }
+}
+
+/// Strict Level-1 C-ABI boundary parameter types (VELO-SPEC-014, VELO-INTEROP-DEC-003).
+fn is_c_abi_param_type(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Int(IntType::I64) | Type::Float64 | Type::Bool | Type::Poison
+    )
+}
+
+/// Strict Level-1 C-ABI boundary return types (VELO-SPEC-014, VELO-INTEROP-DEC-003).
+fn is_c_abi_return_type(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Int(IntType::I64) | Type::Float64 | Type::Bool | Type::Unit | Type::Poison
+    )
 }
 
 fn extract_currency_arg(arg: &TypeArg) -> Option<CurrencySym> {

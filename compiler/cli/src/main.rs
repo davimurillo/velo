@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use velo_diagnostics::DiagnosticPolicy;
 use velo_driver::{
-    CompileOptions, CompileTarget, DiagnosticFormat, Profile, check_file, compile_file, find_clang,
-    find_native_runtime_lib, find_wasmtime, link_llvm_ir_to_native, run_velo_tests_file,
-    run_wasm_sandboxed,
+    CompileOptions, CompileTarget, DiagnosticFormat, Profile, check_file, compile_file,
+    emit_c_header, emit_web_bindings, find_clang, find_native_runtime_lib, find_wasmtime,
+    link_llvm_ir_to_native_with_links, run_velo_tests_file, run_wasm_sandboxed,
 };
 use velo_fmt::format_source;
 use velo_optimizer::OptLevel;
@@ -25,7 +25,8 @@ fn main() -> ExitCode {
     match args[0].as_str() {
         "--version" | "-V" => {
             println!(
-                "velo 0.1.0 (ABI v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} / 0x{VELO_ABI_VERSION:08x})"
+                "velo {} (ABI v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} / 0x{VELO_ABI_VERSION:08x})",
+                env!("CARGO_PKG_VERSION")
             );
             ExitCode::SUCCESS
         }
@@ -52,7 +53,7 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     println!(
-        "VELO Universal Programming Language Toolchain (v0.1.0)\n\
+        "VELO Universal Programming Language Toolchain (v{})\n\
          \n\
          USAGE:\n\
          \tvelo <COMMAND> [OPTIONS]\n\
@@ -61,7 +62,7 @@ fn print_usage() {
          \tnew   <name>        Create a new VELO project with velo.toml, src/, and tests/\n\
          \tinit  [name]        Initialize a VELO project in the current directory\n\
          \tcheck [file.velo]   Type-check, ownership-check, and verify Default-Deny effects\n\
-         \tbuild [file.velo]   Compile to WebAssembly/WASI (.wasm) or native binary (--target native)\n\
+         \tbuild [file.velo]   Compile to WebAssembly/WASI (.wasm) or native binary/object (--target native)\n\
          \trun   [file.velo]   Compile and execute (WASI sandbox by default, or --target native)\n\
          \ttest  [path]        Discover and execute `fn test_*()` suites\n\
          \tfmt   <path>        Format `.velo` files canonically (use `--check` for CI)\n\
@@ -69,30 +70,34 @@ fn print_usage() {
          \tdoctor              Inspect toolchain, ABI, backends, and active verifiers\n\
          \n\
          OPTIONS:\n\
-         \t-o <path>                    Output path for `build`\n\
+         \t-o <path>                    Output path for `build` (`.o` emits a native object file)\n\
          \t--target <wasm32-wasi|native> Backend target (default: wasm32-wasi or velo.toml)\n\
          \t--profile <easy|pro|systems> Language profile (default: easy or velo.toml)\n\
+         \t--link <file.c|o|a>          Link extra native C/object/archive file (repeatable)\n\
+         \t--emit-c-header <path.h>     Emit deterministic C99/C++11 FFI header (`extern \"C\"`)\n\
+         \t--emit-web-bindings <path>   Emit WebAssembly ES Module (`.mjs`) and `.d.ts` bindings\n\
          \t--emit-ir                    Print verified VELO IR to stdout\n\
          \t--emit-llvm                  Print generated LLVM IR (.ll) to stdout\n\
          \t--opt-level <0|1>            Optimization level (default: 1)\n\
          \t--deny unused-result         Elevate W0101 unused Result warnings to errors\n\
          \t--deny warnings              Elevate all warnings to errors\n\
          \t--format <text|json>         Diagnostic output format (default: text)\n\
-         \t--check                      Check formatting without writing (`fmt`)"
+         \t--check                      Check formatting without writing (`fmt`)",
+        env!("CARGO_PKG_VERSION")
     );
 }
 
 fn cmd_doctor() -> ExitCode {
     println!("VELO Toolchain Doctor");
-    println!("  compiler:        velo 0.1.0");
+    println!("  compiler:        velo {}", env!("CARGO_PKG_VERSION"));
     println!(
         "  runtime ABI:     v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} (0x{VELO_ABI_VERSION:08x})"
     );
     println!("  decimal engine:  native 128-bit base-10 exact (38 digits, 6 rounding modes, zero f64)");
     println!("  active backends: wasm32-wasi (Default-Deny WASI sandbox), native (LLVM IR -> machine code)");
     println!("  active profiles: easy, pro, systems");
-    println!("  active tools:    check, build, run, test, fmt, new, init, vpm (velo.toml + SHA-256)");
-    println!("  active checks:   lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, ir-verifier, ownership-cfg, effects-default-deny");
+    println!("  active tools:    check, build, run, test, fmt, lock, new, init, emit-c-header, emit-web-bindings, vpm (velo.toml + velo.lock SHA-256)");
+    println!("  active checks:   lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, exhaustiveness, ir-verifier, ownership-cfg, effects-default-deny, ffi-boundaries");
 
     let mut ok = true;
     match find_wasmtime() {
@@ -192,6 +197,9 @@ fn load_cwd_manifest() -> Option<VeloManifest> {
 struct ParsedArgs {
     file: Option<PathBuf>,
     output: Option<PathBuf>,
+    emit_c_header: Option<PathBuf>,
+    emit_web_bindings: Option<PathBuf>,
+    links: Vec<PathBuf>,
     emit_ir: bool,
     emit_llvm: bool,
     check_only: bool,
@@ -218,6 +226,9 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
 
     let mut file: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
+    let mut emit_c_header_path: Option<PathBuf> = None;
+    let mut emit_web_bindings_path: Option<PathBuf> = None;
+    let mut links: Vec<PathBuf> = Vec::new();
     let mut emit_ir = false;
     let mut emit_llvm = false;
     let mut check_only = false;
@@ -257,6 +268,23 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
             "--emit-llvm" => {
                 emit_llvm = true;
                 options.target = CompileTarget::LlvmNative;
+            }
+            "--emit-c-header" => {
+                i += 1;
+                let path = args.get(i).ok_or("missing path after `--emit-c-header`")?;
+                emit_c_header_path = Some(PathBuf::from(path));
+            }
+            "--emit-web-bindings" => {
+                i += 1;
+                let path = args
+                    .get(i)
+                    .ok_or("missing path after `--emit-web-bindings`")?;
+                emit_web_bindings_path = Some(PathBuf::from(path));
+            }
+            "--link" => {
+                i += 1;
+                let path = args.get(i).ok_or("missing path after `--link`")?;
+                links.push(PathBuf::from(path));
             }
             "--check" => {
                 check_only = true;
@@ -314,6 +342,9 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
     Ok(ParsedArgs {
         file,
         output,
+        emit_c_header: emit_c_header_path,
+        emit_web_bindings: emit_web_bindings_path,
+        links,
         emit_ir,
         emit_llvm,
         check_only,
@@ -400,6 +431,78 @@ fn cmd_build(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
 
+    if let (Some(header_path), Some(ir)) = (&parsed.emit_c_header, &result.ir) {
+        if let Some(parent) = header_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            eprintln!("error: cannot create directory `{}`: {e}", parent.display());
+            return ExitCode::from(1);
+        }
+        let guard_base = header_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("velo_ffi.h");
+        let header = emit_c_header(ir, guard_base);
+        if let Err(e) = fs::write(header_path, header) {
+            eprintln!("error: cannot write `{}`: {e}", header_path.display());
+            return ExitCode::from(1);
+        }
+        println!("emitted C header {}", header_path.display());
+    }
+
+    if let (Some(web_target), Some(ir)) = (&parsed.emit_web_bindings, &result.ir) {
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("velo_module");
+        let (mjs_path, dts_path) = if web_target.is_dir()
+            || web_target
+                .to_str()
+                .is_some_and(|s| s.ends_with('/') || s.ends_with('\\'))
+        {
+            if let Err(e) = fs::create_dir_all(web_target) {
+                eprintln!("error: cannot create directory `{}`: {e}", web_target.display());
+                return ExitCode::from(1);
+            }
+            (
+                web_target.join(format!("{stem}.mjs")),
+                web_target.join(format!("{stem}.d.ts")),
+            )
+        } else {
+            if let Some(parent) = web_target.parent()
+                && !parent.as_os_str().is_empty()
+                && let Err(e) = fs::create_dir_all(parent)
+            {
+                eprintln!("error: cannot create directory `{}`: {e}", parent.display());
+                return ExitCode::from(1);
+            }
+            let base = web_target.with_extension("");
+            (base.with_extension("mjs"), base.with_extension("d.ts"))
+        };
+        let wasm_name = parsed
+            .output
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(String::from)
+            .unwrap_or_else(|| format!("{stem}.wasm"));
+        let (mjs, dts) = emit_web_bindings(ir, &wasm_name);
+        if let Err(e) = fs::write(&mjs_path, mjs) {
+            eprintln!("error: cannot write `{}`: {e}", mjs_path.display());
+            return ExitCode::from(1);
+        }
+        if let Err(e) = fs::write(&dts_path, dts) {
+            eprintln!("error: cannot write `{}`: {e}", dts_path.display());
+            return ExitCode::from(1);
+        }
+        println!(
+            "emitted web bindings {} & {}",
+            mjs_path.display(),
+            dts_path.display()
+        );
+    }
+
     match parsed.options.target {
         CompileTarget::Wasm32Wasi => {
             let Some(bytes) = result.wasm_bytes else {
@@ -429,7 +532,12 @@ fn cmd_build(args: &[String]) -> ExitCode {
                 p.set_extension("");
                 p
             });
-            if let Err(e) = link_llvm_ir_to_native(&ll, &out_path, parsed.options.opt_level) {
+            if let Err(e) = link_llvm_ir_to_native_with_links(
+                &ll,
+                &out_path,
+                parsed.options.opt_level,
+                &parsed.links,
+            ) {
                 eprintln!("error: {e}");
                 return ExitCode::from(1);
             }
@@ -488,7 +596,12 @@ fn cmd_run(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             };
             let tmp_bin = env::temp_dir().join(format!("velo_run_native_{}", std::process::id()));
-            if let Err(e) = link_llvm_ir_to_native(&ll, &tmp_bin, parsed.options.opt_level) {
+            if let Err(e) = link_llvm_ir_to_native_with_links(
+                &ll,
+                &tmp_bin,
+                parsed.options.opt_level,
+                &parsed.links,
+            ) {
                 eprintln!("error: {e}");
                 return ExitCode::from(1);
             }

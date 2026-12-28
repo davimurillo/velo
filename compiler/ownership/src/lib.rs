@@ -682,7 +682,7 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
             scale,
             mode,
         } => vec![*money, *rate, *scale, *mode],
-        InstKind::Call { args, .. } => args.clone(),
+        InstKind::Call { args, .. } | InstKind::ExternCall { args, .. } => args.clone(),
         InstKind::StructNew { fields, .. } | InstKind::EnumNew { fields, .. } => fields.clone(),
         InstKind::TupleNew(elems) | InstKind::VecNew(elems) => elems.clone(),
     }

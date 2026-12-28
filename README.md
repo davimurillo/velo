@@ -2,13 +2,13 @@
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
-> **Status:** `v0.1.0` Verified · `v0.2.0-dev` in progress (`M7`, `M8`, `M9`, `M10` `VERIFIED` · `M11` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Status:** **`v0.2.0` Verified** (`M0–M11` `VERIFIED`) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** is an independent, general-purpose, memory-safe, deterministic programming language with a **native 128-bit base-10 financial decimal engine** built directly into its compiler, Intermediate Representation (`VELO IR`), and modular runtime (`VELO_ABI_V0_2`).
 
 ---
 
-## Verified Capabilities (`v0.1.0` → `v0.2.0-dev` M7–M10)
+## Verified Capabilities (`v0.2.0` — M0–M11)
 
 - **Native Financial Decimal Engine (`#![no_std]`, zero `Float64`):**
   - Exact base-10 literals by default (`0.1 + 0.2 == 0.3` at compile time and runtime).
@@ -29,10 +29,14 @@
   - Immutable by default (`let` vs `let mut`), zero implicit numeric conversions (`E0302`), strict left-to-right evaluation order, mandatory `Result<T, E>` handling (`W0101` + `?` early-return propagation + explicit `discard(...)`).
   - CFG-based **Ownership & Borrowing Checker with NLL** (`E0402–E0404`) covering primitives, structs, enums, vectors, fields, and methods.
   - Transitive **Default-Deny Effect Analyzer** (`E0501–E0502`) across functions, methods, and modules, with profiles (`easy`, `pro`, `systems`).
+- **Level-1 Universal Interoperability (`M11`, `VELO-SPEC-014`):**
+  - Bidirectional `extern "C"` imports (`extern "C" { ... }`) and unmangled exports (`pub extern "C" fn ...`) with strict FFI boundary type validation (`E0601`, `E0602`).
+  - Default-Deny `ffi.unsafe` effect enforced across callers (`E0501`) and restricted exclusively to `--profile systems` (`E0502`).
+  - Deterministic C99/C++11 header emitter (`--emit-c-header`), relocatable `.o` native object output + `--link <file.c|o|a>`, and zero-dependency WebAssembly ES Module + TypeScript declarations emitter (`--emit-web-bindings` → `.mjs` + `.d.ts`).
 - **Dual Official Backends with Bit-for-Bit Parity:**
-  - `wasm32-wasi` *(default)*: standalone ~5 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` exports ready for browser HTML/JS (see [`examples/web/`](examples/web/index.html)).
+  - `wasm32-wasi` *(default)*: standalone ~5.5 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` / `pub extern "C" fn` exports and `"env"` host imports ready for browser HTML/JS and Node.js (see [`examples/web/`](examples/web/index.html) and [`examples/interop/`](examples/interop/velo_exports.velo)).
   - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_2` `0x0000_0200` over `#![no_std]` `velo-rt-decimal`).
-- **Zero Third-Party Rust Crates** across all 24 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **84/84** workspace tests passing, 0 Clippy warnings).
+- **Zero Third-Party Rust Crates** across all 24 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **87/87** workspace tests passing, 0 Clippy warnings).
 
 ---
 
@@ -41,8 +45,8 @@
 | Document | English | Español |
 |---|---|---|
 | Getting Started & CLI Guide | [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) | [`docs/GETTING_STARTED.es.md`](docs/GETTING_STARTED.es.md) |
-| Language Tour (`v0.2.0-dev`) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) |
-| Changelog (`v0.1.0` → `v0.2.0-dev`) | [`CHANGELOG.md`](CHANGELOG.md) | [`CHANGELOG.es.md`](CHANGELOG.es.md) |
+| Language Tour (`v0.2.0`) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) |
+| Changelog (`v0.1.0` → `v0.2.0`) | [`CHANGELOG.md`](CHANGELOG.md) | [`CHANGELOG.es.md`](CHANGELOG.es.md) |
 | Reproducible Benchmarks | [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) | [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md) |
 | Audited Specification Registry | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
@@ -68,6 +72,14 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native examples/enums_and_match.velo
 ./target/debug/velo run --target native examples/stdlib_finance.velo
 ./target/debug/velo run --target native examples/collections_and_for.velo
+
+# Level-1 C-ABI & WebAssembly Interoperability (`M11`)
+./target/debug/velo run --target native --profile systems \
+  --link examples/interop/c_helper.c examples/interop/c_calls.velo
+./target/debug/velo build --target native --emit-c-header /tmp/velo_exports.h \
+  examples/interop/velo_exports.velo -o /tmp/velo_exports.o
+./target/debug/velo build --emit-web-bindings /tmp/velo_web \
+  examples/interop/velo_exports.velo -o /tmp/velo_web/velo_exports.wasm
 ```
 
 ### Browser HTML + WebAssembly Demo

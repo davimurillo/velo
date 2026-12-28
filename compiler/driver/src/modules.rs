@@ -416,6 +416,17 @@ fn collect_exports(prog: &ast::Program) -> HashMap<String, ExportedSymbol> {
                     },
                 );
             }
+            ast::Item::ExternBlock(blk) => {
+                for ef in &blk.functions {
+                    out.insert(
+                        ef.name.name.clone(),
+                        ExportedSymbol {
+                            is_pub: ef.is_pub,
+                            span: ef.name.span,
+                        },
+                    );
+                }
+            }
             ast::Item::Struct(s) => {
                 out.insert(
                     s.name.name.clone(),
@@ -532,12 +543,31 @@ impl<'a> ModuleRewriter<'a> {
     fn rewrite_item(&mut self, item: ast::Item) -> ast::Item {
         match item {
             ast::Item::Function(mut f) => {
+                if f.extern_abi.is_some() && f.link_name.is_none() {
+                    f.link_name = Some(f.name.name.clone());
+                }
                 f.name.name = mangle_symbol(self.mod_key, self.is_root, &f.name.name);
                 if !self.is_root {
                     // Only root module `pub fn`s are exported in WASM binary interface
                     f.is_pub = false;
                 }
                 ast::Item::Function(self.rewrite_function(f))
+            }
+            ast::Item::ExternBlock(mut blk) => {
+                for ef in &mut blk.functions {
+                    if ef.link_name.is_none() {
+                        ef.link_name = Some(ef.name.name.clone());
+                    }
+                    ef.name.name = mangle_symbol(self.mod_key, self.is_root, &ef.name.name);
+                    if !self.is_root {
+                        ef.is_pub = false;
+                    }
+                    for p in &mut ef.params {
+                        p.ty = self.rewrite_type_expr(p.ty.clone());
+                    }
+                    ef.return_type = ef.return_type.take().map(|t| self.rewrite_type_expr(t));
+                }
+                ast::Item::ExternBlock(blk)
             }
             ast::Item::Struct(mut s) => {
                 s.name.name = mangle_symbol(self.mod_key, self.is_root, &s.name.name);

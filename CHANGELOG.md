@@ -4,7 +4,14 @@
 
 ---
 
-## `v0.2.0-dev` (In Progress on `feature/VELO-02`)
+## `v0.2.0` (Verified — Milestones M7–M11)
+
+### M11 — Level-1 Universal Interop (`extern "C"`, `--emit-c-header`, `--emit-web-bindings`) & `v0.2.0` Release (`VELO-SPEC-014`)
+- Added bidirectional `extern "C" { ... }` imports and unmangled `pub extern "C" fn ...` exports across lexer, parser, module linker, resolver, semantic checker, IR, WASM (`"env"` host imports), and LLVM Native (`@symbol`, omitting `@main` for pure `.o` libraries).
+- Enforced strict Level-1 FFI boundary contracts: unsupported ABIs emit `E0601`; non-FFI-safe types crossing `extern "C"` emit `E0602` (permitting `Int64`, `Float64`, `Bool` as `velo_bool_t`/`int32_t`, and `Unit`/`void`).
+- Enforced Default-Deny `ffi.unsafe` effect on `extern "C"` calls (`E0501`) gated exclusively to `--profile systems` (`E0502`), and enabled `unsafe` as a valid hierarchical effect path segment in the parser.
+- Added `--emit-c-header <path.h>` (C99/C++11 header with include guards and `VELO_ABI_VERSION`), `--emit-web-bindings <path>` (zero-dependency ES Module `.mjs` + TypeScript `.d.ts`), repeatable `--link <file.c|o|a>`, and relocatable `.o` output on `--target native`.
+- Bumped workspace & CLI version to **`0.2.0`**, added `examples/interop/` (`c_helper.c`, `c_calls.velo`, `velo_exports.velo`), verified live C99 (`-std=c99 -Wall -Wextra -Werror`) and Node.js v24 roundtrips in `AT-18a..c`, and published reproducible `v0.2.0` benchmarks (**87/87** workspace tests passing, 0 Clippy warnings).
 
 ### M10 — Safe Collections (`Vec<T>`), `for` Loops, Dynamic `String`, `Percentage`, `DynamicMoney`, and `runtime/memory` (`VELO-SPEC-013`)
 - Added safe dynamic `Vec<T>` (`[a, b, c]`, `[]`, `Vec::<T>::new()`, `.push()`, `.pop()`, `.get()`, `.len()`, `.is_empty()`) with mandatory bounds-checked `v[i]` and `v[i] = x` trapping deterministically with `AbiStatus::IndexOutOfBounds (9)` in both WASM and LLVM Native.

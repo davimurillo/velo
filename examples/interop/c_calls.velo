@@ -1,0 +1,36 @@
+// VELO M11 (VELO-SPEC-014): Level-1 C-ABI Interop — VELO calling native C99.
+// Run:
+//   ./target/debug/velo run --target native --profile systems \
+//       --link examples/interop/c_helper.c examples/interop/c_calls.velo
+
+extern "C" {
+    fn c_apply_bps_fee(cents: Int64, bps: Int64) -> Int64
+    fn c_is_over_limit(cents: Int64, limit_cents: Int64) -> Bool
+    fn c_record_audit_code(code: Int64) -> Unit
+    fn c_last_audit_code() -> Int64
+}
+
+fn compute_total_with_c_fee(subtotal_cents: Int64, fee_bps: Int64) -> Decimal effects [ffi.unsafe] {
+    let fee_cents = c_apply_bps_fee(subtotal_cents, fee_bps)
+    c_record_audit_code(2026)
+    let recorded = c_last_audit_code()
+    assert(recorded == 2026)
+
+    let sub = Decimal::from_i64(subtotal_cents).div_exact(100.0).unwrap()
+    let fee = Decimal::from_i64(fee_cents).div_exact(100.0).unwrap()
+    return sub + fee
+}
+
+fn main() -> Result<Unit, Error> effects [ffi.unsafe, io.stdout] {
+    // 250.00 USD + 2.50% C fee (6.25 USD) = 256.25 USD exact base-10 Decimal
+    let total = compute_total_with_c_fee(25000, 250)
+    assert(total == 256.25)
+
+    let flagged = c_is_over_limit(25625, 20000)
+    assert(flagged)
+    assert(!c_is_over_limit(15000, 20000))
+
+    print(total)
+    print(flagged)
+    return Ok(())
+}
