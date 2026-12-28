@@ -1,0 +1,65 @@
+// VELO v0.2 Reference Example — Structs, `impl` Methods, Tuples & Exact Finance (M7)
+
+struct LineItem {
+    description: String,
+    unit_price: Decimal,
+    quantity: Int64,
+}
+
+impl LineItem {
+    fn new(description: String, unit_price: Decimal, quantity: Int64) -> Self {
+        return Self {
+            description,
+            unit_price,
+            quantity,
+        }
+    }
+
+    fn subtotal(&self) -> Decimal {
+        return self.unit_price * Decimal::from_i64(self.quantity)
+    }
+}
+
+struct Account {
+    owner: String,
+    balance: Money<USD>,
+}
+
+impl Account {
+    fn open(owner: String, initial: Decimal) -> Self {
+        return Self {
+            owner,
+            balance: Money::<USD>::new(initial),
+        }
+    }
+
+    fn deposit(&mut self, amount: Money<USD>) -> Unit {
+        self.balance = self.balance + amount
+    }
+
+    fn summary_tuple(&self, tax_rate: Decimal) -> (Money<USD>, Decimal) {
+        let tax = (self.balance.amount() * tax_rate).round(2, RoundingMode::HALF_EVEN).unwrap()
+        return (self.balance, tax)
+    }
+
+    fn print_balance(&self) -> Unit effects [io.stdout] {
+        print(self.owner)
+        print(self.balance)
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let item = LineItem::new("VELO Enterprise License", 19.99, 3)
+    assert(item.subtotal() == 59.97)
+    print(item.subtotal())
+
+    let mut acc = Account::open("Treasury", 100.00)
+    acc.deposit(Money::<USD>::new(item.subtotal()))
+    acc.print_balance()
+
+    let pair = acc.summary_tuple(0.18)
+    print(pair.0)
+    print(pair.1)
+
+    return Ok(())
+}

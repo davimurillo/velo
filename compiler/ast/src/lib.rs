@@ -38,8 +38,27 @@ pub enum Item {
     Function(FunctionDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
+    Impl(ImplDecl),
     Const(ConstDecl),
     TypeAlias(TypeAliasDecl),
+}
+
+/// Inherent `impl TypeName { fn ... }` block (VELO-SPEC-010).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplDecl {
+    pub id: NodeId,
+    pub target: Ident,
+    pub methods: Vec<FunctionDecl>,
+    pub span: Span,
+}
+
+/// Method receiver modifier for `self`, `&self`, or `&mut self` (VELO-SPEC-010).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiverKind {
+    None,
+    Value,
+    Ref,
+    RefMut,
 }
 
 /// Function declaration including optional explicit `effects [...]`.
@@ -61,6 +80,7 @@ pub struct Param {
     pub id: NodeId,
     pub name: Ident,
     pub ty: TypeExpr,
+    pub receiver: ReceiverKind,
     pub span: Span,
 }
 
@@ -164,6 +184,40 @@ pub struct Stmt {
     pub span: Span,
 }
 
+/// Single field/tuple-index projection step in an assignment target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldStep {
+    Named(Ident),
+    Index(usize, Span),
+}
+
+/// Assignment destination: either a bare variable or a field/tuple path rooted at a variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignTarget {
+    Var(Ident),
+    Field {
+        root: Ident,
+        steps: Vec<FieldStep>,
+    },
+}
+
+impl AssignTarget {
+    pub fn root_ident(&self) -> &Ident {
+        match self {
+            Self::Var(id) => id,
+            Self::Field { root, .. } => root,
+        }
+    }
+}
+
+/// Named field initializer inside a struct literal (`Point { x: 1, y }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructFieldInit {
+    pub name: Ident,
+    pub value: Expr,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
     Let {
@@ -173,7 +227,7 @@ pub enum StmtKind {
         init: Expr,
     },
     Assign {
-        target: Ident,
+        target: AssignTarget,
         value: Expr,
     },
     Return(Option<Expr>),
@@ -280,6 +334,16 @@ pub enum ExprKind {
         receiver: Box<Expr>,
         field: Ident,
     },
+    TupleIndex {
+        receiver: Box<Expr>,
+        index: usize,
+        index_span: Span,
+    },
+    StructLiteral {
+        name: Ident,
+        fields: Vec<StructFieldInit>,
+    },
+    Tuple(Vec<Expr>),
     Cast {
         expr: Box<Expr>,
         target: TypeExpr,

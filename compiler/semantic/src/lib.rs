@@ -7,13 +7,13 @@
 //! - Compile-time currency incompatibility in `Money<C>` (`E0306`)
 //! - Mandatory `Result<T, E>` handling (`W0101`, elevatable via `--deny unused-result`)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use velo_ast::*;
 use velo_diagnostics::{Diagnostic, DiagnosticBag};
 use velo_resolve::{Resolution, SymbolId, SymbolKind};
 use velo_rt_decimal::{Decimal, RoundingMode};
 use velo_span::Span;
-use velo_types::{CurrencySym, FnSignature, IntType, Type};
+use velo_types::{CurrencySym, FnSignature, IntType, MethodReceiver, MethodSignature, StructInfo, Type};
 
 /// Output of semantic analysis and type checking, consumed by VELO IR lowering.
 #[derive(Debug, Default, Clone)]
@@ -21,6 +21,13 @@ pub struct CheckedProgram {
     pub expr_types: HashMap<NodeId, Type>,
     pub symbol_types: HashMap<SymbolId, Type>,
     pub fn_signatures: HashMap<String, FnSignature>,
+    pub structs: HashMap<String, StructInfo>,
+    pub struct_order: Vec<String>,
+    pub methods: HashMap<(String, String), MethodSignature>,
+    /// Maps a `MethodCall` or associated `Call` `Expr::id` to `(canonical_fn_name, receiver)`.
+    pub resolved_methods: HashMap<NodeId, (String, MethodReceiver)>,
+    /// Maps a `StructLiteral` `Expr::id` to its resolved nominal struct name (resolves `Self`).
+    pub resolved_structs: HashMap<NodeId, String>,
 }
 
 /// Type-checks and semantically validates a parsed and resolved [`Program`].
@@ -34,6 +41,7 @@ pub fn check_program(
         diags,
         out: CheckedProgram::default(),
         current_return: Type::Unit,
+        current_self: None,
         loop_depth: 0,
     };
     checker.check(program);
@@ -45,14 +53,67 @@ struct Checker<'a> {
     diags: &'a mut DiagnosticBag,
     out: CheckedProgram,
     current_return: Type,
+    current_self: Option<String>,
     loop_depth: usize,
 }
 
 impl<'a> Checker<'a> {
     fn check(&mut self, program: &Program) {
-        // Pass 1: collect all function signatures and top-level const types
+        // Pass 1a: register all nominal struct names so structs can reference each other in any order
+        for item in &program.items {
+            if let Item::Struct(s) = item
+                && !self.out.structs.contains_key(&s.name.name)
+            {
+                self.out.struct_order.push(s.name.name.clone());
+                self.out.structs.insert(
+                    s.name.name.clone(),
+                    StructInfo {
+                        name: s.name.name.clone(),
+                        fields: Vec::new(),
+                    },
+                );
+            }
+        }
+
+        // Pass 1b: resolve struct field types, function signatures, consts, and impl method signatures
         for item in &program.items {
             match item {
+                Item::Struct(s) => {
+                    let mut seen_fields = HashSet::new();
+                    let mut fields = Vec::with_capacity(s.fields.len());
+                    for f in &s.fields {
+                        if !seen_fields.insert(f.name.name.clone()) {
+                            self.diags.push(Diagnostic::error(
+                                "E0202",
+                                format!("duplicate field `{}` in struct `{}`", f.name.name, s.name.name),
+                                f.name.span,
+                            ));
+                            continue;
+                        }
+                        let f_ty = self.resolve_type_expr(&f.ty);
+                        if contains_ref_type(&f_ty) {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0312",
+                                    format!(
+                                        "struct `{}` field `{}` cannot store a reference type `{f_ty}` in VELO v0.2",
+                                        s.name.name, f.name.name
+                                    ),
+                                    f.ty.span,
+                                )
+                                .with_help("store an owned value inside the struct instead of `&T`/`&mut T`"),
+                            );
+                        }
+                        fields.push((f.name.name.clone(), f_ty));
+                    }
+                    self.out.structs.insert(
+                        s.name.name.clone(),
+                        StructInfo {
+                            name: s.name.name.clone(),
+                            fields,
+                        },
+                    );
+                }
                 Item::Function(f) => {
                     let params: Vec<Type> = f
                         .params
@@ -85,10 +146,124 @@ impl<'a> Checker<'a> {
             }
         }
 
+        // Check for infinite-size recursive struct definitions (E0311)
+        let struct_names = self.out.struct_order.clone();
+        for sname in &struct_names {
+            let mut visiting = HashSet::new();
+            if self.struct_has_cycle(sname, &mut visiting) {
+                let span = program
+                    .items
+                    .iter()
+                    .find_map(|it| match it {
+                        Item::Struct(s) if s.name.name == *sname => Some(s.name.span),
+                        _ => None,
+                    })
+                    .unwrap_or(Span::DUMMY);
+                self.diags.push(Diagnostic::error(
+                    "E0311",
+                    format!("recursive struct `{sname}` has infinite size"),
+                    span,
+                ));
+            }
+        }
+
+        // Pass 1c: register `impl` method signatures (after all structs exist)
+        for item in &program.items {
+            if let Item::Impl(imp) = item {
+                let target_name = imp.target.name.clone();
+                if !self.out.structs.contains_key(&target_name) {
+                    // Only emit if resolver didn't already report undefined type
+                    if self.res.node_symbols.contains_key(&imp.id) {
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            format!("`impl` target `{target_name}` is not a struct type"),
+                            imp.target.span,
+                        ));
+                    }
+                    continue;
+                }
+                let prev_self = self.current_self.replace(target_name.clone());
+                for m in &imp.methods {
+                    let receiver = m
+                        .params
+                        .first()
+                        .map(|p| match p.receiver {
+                            ReceiverKind::None => MethodReceiver::Static,
+                            ReceiverKind::Value => MethodReceiver::Value,
+                            ReceiverKind::Ref => MethodReceiver::Ref,
+                            ReceiverKind::RefMut => MethodReceiver::RefMut,
+                        })
+                        .unwrap_or(MethodReceiver::Static);
+                    for p in m.params.iter().skip(1) {
+                        if p.receiver != ReceiverKind::None {
+                            self.diags.push(Diagnostic::error(
+                                "E0101",
+                                "`self` receiver must be the first parameter of a method",
+                                p.span,
+                            ));
+                        }
+                    }
+                    let params: Vec<Type> = m
+                        .params
+                        .iter()
+                        .map(|p| self.resolve_type_expr(&p.ty))
+                        .collect();
+                    let return_type = m
+                        .return_type
+                        .as_ref()
+                        .map(|t| self.resolve_type_expr(t))
+                        .unwrap_or(Type::Unit);
+                    let effects: Vec<String> =
+                        m.effects.iter().map(|e| e.display_path()).collect();
+                    let canonical = format!("{target_name}::{}", m.name.name);
+                    let key = (target_name.clone(), m.name.name.clone());
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        self.out.methods.entry(key)
+                    {
+                        entry.insert(MethodSignature {
+                            canonical_name: canonical.clone(),
+                            receiver,
+                            params: params.clone(),
+                            return_type: return_type.clone(),
+                            effects: effects.clone(),
+                        });
+                        self.out.fn_signatures.insert(
+                            canonical.clone(),
+                            FnSignature {
+                                name: canonical,
+                                params,
+                                return_type,
+                                effects,
+                            },
+                        );
+                    } else {
+                        self.diags.push(Diagnostic::error(
+                            "E0202",
+                            format!("duplicate method `{}` in `impl {target_name}`", m.name.name),
+                            m.name.span,
+                        ));
+                    }
+                }
+                self.current_self = prev_self;
+            }
+        }
+
         // Pass 2: check bodies
         for item in &program.items {
             match item {
-                Item::Function(f) => self.check_function(f),
+                Item::Function(f) => self.check_function(f, &f.name.name),
+                Item::Impl(imp) => {
+                    let target_name = imp.target.name.clone();
+                    if !self.out.structs.contains_key(&target_name) {
+                        continue;
+                    }
+                    let prev_self = self.current_self.replace(target_name.clone());
+                    for m in &imp.methods {
+                        let canonical = format!("{target_name}::{}", m.name.name);
+                        self.check_function(m, &canonical);
+                    }
+                    self.current_self = prev_self;
+                }
                 Item::Const(c) => {
                     let expected = self.resolve_type_expr(&c.ty);
                     let actual = self.check_expr(&c.value, Some(&expected));
@@ -96,6 +271,34 @@ impl<'a> Checker<'a> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn struct_has_cycle(&self, name: &str, visiting: &mut HashSet<String>) -> bool {
+        if !visiting.insert(name.to_string()) {
+            return true;
+        }
+        if let Some(info) = self.out.structs.get(name) {
+            for (_, fty) in &info.fields {
+                if self.type_reaches_struct_cycle(fty, visiting) {
+                    return true;
+                }
+            }
+        }
+        visiting.remove(name);
+        false
+    }
+
+    fn type_reaches_struct_cycle(&self, ty: &Type, visiting: &mut HashSet<String>) -> bool {
+        match ty {
+            Type::Struct(s) => self.struct_has_cycle(s, visiting),
+            Type::Tuple(elems) => elems.iter().any(|e| self.type_reaches_struct_cycle(e, visiting)),
+            Type::Result(ok, err) => {
+                self.type_reaches_struct_cycle(ok, visiting)
+                    || self.type_reaches_struct_cycle(err, visiting)
+            }
+            Type::Option(inner) => self.type_reaches_struct_cycle(inner, visiting),
+            _ => false,
         }
     }
 
@@ -249,8 +452,22 @@ impl<'a> Checker<'a> {
                             Type::Poison
                         }
                     }
+                    "Self" => {
+                        if let Some(sname) = &self.current_self {
+                            Type::Struct(sname.clone())
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0203",
+                                "`Self` is only valid inside an `impl` block",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
                     other => {
-                        if self.res.top_level.contains_key(other) {
+                        if self.out.structs.contains_key(other) {
+                            Type::Struct(other.to_string())
+                        } else if self.res.top_level.contains_key(other) {
                             Type::Named(other.to_string())
                         } else {
                             self.diags.push(Diagnostic::error(
@@ -281,13 +498,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_function(&mut self, func: &FunctionDecl) {
-        let sig = self
-            .out
-            .fn_signatures
-            .get(&func.name.name)
-            .cloned()
-            .expect("function signature registered in pass 1");
+    fn check_function(&mut self, func: &FunctionDecl, sig_key: &str) {
+        let Some(sig) = self.out.fn_signatures.get(sig_key).cloned() else {
+            return;
+        };
 
         for (param, p_ty) in func.params.iter().zip(sig.params.iter()) {
             if let Some(&sym_id) = self.res.node_symbols.get(&param.id) {
@@ -310,7 +524,7 @@ impl<'a> Checker<'a> {
                 "E0304",
                 format!(
                     "function `{}` expects return type `{}`, found `{}`",
-                    func.name.name, sig.return_type, body_ty
+                    sig_key, sig.return_type, body_ty
                 ),
                 func.body.span,
             ));
@@ -379,35 +593,57 @@ impl<'a> Checker<'a> {
             StmtKind::Assign { target, value } => {
                 if let Some(&sym_id) = self.res.node_symbols.get(&stmt.id) {
                     let sym = self.res.symbol(sym_id);
-                    match sym.kind {
-                        SymbolKind::Local { mutable: true } => {}
-                        SymbolKind::Local { mutable: false } | SymbolKind::Param => {
-                            self.diags.push(
-                                Diagnostic::error(
-                                    "E0401",
-                                    format!("cannot assign to immutable variable `{}`", target.name),
-                                    target.span,
-                                )
-                                .with_label(sym.span, "declared as immutable here")
-                                .with_help(format!("declare as `let mut {}` to allow mutation", target.name)),
-                            );
-                        }
-                        _ => {
-                            self.diags.push(Diagnostic::error(
-                                "E0401",
-                                format!("`{}` is not a mutable variable", target.name),
-                                target.span,
-                            ));
-                        }
-                    }
-                    let target_ty = self
+                    let root_ty = self
                         .out
                         .symbol_types
                         .get(&sym_id)
                         .cloned()
                         .unwrap_or(Type::Poison);
-                    let val_ty = self.check_expr(value, Some(&target_ty));
-                    self.require_same_type(&target_ty, &val_ty, value.span, "assignment");
+                    match target {
+                        AssignTarget::Var(id) => {
+                            match sym.kind {
+                                SymbolKind::Local { mutable: true } => {}
+                                SymbolKind::Local { mutable: false } | SymbolKind::Param => {
+                                    self.diags.push(
+                                        Diagnostic::error(
+                                            "E0401",
+                                            format!("cannot assign to immutable variable `{}`", id.name),
+                                            id.span,
+                                        )
+                                        .with_label(sym.span, "declared as immutable here")
+                                        .with_help(format!("declare as `let mut {}` to allow mutation", id.name)),
+                                    );
+                                }
+                                _ => {
+                                    self.diags.push(Diagnostic::error(
+                                        "E0401",
+                                        format!("`{}` is not a mutable variable", id.name),
+                                        id.span,
+                                    ));
+                                }
+                            }
+                            let val_ty = self.check_expr(value, Some(&root_ty));
+                            self.require_same_type(&root_ty, &val_ty, value.span, "assignment");
+                        }
+                        AssignTarget::Field { root, steps } => {
+                            let is_mut_ref = matches!(root_ty, Type::Ref { mutable: true, .. });
+                            let is_mut_local = matches!(sym.kind, SymbolKind::Local { mutable: true });
+                            if !is_mut_ref && !is_mut_local {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0401",
+                                        format!("cannot mutate field of immutable variable `{}`", root.name),
+                                        root.span,
+                                    )
+                                    .with_label(sym.span, "declared as immutable here")
+                                    .with_help(format!("declare as `let mut {}` or pass `&mut` to allow field mutation", root.name)),
+                                );
+                            }
+                            let field_ty = self.resolve_field_steps(&root_ty, steps);
+                            let val_ty = self.check_expr(value, Some(&field_ty));
+                            self.require_same_type(&field_ty, &val_ty, value.span, "field assignment");
+                        }
+                    }
                 } else {
                     let _ = self.check_expr(value, None);
                 }
@@ -512,10 +748,10 @@ impl<'a> Checker<'a> {
                         Type::Bool
                     }
                     UnaryOp::Ref => {
-                        if !matches!(operand.kind, ExprKind::Path { ref segments, .. } if segments.len() == 1) {
+                        if self.expr_root_symbol(operand).is_none() {
                             self.diags.push(Diagnostic::error(
                                 "E0401",
-                                "borrow `&` requires a variable identifier",
+                                "borrow `&` requires a variable or field path",
                                 operand.span,
                             ));
                             return Type::Poison;
@@ -526,9 +762,13 @@ impl<'a> Checker<'a> {
                         }
                     }
                     UnaryOp::RefMut => {
-                        if let Some(&sym_id) = self.res.node_symbols.get(&operand.id) {
+                        if let Some((sym_id, has_steps)) = self.expr_root_symbol(operand) {
                             let sym = self.res.symbol(sym_id);
-                            if !matches!(sym.kind, SymbolKind::Local { mutable: true }) {
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            let is_mut_ref = matches!(root_ty, Some(Type::Ref { mutable: true, .. }));
+                            if !matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                && !(has_steps && is_mut_ref)
+                            {
                                 self.diags.push(
                                     Diagnostic::error(
                                         "E0401",
@@ -542,7 +782,7 @@ impl<'a> Checker<'a> {
                         } else {
                             self.diags.push(Diagnostic::error(
                                 "E0401",
-                                "mutable borrow `&mut` requires a mutable variable identifier",
+                                "mutable borrow `&mut` requires a mutable variable or field path",
                                 operand.span,
                             ));
                             return Type::Poison;
@@ -555,15 +795,38 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => self.check_binary(*op, lhs, rhs, expected, expr.span),
-            ExprKind::Call { callee, args } => self.check_call(callee, args, expected, expr.span),
+            ExprKind::Call { callee, args } => self.check_call(expr.id, callee, args, expected, expr.span),
             ExprKind::MethodCall {
                 receiver,
                 method,
                 args,
-            } => self.check_method_call(receiver, method, args, expr.span),
-            ExprKind::Field { receiver, .. } => {
-                let _ = self.check_expr(receiver, None);
-                Type::Poison
+            } => self.check_method_call(expr.id, receiver, method, args, expr.span),
+            ExprKind::Field { receiver, field } => {
+                let recv_ty = self.check_expr(receiver, None);
+                self.check_field_access(&recv_ty, field)
+            }
+            ExprKind::TupleIndex {
+                receiver,
+                index,
+                index_span,
+            } => {
+                let recv_ty = self.check_expr(receiver, None);
+                self.check_tuple_index(&recv_ty, *index, *index_span)
+            }
+            ExprKind::StructLiteral { name, fields } => {
+                self.check_struct_literal(expr.id, name, fields, expr.span)
+            }
+            ExprKind::Tuple(elems) => {
+                let hints = match expected {
+                    Some(Type::Tuple(h)) => Some(h.as_slice()),
+                    _ => None,
+                };
+                let mut elem_tys = Vec::with_capacity(elems.len());
+                for (i, e) in elems.iter().enumerate() {
+                    let hint = hints.and_then(|h| h.get(i));
+                    elem_tys.push(self.check_expr(e, hint));
+                }
+                Type::Tuple(elem_tys)
             }
             ExprKind::Cast {
                 expr: inner,
@@ -898,6 +1161,7 @@ impl<'a> Checker<'a> {
 
     fn check_call(
         &mut self,
+        call_id: NodeId,
         callee: &Expr,
         args: &[Expr],
         expected: Option<&Type>,
@@ -1086,7 +1350,60 @@ impl<'a> Checker<'a> {
                         ));
                         return Type::Poison;
                     }
-                    _ => {}
+                    _ => {
+                        let resolved_type = if segments[0].name == "Self" {
+                            self.current_self.clone()
+                        } else {
+                            Some(segments[0].name.clone())
+                        };
+                        if let Some(tname) = resolved_type
+                            && let Some(msig) = self
+                                .out
+                                .methods
+                                .get(&(tname.clone(), segments[1].name.clone()))
+                                .cloned()
+                        {
+                            if msig.receiver != MethodReceiver::Static {
+                                self.diags.push(Diagnostic::error(
+                                    "E0301",
+                                    format!(
+                                        "`{}::{}` is an instance method and requires a receiver (`obj.{}(...)`)",
+                                        tname, segments[1].name, segments[1].name
+                                    ),
+                                    span,
+                                ));
+                                for a in args {
+                                    let _ = self.check_expr(a, None);
+                                }
+                                return Type::Poison;
+                            }
+                            if args.len() != msig.params.len() {
+                                self.diags.push(Diagnostic::error(
+                                    "E0303",
+                                    format!(
+                                        "associated function `{}` expects {} argument(s), found {}",
+                                        msig.canonical_name,
+                                        msig.params.len(),
+                                        args.len()
+                                    ),
+                                    span,
+                                ));
+                            }
+                            for (arg, expected_param) in args.iter().zip(msig.params.iter()) {
+                                let actual = self.check_expr(arg, Some(expected_param));
+                                self.require_same_type(
+                                    expected_param,
+                                    &actual,
+                                    arg.span,
+                                    "associated function argument",
+                                );
+                            }
+                            self.out
+                                .resolved_methods
+                                .insert(call_id, (msig.canonical_name, MethodReceiver::Static));
+                            return msig.return_type;
+                        }
+                    }
                 }
             }
         }
@@ -1105,6 +1422,7 @@ impl<'a> Checker<'a> {
 
     fn check_method_call(
         &mut self,
+        call_id: NodeId,
         receiver: &Expr,
         method: &Ident,
         args: &[Expr],
@@ -1116,6 +1434,111 @@ impl<'a> Checker<'a> {
                 let _ = self.check_expr(a, None);
             }
             return Type::Poison;
+        }
+
+        // Inherent methods defined in `impl StructName { ... }` (VELO-SPEC-010)
+        let deref_struct = match &recv_ty {
+            Type::Struct(s) => Some((s.clone(), None)),
+            Type::Ref { mutable, inner } => match inner.as_ref() {
+                Type::Struct(s) => Some((s.clone(), Some(*mutable))),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((sname, recv_ref_mut)) = deref_struct
+            && let Some(msig) = self
+                .out
+                .methods
+                .get(&(sname.clone(), method.name.clone()))
+                .cloned()
+        {
+            match msig.receiver {
+                MethodReceiver::Static => {
+                    self.diags.push(Diagnostic::error(
+                        "E0301",
+                        format!(
+                            "`{}::{}` is an associated function, not an instance method",
+                            sname, method.name
+                        ),
+                        method.span,
+                    ));
+                    for a in args {
+                        let _ = self.check_expr(a, None);
+                    }
+                    return Type::Poison;
+                }
+                MethodReceiver::Value => {
+                    if recv_ref_mut.is_some() {
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            format!(
+                                "method `{}::{}` takes `self` by value and cannot be called on a reference `{recv_ty}`",
+                                sname, method.name
+                            ),
+                            method.span,
+                        ));
+                    }
+                }
+                MethodReceiver::Ref => {
+                    // Valid on owned value, `&S`, or `&mut S`
+                }
+                MethodReceiver::RefMut => match recv_ref_mut {
+                    Some(true) => {}
+                    Some(false) => {
+                        self.diags.push(Diagnostic::error(
+                            "E0401",
+                            format!(
+                                "cannot call mutable method `{}` through immutable reference `{recv_ty}`",
+                                method.name
+                            ),
+                            method.span,
+                        ));
+                    }
+                    None => {
+                        let is_mut = self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                            let sym = self.res.symbol(sym_id);
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                        });
+                        if !is_mut {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0401",
+                                    format!(
+                                        "cannot call mutable method `{}` on immutable receiver",
+                                        method.name
+                                    ),
+                                    receiver.span,
+                                )
+                                .with_help("declare the receiver variable as `let mut` or pass `&mut`"),
+                            );
+                        }
+                    }
+                },
+            }
+
+            let expected_args = &msig.params[1..];
+            if args.len() != expected_args.len() {
+                self.diags.push(Diagnostic::error(
+                    "E0303",
+                    format!(
+                        "method `{}` expects {} argument(s), found {}",
+                        msig.canonical_name,
+                        expected_args.len(),
+                        args.len()
+                    ),
+                    span,
+                ));
+            }
+            for (arg, exp) in args.iter().zip(expected_args.iter()) {
+                let actual = self.check_expr(arg, Some(exp));
+                self.require_same_type(exp, &actual, arg.span, "method argument");
+            }
+            self.out
+                .resolved_methods
+                .insert(call_id, (msig.canonical_name, msig.receiver));
+            return msig.return_type;
         }
 
         match (&recv_ty, method.name.as_str()) {
@@ -1280,6 +1703,185 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn expr_root_symbol(&self, expr: &Expr) -> Option<(SymbolId, bool)> {
+        let mut cur = expr;
+        let mut has_steps = false;
+        loop {
+            match &cur.kind {
+                ExprKind::Path { segments, .. } if segments.len() == 1 => {
+                    return self.res.node_symbols.get(&cur.id).map(|&id| (id, has_steps));
+                }
+                ExprKind::Field { receiver, .. } | ExprKind::TupleIndex { receiver, .. } => {
+                    has_steps = true;
+                    cur = receiver;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn resolve_field_steps(&mut self, root_ty: &Type, steps: &[FieldStep]) -> Type {
+        let mut cur = root_ty.clone();
+        for step in steps {
+            cur = match step {
+                FieldStep::Named(field) => self.check_field_access(&cur, field),
+                FieldStep::Index(idx, sp) => self.check_tuple_index(&cur, *idx, *sp),
+            };
+            if cur.is_poison() {
+                return Type::Poison;
+            }
+        }
+        cur
+    }
+
+    fn check_field_access(&mut self, recv_ty: &Type, field: &Ident) -> Type {
+        let base = match recv_ty {
+            Type::Ref { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        match base {
+            Type::Poison => Type::Poison,
+            Type::Struct(sname) => {
+                if let Some(info) = self.out.structs.get(sname) {
+                    if let Some((_, fty)) = info.fields.iter().find(|(n, _)| n == &field.name) {
+                        return fty.clone();
+                    }
+                    self.diags.push(Diagnostic::error(
+                        "E0309",
+                        format!("struct `{sname}` has no field named `{}`", field.name),
+                        field.span,
+                    ));
+                }
+                Type::Poison
+            }
+            other => {
+                self.diags.push(Diagnostic::error(
+                    "E0309",
+                    format!("cannot access field `{}` on non-struct type `{other}`", field.name),
+                    field.span,
+                ));
+                Type::Poison
+            }
+        }
+    }
+
+    fn check_tuple_index(&mut self, recv_ty: &Type, index: usize, index_span: Span) -> Type {
+        let base = match recv_ty {
+            Type::Ref { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        match base {
+            Type::Poison => Type::Poison,
+            Type::Tuple(elems) => {
+                if let Some(ty) = elems.get(index) {
+                    ty.clone()
+                } else {
+                    self.diags.push(Diagnostic::error(
+                        "E0309",
+                        format!(
+                            "tuple index `.{index}` out of bounds for tuple of length {}",
+                            elems.len()
+                        ),
+                        index_span,
+                    ));
+                    Type::Poison
+                }
+            }
+            other => {
+                self.diags.push(Diagnostic::error(
+                    "E0309",
+                    format!("cannot index `.{index}` on non-tuple type `{other}`"),
+                    index_span,
+                ));
+                Type::Poison
+            }
+        }
+    }
+
+    fn check_struct_literal(
+        &mut self,
+        expr_id: NodeId,
+        name: &Ident,
+        fields: &[StructFieldInit],
+        span: Span,
+    ) -> Type {
+        let resolved_name = if name.name == "Self" {
+            match &self.current_self {
+                Some(s) => s.clone(),
+                None => {
+                    self.diags.push(Diagnostic::error(
+                        "E0203",
+                        "`Self` is only valid inside an `impl` block",
+                        name.span,
+                    ));
+                    for f in fields {
+                        let _ = self.check_expr(&f.value, None);
+                    }
+                    return Type::Poison;
+                }
+            }
+        } else {
+            name.name.clone()
+        };
+
+        let Some(info) = self.out.structs.get(&resolved_name).cloned() else {
+            if self.res.node_symbols.contains_key(&expr_id) {
+                self.diags.push(Diagnostic::error(
+                    "E0309",
+                    format!("`{resolved_name}` is not a struct type"),
+                    name.span,
+                ));
+            }
+            for f in fields {
+                let _ = self.check_expr(&f.value, None);
+            }
+            return Type::Poison;
+        };
+
+        self.out
+            .resolved_structs
+            .insert(expr_id, resolved_name.clone());
+
+        let mut seen = HashSet::new();
+        for init in fields {
+            if !seen.insert(init.name.name.clone()) {
+                self.diags.push(Diagnostic::error(
+                    "E0309",
+                    format!(
+                        "duplicate field `{}` in `{resolved_name}` literal",
+                        init.name.name
+                    ),
+                    init.name.span,
+                ));
+                let _ = self.check_expr(&init.value, None);
+                continue;
+            }
+            if let Some((_, expected_ty)) = info.fields.iter().find(|(n, _)| n == &init.name.name) {
+                let actual_ty = self.check_expr(&init.value, Some(expected_ty));
+                self.require_same_type(expected_ty, &actual_ty, init.value.span, "struct field");
+            } else {
+                self.diags.push(Diagnostic::error(
+                    "E0309",
+                    format!("struct `{resolved_name}` has no field named `{}`", init.name.name),
+                    init.name.span,
+                ));
+                let _ = self.check_expr(&init.value, None);
+            }
+        }
+
+        for (req_name, _) in &info.fields {
+            if !seen.contains(req_name) {
+                self.diags.push(Diagnostic::error(
+                    "E0309",
+                    format!("missing field `{req_name}` in initializer of struct `{resolved_name}`"),
+                    span,
+                ));
+            }
+        }
+
+        Type::Struct(resolved_name)
+    }
+
     fn require_same_type(&mut self, expected: &Type, actual: &Type, span: Span, context: &str) {
         if expected.is_poison() || actual.is_poison() || *actual == Type::Never {
             return;
@@ -1296,6 +1898,16 @@ impl<'a> Checker<'a> {
                 span,
             ));
         }
+    }
+}
+
+fn contains_ref_type(ty: &Type) -> bool {
+    match ty {
+        Type::Ref { .. } => true,
+        Type::Tuple(elems) => elems.iter().any(contains_ref_type),
+        Type::Result(ok, err) => contains_ref_type(ok) || contains_ref_type(err),
+        Type::Option(inner) => contains_ref_type(inner),
+        _ => false,
     }
 }
 

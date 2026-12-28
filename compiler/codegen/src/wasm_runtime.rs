@@ -43,6 +43,8 @@ pub struct RuntimeFuncs {
     pub heap_global: u32,
 
     pub alloc: u32,
+    pub mem_copy: u32,
+    pub mem_clone: u32,
     pub write_fd: u32,
     pub trap: u32,
     pub print_str: u32,
@@ -147,6 +149,8 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
         wasi_proc_exit,
         heap_global,
         alloc: module.reserve_func(vec![ValType::I32], vec![ValType::I32]),
+        mem_copy: module.reserve_func(vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
+        mem_clone: module.reserve_func(vec![ValType::I32, ValType::I32], vec![ValType::I32]),
         write_fd: module.reserve_func(vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
         trap: module.reserve_func(vec![ValType::I32], vec![]),
         print_str: module.reserve_func(vec![ValType::I64], vec![]),
@@ -202,6 +206,8 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
     };
 
     build_alloc(module, &rt);
+    build_mem_copy(module, &rt);
+    build_mem_clone(module, &rt);
     build_write_fd(module, &rt);
     build_trap(module, &rt, data);
     build_print_str(module, &rt);
@@ -303,6 +309,82 @@ fn build_alloc(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.global_set(rt.heap_global);
     b.local_get(ptr);
     m.set_func_body(rt.alloc, b);
+}
+
+fn build_mem_copy(m: &mut WasmModule, rt: &RuntimeFuncs) {
+    // params: 0=dst, 1=src, 2=len (all aggregate sizes are multiples of 4, byte tail for safety)
+    let mut b = FuncBody::new();
+    let i = 3 + b.add_local(ValType::I32);
+    b.i32_const(0);
+    b.local_set(i);
+
+    // 4-byte word copy loop: while (i + 4) <= len
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(i);
+    b.i32_const(4);
+    b.i32_add();
+    b.local_get(2);
+    b.i32_gt_u();
+    b.br_if(1);
+
+    b.local_get(0);
+    b.local_get(i);
+    b.i32_add();
+    b.local_get(1);
+    b.local_get(i);
+    b.i32_add();
+    b.i32_load(2, 0);
+    b.i32_store(2, 0);
+
+    b.local_get(i);
+    b.i32_const(4);
+    b.i32_add();
+    b.local_set(i);
+    b.br(0);
+    b.end();
+    b.end();
+
+    // Byte tail loop: while i < len
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(i);
+    b.local_get(2);
+    b.i32_ge_u();
+    b.br_if(1);
+
+    b.local_get(0);
+    b.local_get(i);
+    b.i32_add();
+    b.local_get(1);
+    b.local_get(i);
+    b.i32_add();
+    b.i32_load8_u(0, 0);
+    b.i32_store8(0, 0);
+
+    b.local_get(i);
+    b.i32_const(1);
+    b.i32_add();
+    b.local_set(i);
+    b.br(0);
+    b.end();
+    b.end();
+
+    m.set_func_body(rt.mem_copy, b);
+}
+
+fn build_mem_clone(m: &mut WasmModule, rt: &RuntimeFuncs) {
+    // params: 0=src, 1=len -> i32 dst
+    let mut b = FuncBody::new();
+    let dst = 2 + b.add_local(ValType::I32);
+    b.local_get(1);
+    b.call(rt.alloc);
+    b.local_tee(dst);
+    b.local_get(0);
+    b.local_get(1);
+    b.call(rt.mem_copy);
+    b.local_get(dst);
+    m.set_func_body(rt.mem_clone, b);
 }
 
 fn build_write_fd(m: &mut WasmModule, rt: &RuntimeFuncs) {

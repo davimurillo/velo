@@ -11,6 +11,7 @@ pub fn parse(tokens: &[Token], diags: &mut DiagnosticBag) -> Program {
         tokens,
         pos: 0,
         next_id: 1,
+        allow_struct_lit: true,
         diags,
     };
     parser.parse_program()
@@ -20,6 +21,7 @@ struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
     next_id: u32,
+    allow_struct_lit: bool,
     diags: &'a mut DiagnosticBag,
 }
 
@@ -111,6 +113,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::KwFn
                 | TokenKind::KwStruct
                 | TokenKind::KwEnum
+                | TokenKind::KwImpl
                 | TokenKind::KwConst
                 | TokenKind::KwType
         ) {
@@ -164,19 +167,69 @@ impl<'a> Parser<'a> {
             TokenKind::KwFn => self.parse_function(is_pub).map(Item::Function),
             TokenKind::KwStruct => self.parse_struct(is_pub).map(Item::Struct),
             TokenKind::KwEnum => self.parse_enum(is_pub).map(Item::Enum),
+            TokenKind::KwImpl => {
+                if is_pub {
+                    self.diags.push(Diagnostic::error(
+                        "E0101",
+                        "`impl` blocks cannot be marked `pub`; mark individual methods `pub` instead",
+                        self.current().span,
+                    ));
+                }
+                self.parse_impl().map(Item::Impl)
+            }
             TokenKind::KwConst => self.parse_const(is_pub).map(Item::Const),
             TokenKind::KwType => self.parse_type_alias(is_pub).map(Item::TypeAlias),
             other => {
                 let span = self.current().span;
                 self.diags.push(Diagnostic::error(
                     "E0101",
-                    format!("expected top-level item (`fn`, `struct`, `enum`, `const`, `type`), found `{other:?}`"),
+                    format!("expected top-level item (`fn`, `struct`, `enum`, `impl`, `const`, `type`), found `{other:?}`"),
                     span,
                 ));
                 self.bump();
                 None
             }
         }
+    }
+
+    fn parse_impl(&mut self) -> Option<ImplDecl> {
+        let start = self.bump().span; // 'impl'
+        let target = self.parse_ident("type name after `impl`")?;
+        self.skip_newlines();
+        self.expect(TokenKind::LBrace, "`{`")?;
+        self.skip_separators();
+        let mut methods = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let m_pub = if *self.peek_kind() == TokenKind::KwPub {
+                self.bump();
+                true
+            } else {
+                false
+            };
+            if *self.peek_kind() == TokenKind::KwFn {
+                if let Some(m) = self.parse_function(m_pub) {
+                    methods.push(m);
+                } else {
+                    self.synchronize_item();
+                }
+            } else {
+                let span = self.current().span;
+                self.diags.push(Diagnostic::error(
+                    "E0101",
+                    format!("expected method `fn` inside `impl` block, found `{:?}`", self.peek_kind()),
+                    span,
+                ));
+                self.bump();
+            }
+            self.skip_separators();
+        }
+        let end = self.expect(TokenKind::RBrace, "`}`")?;
+        Some(ImplDecl {
+            id: self.alloc_id(),
+            target,
+            methods,
+            span: start.merge(end),
+        })
     }
 
     fn parse_type_params(&mut self) -> Vec<Ident> {
@@ -213,16 +266,94 @@ impl<'a> Parser<'a> {
         self.skip_newlines();
         let mut params = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-            let p_name = self.parse_ident("parameter name")?;
-            self.expect(TokenKind::Colon, "`:`")?;
-            let p_ty = self.parse_type_expr()?;
-            let p_span = p_name.span.merge(p_ty.span);
-            params.push(Param {
-                id: self.alloc_id(),
-                name: p_name,
-                ty: p_ty,
-                span: p_span,
-            });
+            // Method receiver syntax: `self`, `&self`, `&mut self` (VELO-SPEC-010)
+            let is_ref_self = *self.peek_kind() == TokenKind::Amp;
+            let is_bare_self = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "self")
+                && matches!(
+                    self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                    Some(TokenKind::Comma | TokenKind::RParen | TokenKind::Newline)
+                );
+            if is_ref_self || is_bare_self {
+                let p_start = self.current().span;
+                let (receiver, self_ident) = if is_ref_self {
+                    self.bump(); // '&'
+                    let mutable = if *self.peek_kind() == TokenKind::KwMut {
+                        self.bump();
+                        true
+                    } else {
+                        false
+                    };
+                    let id = self.parse_ident("`self`")?;
+                    if id.name != "self" {
+                        self.diags.push(Diagnostic::error(
+                            "E0101",
+                            format!("expected `self` in receiver parameter, found `{}`", id.name),
+                            id.span,
+                        ));
+                    }
+                    (
+                        if mutable {
+                            ReceiverKind::RefMut
+                        } else {
+                            ReceiverKind::Ref
+                        },
+                        id,
+                    )
+                } else {
+                    let id = self.parse_ident("`self`")?;
+                    (ReceiverKind::Value, id)
+                };
+                let p_span = p_start.merge(self_ident.span);
+                let self_ty_named = TypeExpr {
+                    id: self.alloc_id(),
+                    kind: TypeExprKind::Named {
+                        path: vec![Ident {
+                            name: "Self".to_string(),
+                            span: self_ident.span,
+                        }],
+                        args: Vec::new(),
+                    },
+                    span: self_ident.span,
+                };
+                let p_ty = match receiver {
+                    ReceiverKind::Value | ReceiverKind::None => self_ty_named,
+                    ReceiverKind::Ref => TypeExpr {
+                        id: self.alloc_id(),
+                        kind: TypeExprKind::Reference {
+                            mutable: false,
+                            inner: Box::new(self_ty_named),
+                        },
+                        span: p_span,
+                    },
+                    ReceiverKind::RefMut => TypeExpr {
+                        id: self.alloc_id(),
+                        kind: TypeExprKind::Reference {
+                            mutable: true,
+                            inner: Box::new(self_ty_named),
+                        },
+                        span: p_span,
+                    },
+                };
+                params.push(Param {
+                    id: self.alloc_id(),
+                    name: self_ident,
+                    ty: p_ty,
+                    receiver,
+                    span: p_span,
+                });
+            } else {
+                let p_name = self.parse_ident("parameter name")?;
+                self.expect(TokenKind::Colon, "`:`")?;
+                let p_ty = self.parse_type_expr()?;
+                let p_span = p_name.span.merge(p_ty.span);
+                params.push(Param {
+                    id: self.alloc_id(),
+                    name: p_name,
+                    ty: p_ty,
+                    receiver: ReceiverKind::None,
+                    span: p_span,
+                });
+            }
             self.skip_newlines();
             if *self.peek_kind() == TokenKind::Comma {
                 self.bump();
@@ -567,26 +698,18 @@ impl<'a> Parser<'a> {
                         self.bump();
                         let rhs = self.parse_expr(0);
                         let span = expr.span.merge(rhs.span);
-                        match expr.kind {
-                            ExprKind::Path { segments, type_args }
-                                if segments.len() == 1 && type_args.is_empty() =>
-                            {
-                                stmts.push(Stmt {
-                                    id: self.alloc_id(),
-                                    kind: StmtKind::Assign {
-                                        target: segments.into_iter().next().unwrap(),
-                                        value: rhs,
-                                    },
-                                    span,
-                                });
-                            }
-                            _ => {
-                                self.diags.push(Diagnostic::error(
-                                    "E0101",
-                                    "invalid assignment target; expected identifier",
-                                    expr.span,
-                                ));
-                            }
+                        if let Some(target) = expr_to_assign_target(expr) {
+                            stmts.push(Stmt {
+                                id: self.alloc_id(),
+                                kind: StmtKind::Assign { target, value: rhs },
+                                span,
+                            });
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0101",
+                                "invalid assignment target; expected variable or field/tuple access",
+                                span,
+                            ));
                         }
                     } else {
                         let has_explicit_sep =
@@ -728,7 +851,10 @@ impl<'a> Parser<'a> {
 
     fn parse_while_stmt(&mut self) -> Option<Stmt> {
         let start = self.bump().span; // 'while'
+        let prev = self.allow_struct_lit;
+        self.allow_struct_lit = false;
         let cond = self.parse_expr(0);
+        self.allow_struct_lit = prev;
         self.skip_newlines();
         let body = self.parse_block()?;
         let span = start.merge(body.span);
@@ -743,11 +869,20 @@ impl<'a> Parser<'a> {
         let mut lhs = self.parse_prefix();
 
         loop {
+            // Allow multiline fluent method/field chaining (`expr\n  .method()`)
+            if *self.peek_kind() == TokenKind::Newline
+                && *self.peek_non_newline_kind() == TokenKind::Dot
+            {
+                self.skip_newlines();
+            }
+
             // Postfix operators: call, method/field, `?`, `as`
             match self.peek_kind() {
                 TokenKind::LParen => {
                     self.bump();
                     self.skip_newlines();
+                    let prev_allow = self.allow_struct_lit;
+                    self.allow_struct_lit = true;
                     let mut args = Vec::new();
                     while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
                         args.push(self.parse_expr(0));
@@ -759,6 +894,7 @@ impl<'a> Parser<'a> {
                             break;
                         }
                     }
+                    self.allow_struct_lit = prev_allow;
                     let end = self
                         .expect(TokenKind::RParen, "`)`")
                         .unwrap_or(lhs.span);
@@ -775,6 +911,59 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Dot => {
                     self.bump();
+                    // Tuple indexing: `.0`, `.1`, and chained `.0.1` lexed as DecimalLiteral("0.1")
+                    match self.peek_kind().clone() {
+                        TokenKind::IntLiteral {
+                            raw,
+                            radix: 10,
+                            suffix: None,
+                        } => {
+                            let idx_span = self.bump().span;
+                            let idx = raw.parse::<usize>().unwrap_or(usize::MAX);
+                            let span = lhs.span.merge(idx_span);
+                            lhs = Expr {
+                                id: self.alloc_id(),
+                                kind: ExprKind::TupleIndex {
+                                    receiver: Box::new(lhs),
+                                    index: idx,
+                                    index_span: idx_span,
+                                },
+                                span,
+                            };
+                            continue;
+                        }
+                        TokenKind::DecimalLiteral(raw)
+                            if raw.split_once('.').is_some_and(|(a, b)| {
+                                a.parse::<usize>().is_ok() && b.parse::<usize>().is_ok()
+                            }) =>
+                        {
+                            let idx_span = self.bump().span;
+                            let (a, b) = raw.split_once('.').unwrap();
+                            let i1 = a.parse::<usize>().unwrap();
+                            let i2 = b.parse::<usize>().unwrap();
+                            let span1 = lhs.span.merge(idx_span);
+                            lhs = Expr {
+                                id: self.alloc_id(),
+                                kind: ExprKind::TupleIndex {
+                                    receiver: Box::new(lhs),
+                                    index: i1,
+                                    index_span: idx_span,
+                                },
+                                span: span1,
+                            };
+                            lhs = Expr {
+                                id: self.alloc_id(),
+                                kind: ExprKind::TupleIndex {
+                                    receiver: Box::new(lhs),
+                                    index: i2,
+                                    index_span: idx_span,
+                                },
+                                span: span1,
+                            };
+                            continue;
+                        }
+                        _ => {}
+                    }
                     let member = if *self.peek_kind() == TokenKind::KwDiscard {
                         let span = self.bump().span;
                         Some(Ident {
@@ -788,6 +977,8 @@ impl<'a> Parser<'a> {
                         if *self.peek_kind() == TokenKind::LParen {
                             self.bump();
                             self.skip_newlines();
+                            let prev_allow = self.allow_struct_lit;
+                            self.allow_struct_lit = true;
                             let mut args = Vec::new();
                             while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
                                 args.push(self.parse_expr(0));
@@ -799,6 +990,7 @@ impl<'a> Parser<'a> {
                                     break;
                                 }
                             }
+                            self.allow_struct_lit = prev_allow;
                             let end = self
                                 .expect(TokenKind::RParen, "`)`")
                                 .unwrap_or(member.span);
@@ -997,10 +1189,35 @@ impl<'a> Parser<'a> {
                         span: start.merge(end),
                     };
                 }
-                let inner = self.parse_expr(0);
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = true;
+                let first = self.parse_expr(0);
                 self.skip_newlines();
+                if *self.peek_kind() == TokenKind::Comma {
+                    self.bump();
+                    self.skip_newlines();
+                    let mut elems = vec![first];
+                    while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                        elems.push(self.parse_expr(0));
+                        self.skip_newlines();
+                        if *self.peek_kind() == TokenKind::Comma {
+                            self.bump();
+                            self.skip_newlines();
+                        } else {
+                            break;
+                        }
+                    }
+                    self.allow_struct_lit = prev_allow;
+                    let end = self.expect(TokenKind::RParen, "`)`").unwrap_or(start);
+                    return Expr {
+                        id: self.alloc_id(),
+                        kind: ExprKind::Tuple(elems),
+                        span: start.merge(end),
+                    };
+                }
+                self.allow_struct_lit = prev_allow;
                 let _ = self.expect(TokenKind::RParen, "`)`");
-                inner
+                first
             }
             TokenKind::KwIf => self.parse_if_expr(),
             TokenKind::LBrace => {
@@ -1063,6 +1280,62 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
+                if segments.len() == 1
+                    && type_args.is_empty()
+                    && self.allow_struct_lit
+                    && *self.peek_kind() == TokenKind::LBrace
+                {
+                    let struct_name = segments.into_iter().next().unwrap();
+                    self.bump(); // '{'
+                    self.skip_newlines();
+                    let prev_allow = self.allow_struct_lit;
+                    self.allow_struct_lit = true;
+                    let mut fields = Vec::new();
+                    while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+                        let Some(f_name) = self.parse_ident("struct field name") else {
+                            break;
+                        };
+                        let value = if *self.peek_kind() == TokenKind::Colon {
+                            self.bump();
+                            self.skip_newlines();
+                            self.parse_expr(0)
+                        } else {
+                            // Shorthand `Point { x, y }` -> `Point { x: x, y: y }`
+                            let sp = f_name.span;
+                            Expr {
+                                id: self.alloc_id(),
+                                kind: ExprKind::Path {
+                                    segments: vec![f_name.clone()],
+                                    type_args: Vec::new(),
+                                },
+                                span: sp,
+                            }
+                        };
+                        let f_span = f_name.span.merge(value.span);
+                        fields.push(StructFieldInit {
+                            name: f_name,
+                            value,
+                            span: f_span,
+                        });
+                        self.skip_newlines();
+                        if *self.peek_kind() == TokenKind::Comma {
+                            self.bump();
+                            self.skip_newlines();
+                        } else {
+                            break;
+                        }
+                    }
+                    self.allow_struct_lit = prev_allow;
+                    let end = self.expect(TokenKind::RBrace, "`}`").unwrap_or(span);
+                    return Expr {
+                        id: self.alloc_id(),
+                        kind: ExprKind::StructLiteral {
+                            name: struct_name,
+                            fields,
+                        },
+                        span: span.merge(end),
+                    };
+                }
                 Expr {
                     id: self.alloc_id(),
                     kind: ExprKind::Path {
@@ -1093,7 +1366,10 @@ impl<'a> Parser<'a> {
 
     fn parse_if_expr(&mut self) -> Expr {
         let start = self.bump().span; // 'if'
+        let prev = self.allow_struct_lit;
+        self.allow_struct_lit = false;
         let cond = self.parse_expr(0);
+        self.allow_struct_lit = prev;
         self.skip_newlines();
         let then_branch = self.parse_block().unwrap_or(Block {
             id: self.alloc_id(),
@@ -1135,6 +1411,42 @@ impl<'a> Parser<'a> {
                 else_branch,
             },
             span: start.merge(end),
+        }
+    }
+}
+
+fn expr_to_assign_target(expr: Expr) -> Option<AssignTarget> {
+    let mut rev_steps = Vec::new();
+    let mut cur = expr;
+    loop {
+        match cur.kind {
+            ExprKind::Path {
+                segments,
+                type_args,
+            } if segments.len() == 1 && type_args.is_empty() => {
+                let root = segments.into_iter().next().unwrap();
+                if rev_steps.is_empty() {
+                    return Some(AssignTarget::Var(root));
+                }
+                rev_steps.reverse();
+                return Some(AssignTarget::Field {
+                    root,
+                    steps: rev_steps,
+                });
+            }
+            ExprKind::Field { receiver, field } => {
+                rev_steps.push(FieldStep::Named(field));
+                cur = *receiver;
+            }
+            ExprKind::TupleIndex {
+                receiver,
+                index,
+                index_span,
+            } => {
+                rev_steps.push(FieldStep::Index(index, index_span));
+                cur = *receiver;
+            }
+            _ => return None,
         }
     }
 }

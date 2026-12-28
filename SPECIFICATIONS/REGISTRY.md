@@ -1,4 +1,4 @@
-# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0`)
+# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.2.0-dev`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.
 
@@ -22,6 +22,7 @@
 | `VELO-ADR-003` | 1.0.0 | Sistema numérico decimal nativo, literales `{decimal}`, división explícita y `Money` | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-003-decimal-and-financial-types.md` |
 | `VELO-ADR-004` | 1.0.0 | Sintaxis núcleo (`Unit`, terminación de sentencias, efectos en firmas y descarte explícito de `Result`) | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-004-core-syntax-and-effects.md` |
 | `VELO-ADR-005` | 1.0.0 | Estructura del repositorio, crates del workspace y runtime modular | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-005-repository-and-workspace.md` |
+| `VELO-ADR-006` | 1.0.0 | Licencia dual `MIT OR Apache-2.0` y evolución aditiva de ABI (`VELO_ABI_V0_2`) | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md` |
 
 ---
 
@@ -38,6 +39,7 @@
 | `VELO-SPEC-007` | 0.1.0 | Modelo de Módulos, Runtime Modular y ABI v0.1 | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-007-modules-runtime-abi.md` |
 | `VELO-SPEC-008` | 0.1.0 | Ownership, Borrowing, Efectos y Perfiles del Lenguaje | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-008-memory-effects-profiles.md` |
 | `VELO-SPEC-009` | 0.1.0 | Toolchain `velo`, `velo test`, `velo fmt` y Manifiesto VPM (`velo.toml`) | `VERIFIED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-009-toolchain-and-vpm.md` |
+| `VELO-SPEC-010` | 0.2.0 | Structs Nominales, Bloques `impl` y Tuplas (Hito M7) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-010-structs-impl-tuples.md` |
 
 ---
 
@@ -60,3 +62,12 @@
 | `velo-vpm` (`velo.toml`, SemVer, SHA-256) | `VELO-SPEC-009` | `VERIFIED` | Unitarias (`velo-vpm` + vectores NIST SHA-256) + `toolchain_acceptance` |
 | `velo-fmt` (formateador canónico idempotente) | `VELO-SPEC-009` | `VERIFIED` | Unitarias (`velo-fmt`) + `toolchain_acceptance` (`--check` + idempotencia) |
 | `velo-driver` & `velo` CLI (`new`/`init`/`test`/`fmt`/`check`/`build`/`run`/`doctor`) | `VELO-SPEC-006`, `VELO-SPEC-007`, `VELO-SPEC-009` | `VERIFIED` | `toolchain_acceptance` (flujo completo WASM y LLVM nativo) |
+
+---
+
+## 4. Matriz de Funcionalidades (`VELO v0.2.0` — En progreso: M7 Completado)
+
+| Componente | Especificación | Estado | Evidencia de pruebas |
+|---|---|---|---|
+| Licencia dual `MIT OR Apache-2.0` & `VELO_ABI_V0_2` (`0x0000_0200`) | `VELO-ADR-006` | `VERIFIED` | `velo-rt-abi` + `AT-01` (`velo doctor`) |
+| `struct` nominales, `impl` (`self`/`&self`/`&mut self`) y Tuplas (`.0`, `.0.1`) | `VELO-SPEC-010` | `VERIFIED` | `AT-14a..d` (paridad bit-a-bit WASM vs LLVM nativo + `E0309`, `E0311`, `E0312`, `E0401–E0403`, `E0501`) + `examples/structs_and_impl.velo` |

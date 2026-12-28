@@ -223,13 +223,34 @@ impl<'a> Resolver<'a> {
                     self.res.node_symbols.insert(t.id, id);
                     self.res.top_level.insert(t.name.name.clone(), id);
                 }
+                Item::Impl(_) => {}
             }
         }
 
-        // Second pass: resolve function bodies and constants
+        // Second pass: resolve function bodies, impl blocks, and constants
         for item in &program.items {
             match item {
                 Item::Function(f) => self.resolve_function(f),
+                Item::Impl(imp) => {
+                    if let Some(target_id) = self.lookup(&imp.target.name) {
+                        self.res.node_symbols.insert(imp.id, target_id);
+                        self.push_scope();
+                        // Bind `Self` inside `impl Target { ... }` to the target type symbol
+                        if let Some(scope) = self.scopes.last_mut() {
+                            scope.insert("Self".to_string(), target_id);
+                        }
+                        for method in &imp.methods {
+                            self.resolve_function(method);
+                        }
+                        self.pop_scope();
+                    } else {
+                        self.diags.push(Diagnostic::error(
+                            "E0203",
+                            format!("cannot define `impl` for undefined type `{}`", imp.target.name),
+                            imp.target.span,
+                        ));
+                    }
+                }
                 Item::Const(c) => self.resolve_expr(&c.value),
                 _ => {}
             }
@@ -287,13 +308,14 @@ impl<'a> Resolver<'a> {
             }
             StmtKind::Assign { target, value } => {
                 self.resolve_expr(value);
-                if let Some(id) = self.lookup(&target.name) {
+                let root = target.root_ident();
+                if let Some(id) = self.lookup(&root.name) {
                     self.res.node_symbols.insert(stmt.id, id);
                 } else {
                     self.diags.push(Diagnostic::error(
                         "E0201",
-                        format!("undefined variable `{}`", target.name),
-                        target.span,
+                        format!("undefined variable `{}`", root.name),
+                        root.span,
                     ));
                 }
             }
@@ -352,7 +374,28 @@ impl<'a> Resolver<'a> {
                     self.resolve_expr(arg);
                 }
             }
-            ExprKind::Field { receiver, .. } => self.resolve_expr(receiver),
+            ExprKind::Field { receiver, .. } | ExprKind::TupleIndex { receiver, .. } => {
+                self.resolve_expr(receiver);
+            }
+            ExprKind::StructLiteral { name, fields } => {
+                if let Some(id) = self.lookup(&name.name) {
+                    self.res.node_symbols.insert(expr.id, id);
+                } else {
+                    self.diags.push(Diagnostic::error(
+                        "E0203",
+                        format!("undefined struct `{}`", name.name),
+                        name.span,
+                    ));
+                }
+                for f in fields {
+                    self.resolve_expr(&f.value);
+                }
+            }
+            ExprKind::Tuple(elems) => {
+                for e in elems {
+                    self.resolve_expr(e);
+                }
+            }
             ExprKind::Cast { expr: inner, .. } | ExprKind::Try(inner) => self.resolve_expr(inner),
             ExprKind::If {
                 cond,

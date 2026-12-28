@@ -22,6 +22,7 @@ fn parity_all_reference_examples_wasm_vs_llvm_native() {
         "examples/decimal_exact.velo",
         "examples/money_safety.velo",
         "examples/ownership_and_try.velo",
+        "examples/structs_and_impl.velo",
     ] {
         let src = fs::read_to_string(root.join(rel)).expect("read example");
         for opt_level in [OptLevel::O0, OptLevel::O1] {

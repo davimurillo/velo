@@ -67,7 +67,7 @@ impl CodegenBackend for WasmWasiBackend {
         // Emit all user IR functions
         for func in &ir.functions {
             let widx = ir_to_wasm_fn[&func.id];
-            let body = compile_function(func, &rt, &ir_to_wasm_fn, &ir_strings)?;
+            let body = compile_function(ir, func, &rt, &ir_to_wasm_fn, &ir_strings)?;
             wasm.set_func_body(widx, body);
         }
 
@@ -120,14 +120,116 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::RoundingMode
         | IrType::DecimalError
         | IrType::Error
-        | IrType::Result(_, _) => ValType::I32,
+        | IrType::Result(_, _)
+        | IrType::Struct(_)
+        | IrType::Tuple(_) => ValType::I32,
         IrType::I64 | IrType::String => ValType::I64,
         IrType::F64 => ValType::F64,
         IrType::Ref { inner, .. } => ir_to_valtype(inner),
     }
 }
 
+fn align_up(offset: u32, align: u32) -> u32 {
+    if align <= 1 {
+        offset
+    } else {
+        (offset + align - 1) & !(align - 1)
+    }
+}
+
+/// Deterministic inline flat layout `(size_bytes, align_bytes)` in WASM linear memory.
+fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
+    match ty {
+        IrType::Unit
+        | IrType::Bool
+        | IrType::Decimal
+        | IrType::DecimalFixed { .. }
+        | IrType::Money(_)
+        | IrType::Rate { .. }
+        | IrType::RoundingMode
+        | IrType::DecimalError
+        | IrType::Error
+        | IrType::Result(_, _) => (4, 4),
+        IrType::I64 | IrType::F64 | IrType::String => (8, 8),
+        IrType::Ref { inner, .. } => {
+            if inner.is_aggregate() {
+                (4, 4)
+            } else {
+                wasm_type_layout(module, inner)
+            }
+        }
+        IrType::Struct(sid) => {
+            let Some(def) = module.structs.get(sid.0 as usize) else {
+                return (4, 4);
+            };
+            let mut off = 0u32;
+            let mut max_align = 4u32;
+            for (_, fty) in &def.fields {
+                let (sz, al) = wasm_type_layout(module, fty);
+                off = align_up(off, al);
+                off += sz;
+                max_align = max_align.max(al);
+            }
+            let total = align_up(off, max_align).max(4);
+            (total, max_align)
+        }
+        IrType::Tuple(elems) => {
+            let mut off = 0u32;
+            let mut max_align = 4u32;
+            for fty in elems {
+                let (sz, al) = wasm_type_layout(module, fty);
+                off = align_up(off, al);
+                off += sz;
+                max_align = max_align.max(al);
+            }
+            let total = align_up(off, max_align).max(4);
+            (total, max_align)
+        }
+    }
+}
+
+fn wasm_field_offset(module: &IrModule, agg_ty: &IrType, field_index: u32) -> (u32, IrType) {
+    let base = match agg_ty {
+        IrType::Ref { inner, .. } => inner.as_ref(),
+        other => other,
+    };
+    let field_types: Vec<IrType> = match base {
+        IrType::Struct(sid) => module.structs[sid.0 as usize]
+            .fields
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect(),
+        IrType::Tuple(elems) => elems.clone(),
+        _ => return (0, IrType::Unit),
+    };
+    let mut off = 0u32;
+    for (i, fty) in field_types.into_iter().enumerate() {
+        let (sz, al) = wasm_type_layout(module, &fty);
+        off = align_up(off, al);
+        if i as u32 == field_index {
+            return (off, fty);
+        }
+        off += sz;
+    }
+    (0, IrType::Unit)
+}
+
+fn wasm_path_offset(module: &IrModule, root_ty: &IrType, path: &[u32]) -> (u32, IrType) {
+    let mut total_off = 0u32;
+    let mut cur_ty = match root_ty {
+        IrType::Ref { inner, .. } => inner.as_ref().clone(),
+        other => other.clone(),
+    };
+    for &idx in path {
+        let (off, next_ty) = wasm_field_offset(module, &cur_ty, idx);
+        total_off += off;
+        cur_ty = next_ty;
+    }
+    (total_off, cur_ty)
+}
+
 fn compile_function(
+    module: &IrModule,
     func: &IrFunction,
     rt: &RuntimeFuncs,
     fn_map: &HashMap<FuncId, u32>,
@@ -158,13 +260,18 @@ fn compile_function(
         }
     }
 
+    let tmp_ptr = param_count + b.add_local(ValType::I32);
+
     let ctx = EmitCtx {
+        module,
+        func,
         rt,
         fn_map,
         strings,
         local_slots: &local_slots,
         val_slots: &val_slots,
         nonzero_ints: &nonzero_ints,
+        tmp_ptr,
     };
 
     if func.blocks.len() == 1 {
@@ -257,12 +364,15 @@ fn compile_function(
 }
 
 struct EmitCtx<'a> {
+    module: &'a IrModule,
+    func: &'a IrFunction,
     rt: &'a RuntimeFuncs,
     fn_map: &'a HashMap<FuncId, u32>,
     strings: &'a [(i32, i32)],
     local_slots: &'a [u32],
     val_slots: &'a HashMap<ValueId, (u32, IrType)>,
     nonzero_ints: &'a HashSet<ValueId>,
+    tmp_ptr: u32,
 }
 
 fn emit_inst(
@@ -324,16 +434,123 @@ fn emit_inst(
             b.local_set(dst);
         }
         InstKind::LocalGet(lid) => {
+            let loc_ty = &ctx.func.locals[lid.0 as usize].ty;
             b.local_get(local_slots[lid.0 as usize]);
+            if loc_ty.is_aggregate() {
+                // Value semantics: clone flat inline bytes so mutations never alias copies!
+                let (sz, _) = wasm_type_layout(ctx.module, loc_ty);
+                b.i32_const(sz as i32);
+                b.call(rt.mem_clone);
+            }
             b.local_set(dst);
         }
         InstKind::Borrow { local, .. } => {
+            // Borrow passes exact linear-memory pointer without cloning (enables `&mut self`!)
             b.local_get(local_slots[local.0 as usize]);
+            b.local_set(dst);
+        }
+        InstKind::BorrowField { local, path, .. } => {
+            let root_ty = &ctx.func.locals[local.0 as usize].ty;
+            let (off, leaf_ty) = wasm_path_offset(ctx.module, root_ty, path);
+            b.local_get(local_slots[local.0 as usize]);
+            if leaf_ty.is_aggregate() {
+                if off > 0 {
+                    b.i32_const(off as i32);
+                    b.i32_add();
+                }
+            } else {
+                match ir_to_valtype(&leaf_ty) {
+                    ValType::I32 => b.i32_load(2, off),
+                    ValType::I64 => b.i64_load(3, off),
+                    ValType::F64 => b.f64_load(3, off),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
             b.local_set(dst);
         }
         InstKind::LocalSet(lid, val) => {
             b.local_get(get(*val));
             b.local_set(local_slots[lid.0 as usize]);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::StructNew { fields, .. } | InstKind::TupleNew(fields) => {
+            let (total_sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+            b.i32_const(total_sz as i32);
+            b.call(rt.alloc);
+            b.local_set(ctx.tmp_ptr);
+            for (idx, fv) in fields.iter().enumerate() {
+                let (off, fty) = wasm_field_offset(ctx.module, &inst.ty, idx as u32);
+                if fty.is_aggregate() {
+                    let (fsz, _) = wasm_type_layout(ctx.module, &fty);
+                    b.local_get(ctx.tmp_ptr);
+                    if off > 0 {
+                        b.i32_const(off as i32);
+                        b.i32_add();
+                    }
+                    b.local_get(get(*fv));
+                    b.i32_const(fsz as i32);
+                    b.call(rt.mem_copy);
+                } else {
+                    b.local_get(ctx.tmp_ptr);
+                    b.local_get(get(*fv));
+                    match ir_to_valtype(&fty) {
+                        ValType::I32 => b.i32_store(2, off),
+                        ValType::I64 => b.i64_store(3, off),
+                        ValType::F64 => b.f64_store(3, off),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                    }
+                }
+            }
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::FieldGet { base, field_index } => {
+            let (base_slot, base_ty) = &val_slots[base];
+            let (off, fty) = wasm_field_offset(ctx.module, base_ty, *field_index);
+            if fty.is_aggregate() {
+                let (fsz, _) = wasm_type_layout(ctx.module, &fty);
+                b.local_get(*base_slot);
+                if off > 0 {
+                    b.i32_const(off as i32);
+                    b.i32_add();
+                }
+                b.i32_const(fsz as i32);
+                b.call(rt.mem_clone);
+            } else {
+                b.local_get(*base_slot);
+                match ir_to_valtype(&fty) {
+                    ValType::I32 => b.i32_load(2, off),
+                    ValType::I64 => b.i64_load(3, off),
+                    ValType::F64 => b.f64_load(3, off),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
+            b.local_set(dst);
+        }
+        InstKind::FieldSet { local, path, value } => {
+            let root_ty = &ctx.func.locals[local.0 as usize].ty;
+            let (off, leaf_ty) = wasm_path_offset(ctx.module, root_ty, path);
+            if leaf_ty.is_aggregate() {
+                let (fsz, _) = wasm_type_layout(ctx.module, &leaf_ty);
+                b.local_get(local_slots[local.0 as usize]);
+                if off > 0 {
+                    b.i32_const(off as i32);
+                    b.i32_add();
+                }
+                b.local_get(get(*value));
+                b.i32_const(fsz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(local_slots[local.0 as usize]);
+                b.local_get(get(*value));
+                match ir_to_valtype(&leaf_ty) {
+                    ValType::I32 => b.i32_store(2, off),
+                    ValType::I64 => b.i64_store(3, off),
+                    ValType::F64 => b.f64_store(3, off),
+                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+                }
+            }
             b.i32_const(0);
             b.local_set(dst);
         }
