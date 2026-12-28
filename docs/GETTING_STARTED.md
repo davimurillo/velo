@@ -1,69 +1,122 @@
-# Guía de Inicio Rápido — VELO v0.1
+# Getting Started — VELO (`v0.2.0-dev`)
 
-## 1. Requisitos del entorno
+> 🌐 **Language / Idioma:** **English** | [Español (`GETTING_STARTED.es.md`)](GETTING_STARTED.es.md)
 
-- **Compilar el toolchain desde fuente:** Rust estable (`rustc` / `cargo`, fijado en `rust-toolchain.toml`).
-- **Ejecución por defecto (sandbox WebAssembly/WASI):** `wasmtime`.
-- **Compilación nativa opcional (`--target native`):** `clang` (LLVM) y `cargo build -p velo-rt-ffi`.
+---
 
-Verifique su entorno en cualquier momento con:
+## 1. Prerequisites
+
+- **Build the toolchain from source:** Stable Rust (`rustc` / `cargo`, pinned in [`rust-toolchain.toml`](../rust-toolchain.toml)).
+- **Default execution backend (WebAssembly/WASI sandbox):** `wasmtime`.
+- **Native LLVM backend (`--target native`):** `clang` (LLVM) and the compiled `velo-rt-ffi` static archive (`cargo build -p velo-rt-ffi`).
+
+Verify your local toolchain at any time:
 
 ```zsh
 cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo doctor
 ```
 
+Expected ABI reported by `velo doctor`: **`v0.2.0` (`0x00000200`)**.
+
 ---
 
-## 2. Crear y ejecutar un proyecto VELO
+## 2. Create, Check, Run, Test, Format, and Lock a VELO Project
 
 ```zsh
-./target/debug/velo new mi_app
-cd mi_app
+./target/debug/velo new my_app
+cd my_app
 
-# Verificar tipos, decimales, ownership CFG y efectos Default Deny
+# Type-check, decimal safety, CFG ownership/borrowing, and Default-Deny effects
 ../target/debug/velo check
 
-# Ejecutar en el sandbox WebAssembly/WASI (Default Deny)
+# Run inside the Default-Deny WebAssembly/WASI sandbox
 ../target/debug/velo run
 
-# Ejecutar pruebas nativas (`fn test_*()`)
+# Discover and run all `fn test_*()` suites (supports multi-file imports)
 ../target/debug/velo test
 
-# Formatear código canónicamente (o validar en CI con `--check`)
+# Canonically format `.velo` files (or enforce formatting in CI with `--check`)
 ../target/debug/velo fmt --check
+
+# Generate and verify deterministic `velo.lock` (FIPS 180-4 SHA-256)
+../target/debug/velo lock
+../target/debug/velo lock --check
 ```
 
 ---
 
-## 3. Compilar a binario nativo con LLVM
+## 3. Multi-File Modules, Standard Library & Local Dependencies
+
+VELO resolves `import` statements automatically across `standard_library/core`, local project files under `src/`, and local `path` dependencies declared in `velo.toml`:
+
+```toml
+# velo.toml
+[package]
+name = "invoice_app"
+version = "0.2.0"
+profile = "easy"
+
+[build]
+target = "wasm32-wasi"
+entry = "src/main.velo"
+
+[dependencies]
+fx_kit = { path = "../fx_kit" }
+```
+
+```velo
+import std::math { abs_dec, clamp_dec }
+import std::finance as fin
+import fx_kit { usd_to_pen }
+```
+
+- All declarations are **private by default**; mark items `pub` to expose them across modules (`E0206` rejects private access, `E0205` rejects cyclic imports, `E0204` rejects missing modules).
+
+---
+
+## 4. Native Compilation via LLVM (`--target native`)
 
 ```zsh
-# Ejecutar en modo nativo (arm64 Mach-O en Apple Silicon)
-./target/debug/velo run --target native examples/decimal_exact.velo
+# Compile and execute natively (arm64 Mach-O on Apple Silicon)
+./target/debug/velo run --target native examples/structs_and_impl.velo
+./target/debug/velo run --target native examples/enums_and_match.velo
+./target/debug/velo run --target native examples/stdlib_finance.velo
 
-# Generar binario nativo standalone e inspeccionar la LLVM IR
+# Build a standalone native binary and inspect emitted LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
 ./hello_native
 ```
 
 ---
 
-## 4. Perfiles del lenguaje (`--profile`)
+## 5. Browser HTML + WebAssembly Integration
 
-- `easy` *(por defecto)*: ergonomía general; prohíbe `hw.*` y `sys.unsafe`.
-- `pro`: activa automáticamente `--deny unused-result` (`W0101` se eleva a error).
-- `systems`: habilita efectos de bajo nivel (`hw.mmio`, `sys.unsafe`) manteniendo todas las verificaciones de memoria, tipos y decimales.
+Any top-level `pub fn` is automatically exported in the compiled `.wasm` binary:
+
+```zsh
+./target/debug/velo build examples/web/invoice.velo -o examples/web/invoice.wasm
+python3 -m http.server 8080 --directory examples/web
+# Open http://localhost:8080 (or open examples/web/index.html directly)
+```
 
 ---
 
-## 5. Pruebas de regresión y benchmarks
+## 6. Language Profiles (`--profile`)
+
+- `easy` *(default)*: general application ergonomics; forbids low-level `hw.*` and `sys.unsafe` effects (`E0502`).
+- `pro`: automatically elevates unused `Result` warnings (`W0101`) to errors (`--deny unused-result`).
+- `systems`: enables low-level effects (`hw.mmio`, `sys.unsafe`) while keeping all type, decimal, and memory checks active.
+
+---
+
+## 7. Regression Suite & Reproducible Benchmarks
 
 ```zsh
-# Suite completa del compilador, runtime, memoria, efectos, paridad WASM/LLVM y toolchain
+# Full compiler, runtime, ownership, effects, modules, WASM/LLVM parity, and VPM test suite (77 tests)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Benchmarks reproducibles contra C, Rust, Bun, Python y Node.js
+# Reproducible cross-language benchmarks against C, Rust, Bun, Python, and Node.js
 python3 benchmarks/run_benchmarks.py
 ```
