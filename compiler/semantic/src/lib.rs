@@ -811,6 +811,7 @@ impl<'a> Checker<'a> {
                 }
             }
             TypeExprKind::Slice(elem) => Type::Slice(Box::new(self.resolve_type_expr(elem))),
+            TypeExprKind::MutSlice(elem) => Type::MutSlice(Box::new(self.resolve_type_expr(elem))),
             TypeExprKind::Fn {
                 params,
                 return_type,
@@ -948,6 +949,58 @@ impl<'a> Checker<'a> {
                             self.diags.push(Diagnostic::error(
                                 "E0301",
                                 "`Vec` requires 1 type argument: `Vec<T>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    "Box" => {
+                        if args.len() == 1 {
+                            let inner = self.type_arg_as_type(&args[0], te.span);
+                            if contains_ref_type(&inner) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0312",
+                                        format!("`Box<{inner}>` cannot store a reference or slice type"),
+                                        te.span,
+                                    )
+                                    .with_help("store an owned value inside `Box<T>` instead of `&T`/`&mut T`/`&[T]`"),
+                                );
+                                return Type::Poison;
+                            }
+                            Type::Box(Box::new(inner))
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`Box` requires 1 type argument: `Box<T>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    "HashSet" => {
+                        if args.len() == 1 {
+                            let elem = self.type_arg_as_type(&args[0], te.span);
+                            if !is_valid_hashmap_key(&elem) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0313",
+                                        format!(
+                                            "type `{elem}` cannot be used as a `HashSet` element; supported types are `String`, fixed-width integers, `Bool`, and `Decimal`"
+                                        ),
+                                        te.span,
+                                    )
+                                    .with_help(
+                                        "use `String`, an integer type, `Bool`, or `Decimal` as the set element type",
+                                    ),
+                                );
+                                return Type::Poison;
+                            }
+                            Type::HashSet(Box::new(elem))
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`HashSet` requires 1 type argument: `HashSet<T>`",
                                 te.span,
                             ));
                             Type::Poison
@@ -1221,7 +1274,21 @@ impl<'a> Checker<'a> {
                         AssignTarget::Index { root, index } => {
                             let is_mut_ref = matches!(root_ty, Type::Ref { mutable: true, .. });
                             let is_mut_local = matches!(sym.kind, SymbolKind::Local { mutable: true });
-                            if !is_mut_ref && !is_mut_local {
+                            let base_ty = match &root_ty {
+                                Type::Ref { inner, .. } => inner.as_ref(),
+                                other => other,
+                            };
+                            let is_mut_slice = matches!(base_ty, Type::MutSlice(_));
+                            if matches!(base_ty, Type::Slice(_)) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0401",
+                                        format!("cannot mutate index of immutable slice `{}`", root.name),
+                                        root.span,
+                                    )
+                                    .with_help("use a mutable slice `&mut [T]` via `.as_mut_slice()` or `.slice_mut(a, b)`"),
+                                );
+                            } else if !is_mut_slice && !is_mut_ref && !is_mut_local {
                                 self.diags.push(
                                     Diagnostic::error(
                                         "E0401",
@@ -1239,11 +1306,7 @@ impl<'a> Checker<'a> {
                                 index.span,
                                 "index expression",
                             );
-                            let base_ty = match &root_ty {
-                                Type::Ref { inner, .. } => inner.as_ref(),
-                                other => other,
-                            };
-                            if let Type::Vec(elem_ty) = base_ty {
+                            if let Type::Vec(elem_ty) | Type::MutSlice(elem_ty) | Type::Slice(elem_ty) = base_ty {
                                 let val_ty = self.check_expr(value, Some(elem_ty));
                                 self.require_same_type(
                                     elem_ty,
@@ -1329,7 +1392,10 @@ impl<'a> Checker<'a> {
                             other => other,
                         };
                         match base {
-                            Type::Vec(elem) | Type::Slice(elem) => elem.as_ref().clone(),
+                            Type::Vec(elem)
+                            | Type::Slice(elem)
+                            | Type::MutSlice(elem)
+                            | Type::HashSet(elem) => elem.as_ref().clone(),
                             Type::Poison => Type::Poison,
                             other => {
                                 self.diags.push(Diagnostic::error(
@@ -1438,15 +1504,15 @@ impl<'a> Checker<'a> {
                 }
                 match op {
                     UnaryOp::Deref => {
-                        if let Type::Ref { inner: target, .. } = inner {
+                        if let Type::Ref { inner: target, .. } | Type::Box(target) = inner {
                             if !self.is_type_copy_semantic(&target) {
                                 self.diags.push(
                                     Diagnostic::error(
                                         "E0402",
-                                        format!("cannot move non-Copy type `{target}` out of a reference"),
+                                        format!("cannot move non-Copy type `{target}` out of a reference or `Box`"),
                                         expr.span,
                                     )
-                                    .with_help("dereference `*` is only permitted on references to `Copy` types"),
+                                    .with_help("use `.as_ref()` to borrow or `.into_inner()` to consume a `Box<T>`"),
                                 );
                             }
                             *target
@@ -1613,7 +1679,9 @@ impl<'a> Checker<'a> {
                     other => other,
                 };
                 match base {
-                    Type::Vec(elem) | Type::Slice(elem) => elem.as_ref().clone(),
+                    Type::Vec(elem) | Type::Slice(elem) | Type::MutSlice(elem) => {
+                        elem.as_ref().clone()
+                    }
                     Type::Poison => Type::Poison,
                     other => {
                         self.diags.push(Diagnostic::error(
@@ -1641,6 +1709,7 @@ impl<'a> Checker<'a> {
                 };
                 match base {
                     Type::Vec(elem) | Type::Slice(elem) => Type::Slice(elem.clone()),
+                    Type::MutSlice(elem) => Type::MutSlice(elem.clone()),
                     Type::Poison => Type::Poison,
                     other => {
                         self.diags.push(Diagnostic::error(
@@ -2479,6 +2548,92 @@ impl<'a> Checker<'a> {
                         ));
                         return Type::Poison;
                     }
+                    ("Box", "new") => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Box::new(value)` expects 1 argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let explicit_inner = type_args
+                            .first()
+                            .map(|a| self.type_arg_as_type(a, span));
+                        let hint_inner = explicit_inner.clone().or_else(|| match expected {
+                            Some(Type::Box(inner)) => Some(inner.as_ref().clone()),
+                            _ => None,
+                        });
+                        let val_ty = self.check_expr(&args[0], hint_inner.as_ref());
+                        let inner_ty = if let Some(exp) = explicit_inner {
+                            self.require_same_type(&exp, &val_ty, args[0].span, "Box::new value");
+                            exp
+                        } else {
+                            val_ty
+                        };
+                        if contains_ref_type(&inner_ty) {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0312",
+                                    format!("`Box<{inner_ty}>` cannot store a reference or slice type"),
+                                    args[0].span,
+                                )
+                                .with_help("store an owned value inside `Box<T>` instead of `&T`/`&mut T`/`&[T]`"),
+                            );
+                            return Type::Poison;
+                        }
+                        return Type::Box(Box::new(inner_ty));
+                    }
+                    ("HashSet", "new") => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`HashSet::new` takes 0 arguments",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let elem = if type_args.len() == 1 {
+                            Some(self.type_arg_as_type(&type_args[0], span))
+                        } else if type_args.is_empty() {
+                            if let Some(Type::HashSet(e)) = expected {
+                                Some(e.as_ref().clone())
+                            } else {
+                                None
+                            }
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`HashSet::new` requires 1 type argument: `HashSet::<T>::new()`",
+                                span,
+                            ));
+                            return Type::Poison;
+                        };
+                        if let Some(e) = elem {
+                            if !is_valid_hashmap_key(&e) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0313",
+                                        format!(
+                                            "type `{e}` cannot be used as a `HashSet` element; supported types are `String`, fixed-width integers, `Bool`, and `Decimal`"
+                                        ),
+                                        span,
+                                    )
+                                    .with_help(
+                                        "use `String`, an integer type, `Bool`, or `Decimal` as the set element type",
+                                    ),
+                                );
+                                return Type::Poison;
+                            }
+                            return Type::HashSet(Box::new(e));
+                        }
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            "cannot infer element type for `HashSet::new`; specify `HashSet::<String>::new()` or annotate the variable type",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
                     ("HashMap", "new") => {
                         if !args.is_empty() {
                             self.diags.push(Diagnostic::error(
@@ -2994,9 +3149,11 @@ impl<'a> Checker<'a> {
             other => (other, None),
         };
 
-        // Vec<T> & &[T] methods and functional combinators (VELO-SPEC-013, VELO-SPEC-016)
-        if let Type::Vec(elem_ty) | Type::Slice(elem_ty) = deref_recv {
+        // Vec<T>, &[T], and &mut [T] methods and functional combinators (VELO-SPEC-013, 016, 021)
+        if let Type::Vec(elem_ty) | Type::Slice(elem_ty) | Type::MutSlice(elem_ty) = deref_recv {
             let is_vec = matches!(deref_recv, Type::Vec(_));
+            let is_mut_slice = matches!(deref_recv, Type::MutSlice(_));
+            let is_immut_slice = matches!(deref_recv, Type::Slice(_));
             let elem_ty = elem_ty.as_ref().clone();
             match method.name.as_str() {
                 "len" => {
@@ -3011,11 +3168,110 @@ impl<'a> Checker<'a> {
                     }
                     return Type::Bool;
                 }
-                "as_slice" if is_vec => {
+                "as_slice" if is_vec || is_mut_slice => {
                     if !args.is_empty() {
                         self.diags.push(Diagnostic::error("E0303", "`.as_slice()` takes 0 arguments", span));
                     }
                     return Type::Slice(Box::new(elem_ty));
+                }
+                "as_mut_slice" if is_vec => {
+                    let is_mut = match recv_mut_ref {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                            let sym = self.res.symbol(sym_id);
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                        }),
+                    };
+                    if !is_mut {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                "cannot create mutable slice `&mut [T]` from immutable `Vec`",
+                                receiver.span,
+                            )
+                            .with_help("declare the vector as `let mut` or pass `&mut Vec<T>`"),
+                        );
+                    }
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.as_mut_slice()` takes 0 arguments", span));
+                    }
+                    return Type::MutSlice(Box::new(elem_ty));
+                }
+                "slice_mut" if is_vec => {
+                    let is_mut = match recv_mut_ref {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                            let sym = self.res.symbol(sym_id);
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                        }),
+                    };
+                    if !is_mut {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                "cannot create mutable sub-slice `&mut [T]` from immutable `Vec`",
+                                receiver.span,
+                            )
+                            .with_help("declare the vector as `let mut` or pass `&mut Vec<T>`"),
+                        );
+                    }
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::error("E0303", "`.slice_mut(start, end)` expects 2 `Int64` arguments", span));
+                        return Type::Poison;
+                    }
+                    let s_ty = self.check_expr(&args[0], Some(&Type::Int(IntType::I64)));
+                    let e_ty = self.check_expr(&args[1], Some(&Type::Int(IntType::I64)));
+                    self.require_same_type(&Type::Int(IntType::I64), &s_ty, args[0].span, "slice_mut start");
+                    self.require_same_type(&Type::Int(IntType::I64), &e_ty, args[1].span, "slice_mut end");
+                    return Type::MutSlice(Box::new(elem_ty));
+                }
+                "swap" => {
+                    if is_immut_slice {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                "cannot call `.swap(i, j)` on immutable slice `&[T]`",
+                                receiver.span,
+                            )
+                            .with_help("use a mutable slice `&mut [T]` or `let mut` vector"),
+                        );
+                    } else if is_vec {
+                        let is_mut = match recv_mut_ref {
+                            Some(true) => true,
+                            Some(false) => false,
+                            None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                                let sym = self.res.symbol(sym_id);
+                                let root_ty = self.out.symbol_types.get(&sym_id);
+                                matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                    || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                            }),
+                        };
+                        if !is_mut {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0401",
+                                    "cannot call mutable method `swap` on immutable `Vec`",
+                                    receiver.span,
+                                )
+                                .with_help("declare the vector as `let mut` or pass `&mut Vec<T>`"),
+                            );
+                        }
+                    }
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::error("E0303", "`.swap(i, j)` expects 2 `Int64` arguments", span));
+                        return Type::Poison;
+                    }
+                    let i_ty = self.check_expr(&args[0], Some(&Type::Int(IntType::I64)));
+                    let j_ty = self.check_expr(&args[1], Some(&Type::Int(IntType::I64)));
+                    self.require_same_type(&Type::Int(IntType::I64), &i_ty, args[0].span, "swap index i");
+                    self.require_same_type(&Type::Int(IntType::I64), &j_ty, args[1].span, "swap index j");
+                    return Type::Unit;
                 }
                 "get" => {
                     if args.len() != 1 {
@@ -3118,6 +3374,145 @@ impl<'a> Checker<'a> {
                         self.diags.push(Diagnostic::error("E0303", "`.pop()` takes 0 arguments", span));
                     }
                     return Type::Option(Box::new(elem_ty));
+                }
+                _ => {}
+            }
+        }
+
+        // Owned-Heap Box<T> methods (VELO-SPEC-021)
+        if let Type::Box(inner_ty) = deref_recv {
+            let inner_ty = inner_ty.as_ref().clone();
+            match method.name.as_str() {
+                "as_ref" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.as_ref()` takes 0 arguments", span));
+                    }
+                    return Type::Ref {
+                        mutable: false,
+                        inner: Box::new(inner_ty),
+                    };
+                }
+                "as_mut" | "set" => {
+                    let is_mut = match recv_mut_ref {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                            let sym = self.res.symbol(sym_id);
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                        }),
+                    };
+                    if !is_mut {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                format!("cannot call mutable method `{}` on immutable `Box`", method.name),
+                                receiver.span,
+                            )
+                            .with_help("declare the box as `let mut` or pass `&mut Box<T>`"),
+                        );
+                    }
+                    if method.name == "as_mut" {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error("E0303", "`.as_mut()` takes 0 arguments", span));
+                        }
+                        return Type::Ref {
+                            mutable: true,
+                            inner: Box::new(inner_ty),
+                        };
+                    }
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", "`.set(value)` expects 1 argument", span));
+                        return Type::Poison;
+                    }
+                    let v_ty = self.check_expr(&args[0], Some(&inner_ty));
+                    self.require_same_type(&inner_ty, &v_ty, args[0].span, "Box::set value");
+                    return Type::Unit;
+                }
+                "into_inner" => {
+                    if recv_mut_ref.is_some() {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0402",
+                                "cannot call `.into_inner()` through a reference `&Box<T>`",
+                                receiver.span,
+                            )
+                            .with_help("`.into_inner()` consumes an owned `Box<T>`; use `.as_ref()` to borrow instead"),
+                        );
+                    }
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.into_inner()` takes 0 arguments", span));
+                    }
+                    return inner_ty;
+                }
+                _ => {}
+            }
+        }
+
+        // Deterministic HashSet<T> methods (VELO-SPEC-021)
+        if let Type::HashSet(elem_ty) = deref_recv {
+            let elem_ty = elem_ty.as_ref().clone();
+            match method.name.as_str() {
+                "len" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.len()` takes 0 arguments", span));
+                    }
+                    return Type::Int(IntType::I64);
+                }
+                "is_empty" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.is_empty()` takes 0 arguments", span));
+                    }
+                    return Type::Bool;
+                }
+                "contains" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", "`.contains(val)` expects 1 argument", span));
+                        return Type::Poison;
+                    }
+                    let got = self.check_expr(&args[0], Some(&elem_ty));
+                    self.require_same_type(&elem_ty, &got, args[0].span, "HashSet::contains value");
+                    return Type::Bool;
+                }
+                "to_vec" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.to_vec()` takes 0 arguments", span));
+                    }
+                    return Type::Vec(Box::new(elem_ty));
+                }
+                "insert" | "remove" => {
+                    let is_mut = match recv_mut_ref {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                            let sym = self.res.symbol(sym_id);
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                        }),
+                    };
+                    if !is_mut {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                format!("cannot call mutable method `{}` on immutable `HashSet`", method.name),
+                                receiver.span,
+                            )
+                            .with_help("declare the set as `let mut` or pass `&mut HashSet<T>`"),
+                        );
+                    }
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!("`.{}(val)` expects 1 argument", method.name),
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    let got = self.check_expr(&args[0], Some(&elem_ty));
+                    self.require_same_type(&elem_ty, &got, args[0].span, "HashSet element");
+                    return Type::Bool;
                 }
                 _ => {}
             }
@@ -4453,7 +4848,10 @@ impl<'a> Checker<'a> {
             Type::String
             | Type::DynamicMoney
             | Type::Vec(_)
+            | Type::Box(_)
+            | Type::MutSlice(_)
             | Type::HashMap(_, _)
+            | Type::HashSet(_)
             | Type::TaskGroup(_)
             | Type::TaskReport(_)
             | Type::Named(_) => false,
@@ -4523,12 +4921,16 @@ fn substitute_self_type(ty: &Type, self_ty: &Type) -> Type {
             inner: Box::new(substitute_self_type(inner, self_ty)),
         },
         Type::Vec(e) => Type::Vec(Box::new(substitute_self_type(e, self_ty))),
+        Type::Box(e) => Type::Box(Box::new(substitute_self_type(e, self_ty))),
+        Type::Slice(e) => Type::Slice(Box::new(substitute_self_type(e, self_ty))),
+        Type::MutSlice(e) => Type::MutSlice(Box::new(substitute_self_type(e, self_ty))),
         Type::TaskGroup(e) => Type::TaskGroup(Box::new(substitute_self_type(e, self_ty))),
         Type::TaskReport(e) => Type::TaskReport(Box::new(substitute_self_type(e, self_ty))),
         Type::HashMap(k, v) => Type::HashMap(
             Box::new(substitute_self_type(k, self_ty)),
             Box::new(substitute_self_type(v, self_ty)),
         ),
+        Type::HashSet(e) => Type::HashSet(Box::new(substitute_self_type(e, self_ty))),
         Type::Option(e) => Type::Option(Box::new(substitute_self_type(e, self_ty))),
         Type::Result(ok, err) => Type::Result(
             Box::new(substitute_self_type(ok, self_ty)),
@@ -4543,9 +4945,11 @@ fn substitute_self_type(ty: &Type, self_ty: &Type) -> Type {
 
 fn contains_ref_type(ty: &Type) -> bool {
     match ty {
-        Type::Ref { .. } | Type::Slice(_) => true,
+        Type::Ref { .. } | Type::Slice(_) | Type::MutSlice(_) => true,
         Type::Tuple(elems) => elems.iter().any(contains_ref_type),
         Type::Vec(elem)
+        | Type::Box(elem)
+        | Type::HashSet(elem)
         | Type::Option(elem)
         | Type::TaskGroup(elem)
         | Type::TaskReport(elem) => contains_ref_type(elem),

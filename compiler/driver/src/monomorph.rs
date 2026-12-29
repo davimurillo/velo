@@ -345,6 +345,9 @@ impl<'a> Monomorphizer<'a> {
             ast::TypeExprKind::Slice(elem) => {
                 ast::TypeExprKind::Slice(Box::new(self.rewrite_type_expr(*elem, depth)))
             }
+            ast::TypeExprKind::MutSlice(elem) => {
+                ast::TypeExprKind::MutSlice(Box::new(self.rewrite_type_expr(*elem, depth)))
+            }
             ast::TypeExprKind::Fn {
                 params,
                 return_type,
@@ -1505,10 +1508,15 @@ impl<'a> Monomorphizer<'a> {
             }
             ast::ExprKind::Slice { receiver, .. } => {
                 let rt = self.infer_expr_type(receiver, env, self_type_name)?;
+                let is_mut = matches!(rt.kind, ast::TypeExprKind::MutSlice(_));
                 let et = extract_vec_elem_type(&rt)?;
                 Some(ast::TypeExpr {
                     id: ast::NodeId(0),
-                    kind: ast::TypeExprKind::Slice(Box::new(et)),
+                    kind: if is_mut {
+                        ast::TypeExprKind::MutSlice(Box::new(et))
+                    } else {
+                        ast::TypeExprKind::Slice(Box::new(et))
+                    },
                     span: expr.span,
                 })
             }
@@ -1681,6 +1689,41 @@ impl<'a> Monomorphizer<'a> {
                                     kind: ast::TypeExprKind::Named {
                                         path: vec![ast::Ident {
                                             name: "Vec".to_string(),
+                                            span: expr.span,
+                                        }],
+                                        args: type_args.clone(),
+                                    },
+                                    span: expr.span,
+                                });
+                            }
+                            ("Box", "new") => {
+                                let inner = if let Some(ast::TypeArg::Type(t)) = type_args.first() {
+                                    Some(t.clone())
+                                } else if args.len() == 1 {
+                                    self.infer_expr_type(&args[0], env, self_type_name)
+                                } else {
+                                    None
+                                };
+                                if let Some(t) = inner {
+                                    return Some(ast::TypeExpr {
+                                        id: ast::NodeId(0),
+                                        kind: ast::TypeExprKind::Named {
+                                            path: vec![ast::Ident {
+                                                name: "Box".to_string(),
+                                                span: expr.span,
+                                            }],
+                                            args: vec![ast::TypeArg::Type(t)],
+                                        },
+                                        span: expr.span,
+                                    });
+                                }
+                            }
+                            ("HashSet", "new") if type_args.len() == 1 => {
+                                return Some(ast::TypeExpr {
+                                    id: ast::NodeId(0),
+                                    kind: ast::TypeExprKind::Named {
+                                        path: vec![ast::Ident {
+                                            name: "HashSet".to_string(),
                                             span: expr.span,
                                         }],
                                         args: type_args.clone(),
@@ -1917,8 +1960,11 @@ fn extract_type_args(args: &[ast::TypeArg]) -> Vec<ast::TypeExpr> {
 }
 
 fn extract_vec_elem_type(te: &ast::TypeExpr) -> Option<ast::TypeExpr> {
-    if let ast::TypeExprKind::Slice(elem) = &te.kind {
-        return Some(elem.as_ref().clone());
+    match &te.kind {
+        ast::TypeExprKind::Slice(elem) | ast::TypeExprKind::MutSlice(elem) => {
+            return Some(elem.as_ref().clone());
+        }
+        _ => {}
     }
     extract_generic_single_arg(deref_type_expr(te), "Vec")
 }
@@ -1956,6 +2002,7 @@ fn mangle_type_expr(te: &ast::TypeExpr) -> String {
             format!("Tup_{}", parts.join("_"))
         }
         ast::TypeExprKind::Slice(elem) => format!("Slice_{}", mangle_type_expr(elem)),
+        ast::TypeExprKind::MutSlice(elem) => format!("MutSlice_{}", mangle_type_expr(elem)),
         ast::TypeExprKind::Fn {
             params,
             return_type,
@@ -1999,6 +2046,7 @@ fn display_type_expr(te: &ast::TypeExpr) -> String {
             format!("({})", parts.join(", "))
         }
         ast::TypeExprKind::Slice(elem) => format!("&[{}]", display_type_expr(elem)),
+        ast::TypeExprKind::MutSlice(elem) => format!("&mut [{}]", display_type_expr(elem)),
         ast::TypeExprKind::Fn {
             params,
             return_type,
@@ -2138,6 +2186,9 @@ fn replace_self_in_type_expr(te: &ast::TypeExpr, target_name: &str) -> ast::Type
         ast::TypeExprKind::Slice(elem) => {
             ast::TypeExprKind::Slice(Box::new(replace_self_in_type_expr(elem, target_name)))
         }
+        ast::TypeExprKind::MutSlice(elem) => {
+            ast::TypeExprKind::MutSlice(Box::new(replace_self_in_type_expr(elem, target_name)))
+        }
         ast::TypeExprKind::Fn {
             params,
             return_type,
@@ -2225,6 +2276,11 @@ fn substitute_type_expr(
             kind: ast::TypeExprKind::Slice(Box::new(substitute_type_expr(*elem, subst, alloc))),
             span,
         },
+        ast::TypeExprKind::MutSlice(elem) => ast::TypeExpr {
+            id: alloc(),
+            kind: ast::TypeExprKind::MutSlice(Box::new(substitute_type_expr(*elem, subst, alloc))),
+            span,
+        },
         ast::TypeExprKind::Fn {
             params,
             return_type,
@@ -2251,7 +2307,9 @@ fn reassign_type_expr_ids(te: &mut ast::TypeExpr, alloc: &mut impl FnMut() -> as
                 reassign_type_expr_ids(e, alloc);
             }
         }
-        ast::TypeExprKind::Slice(elem) => reassign_type_expr_ids(elem, alloc),
+        ast::TypeExprKind::Slice(elem) | ast::TypeExprKind::MutSlice(elem) => {
+            reassign_type_expr_ids(elem, alloc)
+        }
         ast::TypeExprKind::Fn {
             params,
             return_type,

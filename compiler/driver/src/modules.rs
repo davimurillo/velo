@@ -722,6 +722,9 @@ impl<'a> ModuleRewriter<'a> {
             ast::TypeExprKind::Slice(elem) => {
                 ast::TypeExprKind::Slice(Box::new(self.rewrite_type_expr(*elem)))
             }
+            ast::TypeExprKind::MutSlice(elem) => {
+                ast::TypeExprKind::MutSlice(Box::new(self.rewrite_type_expr(*elem)))
+            }
             ast::TypeExprKind::Fn {
                 params,
                 return_type,

@@ -287,6 +287,7 @@ fn fmt_type_expr(te: &ast::TypeExpr) -> String {
             }
         }
         ast::TypeExprKind::Slice(inner) => format!("&[{}]", fmt_type_expr(inner)),
+        ast::TypeExprKind::MutSlice(inner) => format!("&mut [{}]", fmt_type_expr(inner)),
         ast::TypeExprKind::Tuple(elems) => {
             let parts: Vec<String> = elems.iter().map(fmt_type_expr).collect();
             format!("({})", parts.join(", "))

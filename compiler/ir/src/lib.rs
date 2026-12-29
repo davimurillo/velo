@@ -63,9 +63,11 @@ pub enum IrType {
     Result(Box<IrType>, Box<IrType>),
     Option(Box<IrType>),
     Vec(Box<IrType>),
+    Box(Box<IrType>),
     HashMap(Box<IrType>, Box<IrType>),
     CancelToken,
     Slice(Box<IrType>),
+    MutSlice(Box<IrType>),
     Fn {
         params: Vec<IrType>,
         return_type: Box<IrType>,
@@ -184,9 +186,16 @@ impl IrType {
             Type::Vec(elem) => {
                 Self::Vec(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
             }
+            Type::Box(inner) => {
+                Self::Box(Box::new(Self::from_velo_type(inner, struct_ids, enum_ids)))
+            }
             Type::HashMap(k, v) => Self::HashMap(
                 Box::new(Self::from_velo_type(k, struct_ids, enum_ids)),
                 Box::new(Self::from_velo_type(v, struct_ids, enum_ids)),
+            ),
+            Type::HashSet(elem) => Self::HashMap(
+                Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)),
+                Box::new(Self::Unit),
             ),
             Type::CancelToken => Self::CancelToken,
             Type::TaskGroup(t) => struct_ids
@@ -201,6 +210,9 @@ impl IrType {
                 .unwrap_or(Self::Unit),
             Type::Slice(elem) => {
                 Self::Slice(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
+            }
+            Type::MutSlice(elem) => {
+                Self::MutSlice(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
             }
             Type::Fn {
                 params,
@@ -312,6 +324,8 @@ impl IrType {
             Self::String
             | Self::DynamicMoney
             | Self::Vec(_)
+            | Self::Box(_)
+            | Self::MutSlice(_)
             | Self::HashMap(_, _)
             | Self::Struct(_)
             | Self::Enum(_) => false,
@@ -348,9 +362,11 @@ impl fmt::Display for IrType {
             Self::Result(ok, err) => write!(f, "result<{ok}, {err}>"),
             Self::Option(inner) => write!(f, "option<{inner}>"),
             Self::Vec(elem) => write!(f, "vec<{elem}>"),
+            Self::Box(inner) => write!(f, "box<{inner}>"),
             Self::HashMap(k, v) => write!(f, "hashmap<{k}, {v}>"),
             Self::CancelToken => f.write_str("cancel_token"),
             Self::Slice(elem) => write!(f, "slice<{elem}>"),
+            Self::MutSlice(elem) => write!(f, "mut_slice<{elem}>"),
             Self::Fn {
                 params,
                 return_type,
@@ -454,7 +470,12 @@ impl IrModule {
             | IrType::Fn { .. }
             | IrType::OpaquePtr => true,
             IrType::Ref { mutable, .. } => !mutable,
-            IrType::String | IrType::DynamicMoney | IrType::Vec(_) | IrType::HashMap(_, _) => false,
+            IrType::String
+            | IrType::DynamicMoney
+            | IrType::Vec(_)
+            | IrType::Box(_)
+            | IrType::MutSlice(_)
+            | IrType::HashMap(_, _) => false,
             IrType::Option(inner) => self.is_type_copy(inner),
             IrType::Tuple(elems) => elems.iter().all(|e| self.is_type_copy(e)),
             IrType::Struct(sid) => self
@@ -670,6 +691,20 @@ pub enum InstKind {
         index: ValueId,
         value: ValueId,
     },
+    VecSwap {
+        vec: ValueId,
+        i: ValueId,
+        j: ValueId,
+    },
+
+    // Owned-Heap Indirection (`Box<T>`, `VELO-SPEC-021`)
+    BoxNew(ValueId),
+    BoxGet(ValueId),
+    BoxAsRef(ValueId),
+    BoxSet {
+        boxed: ValueId,
+        value: ValueId,
+    },
 
     MapNew,
     MapLen(ValueId),
@@ -716,6 +751,17 @@ pub enum InstKind {
         slice: ValueId,
         index: ValueId,
     },
+    SliceSet {
+        slice: ValueId,
+        index: ValueId,
+        value: ValueId,
+    },
+    SliceSwap {
+        slice: ValueId,
+        i: ValueId,
+        j: ValueId,
+    },
+    SliceAsImmut(ValueId),
 
     ClosureEnvNew {
         struct_id: StructId,
@@ -893,7 +939,10 @@ pub fn lower_program(
             }
             Type::Ref { inner, .. }
             | Type::Vec(inner)
+            | Type::Box(inner)
             | Type::Slice(inner)
+            | Type::MutSlice(inner)
+            | Type::HashSet(inner)
             | Type::Option(inner) => collect_task_payloads(inner, seen, out),
             Type::HashMap(k, v) | Type::Result(k, v) => {
                 collect_task_payloads(k, seen, out);
@@ -1416,7 +1465,8 @@ impl<'a> FnLowerer<'a> {
                             IrType::Ref { inner, .. } => inner.as_ref().clone(),
                             other => other.clone(),
                         };
-                        let vec_ref = self.emit(
+                        let is_mut_slice = matches!(inner_ty, IrType::MutSlice(_));
+                        let col_ref = self.emit(
                             IrType::Ref {
                                 mutable: true,
                                 inner: Box::new(inner_ty),
@@ -1427,15 +1477,27 @@ impl<'a> FnLowerer<'a> {
                             },
                             stmt.span,
                         );
-                        self.emit(
-                            IrType::Unit,
-                            InstKind::VecSet {
-                                vec: vec_ref,
-                                index: idx_v,
-                                value: val,
-                            },
-                            stmt.span,
-                        );
+                        if is_mut_slice {
+                            self.emit(
+                                IrType::Unit,
+                                InstKind::SliceSet {
+                                    slice: col_ref,
+                                    index: idx_v,
+                                    value: val,
+                                },
+                                stmt.span,
+                            );
+                        } else {
+                            self.emit(
+                                IrType::Unit,
+                                InstKind::VecSet {
+                                    vec: col_ref,
+                                    index: idx_v,
+                                    value: val,
+                                },
+                                stmt.span,
+                            );
+                        }
                     }
                     return;
                 }
@@ -1574,19 +1636,28 @@ impl<'a> FnLowerer<'a> {
                 }
                 ast::ForIter::Collection(col) => {
                     let raw_col_ty = self.expr_ir_type(col.id);
-                    let is_slice = matches!(raw_col_ty, IrType::Slice(_));
-                    let col_val = if is_slice {
+                    let deref_col_ty = match &raw_col_ty {
+                        IrType::Ref { inner, .. } => inner.as_ref().clone(),
+                        other => other.clone(),
+                    };
+                    let is_slice = matches!(deref_col_ty, IrType::Slice(_) | IrType::MutSlice(_));
+                    let is_hashset = matches!(deref_col_ty, IrType::HashMap(_, _));
+                    let elem_ty = match deref_col_ty {
+                        IrType::Slice(e) | IrType::MutSlice(e) | IrType::Vec(e) => *e,
+                        IrType::HashMap(k, _) => *k,
+                        _ => IrType::Unit,
+                    };
+                    let col_val = if matches!(raw_col_ty, IrType::Slice(_)) {
                         self.lower_expr(col)
+                    } else if is_hashset {
+                        let set_ref = self.lower_borrowed_base(col);
+                        self.emit(
+                            IrType::Vec(Box::new(elem_ty.clone())),
+                            InstKind::MapKeys(set_ref),
+                            col.span,
+                        )
                     } else {
                         self.lower_borrowed_base(col)
-                    };
-                    let elem_ty = match raw_col_ty {
-                        IrType::Slice(e) | IrType::Vec(e) => *e,
-                        IrType::Ref { inner, .. } => match *inner {
-                            IrType::Vec(e) | IrType::Slice(e) => *e,
-                            _ => IrType::Unit,
-                        },
-                        _ => IrType::Unit,
                     };
                     let len_v = if is_slice {
                         self.emit(IrType::I64, InstKind::SliceLen(col_val), col.span)
@@ -1821,8 +1892,14 @@ impl<'a> FnLowerer<'a> {
                         self.emit(IrType::Bool, InstKind::BoolNot(v), expr.span)
                     }
                     ast::UnaryOp::Deref => {
-                        let v = self.lower_expr(operand);
-                        self.emit(ir_ty, InstKind::Deref(v), expr.span)
+                        let op_ty = self.expr_ir_type(operand.id);
+                        if matches!(op_ty, IrType::Box(_)) {
+                            let b_ref = self.lower_borrowed_base(operand);
+                            self.emit(ir_ty, InstKind::BoxGet(b_ref), expr.span)
+                        } else {
+                            let v = self.lower_expr(operand);
+                            self.emit(ir_ty, InstKind::Deref(v), expr.span)
+                        }
                     }
                 }
             }
@@ -2093,6 +2170,12 @@ impl<'a> FnLowerer<'a> {
                             ("Vec", "new") | ("Bytes", "new") => {
                                 return self.emit(ir_ty, InstKind::VecNew(Vec::new()), expr.span);
                             }
+                            ("Box", "new") => {
+                                return self.emit(ir_ty, InstKind::BoxNew(arg_vals[0]), expr.span);
+                            }
+                            ("HashSet", "new") => {
+                                return self.emit(ir_ty, InstKind::MapNew, expr.span);
+                            }
                             ("String", "from_utf8") => {
                                 return self.emit(ir_ty, InstKind::StrFromUtf8(arg_vals[0]), expr.span);
                             }
@@ -2289,9 +2372,10 @@ impl<'a> FnLowerer<'a> {
                         MethodReceiver::Ref | MethodReceiver::RefMut => {
                             let mutable = recv_mode == MethodReceiver::RefMut;
                             let recv_raw_ty = self.expr_ir_type(receiver.id);
-                            let inner_ty = match recv_raw_ty {
-                                IrType::Ref { inner, .. } => *inner,
-                                other => other,
+                            let recv_is_ref = matches!(recv_raw_ty, IrType::Ref { .. });
+                            let inner_ty = match &recv_raw_ty {
+                                IrType::Ref { inner, .. } => inner.as_ref().clone(),
+                                other => other.clone(),
                             };
                             let ref_ty = IrType::Ref {
                                 mutable,
@@ -2310,6 +2394,34 @@ impl<'a> FnLowerer<'a> {
                                         InstKind::BorrowField {
                                             local,
                                             path,
+                                            mutable,
+                                        },
+                                        receiver.span,
+                                    )
+                                }
+                            } else if recv_is_ref {
+                                // Receiver already evaluates to `&T` or `&mut T` (e.g., `box_val.as_mut().inc()`).
+                                let v = self.lower_expr(receiver);
+                                if recv_raw_ty == ref_ty {
+                                    v
+                                } else {
+                                    // Reborrow `&mut T` temporary as `&T`.
+                                    let tmp = self.alloc_local(
+                                        "__tmp_ref".to_string(),
+                                        recv_raw_ty,
+                                        false,
+                                        false,
+                                        receiver.span,
+                                    );
+                                    self.emit(
+                                        IrType::Unit,
+                                        InstKind::LocalSet(tmp, v),
+                                        receiver.span,
+                                    );
+                                    self.emit(
+                                        ref_ty,
+                                        InstKind::Borrow {
+                                            local: tmp,
                                             mutable,
                                         },
                                         receiver.span,
@@ -2359,10 +2471,15 @@ impl<'a> FnLowerer<'a> {
                     other => other.clone(),
                 };
                 match deref_velo_ty {
-                    Some(Type::Vec(_)) | Some(Type::Slice(_)) => {
-                        let is_slice = matches!(deref_velo_ty, Some(Type::Slice(_)));
-                        let needs_mut = !is_slice && matches!(method.name.as_str(), "push" | "pop");
-                        let col_val = if is_slice {
+                    Some(Type::Vec(_)) | Some(Type::Slice(_)) | Some(Type::MutSlice(_)) => {
+                        let is_immut_slice = matches!(deref_velo_ty, Some(Type::Slice(_)));
+                        let is_mut_slice = matches!(deref_velo_ty, Some(Type::MutSlice(_)));
+                        let is_slice = is_immut_slice || is_mut_slice;
+                        let needs_mut = matches!(
+                            method.name.as_str(),
+                            "push" | "pop" | "as_mut_slice" | "slice_mut" | "swap"
+                        );
+                        let col_val = if is_immut_slice {
                             self.lower_expr(receiver)
                         } else if needs_mut {
                             self.lower_mut_borrowed_base(receiver)
@@ -2372,7 +2489,7 @@ impl<'a> FnLowerer<'a> {
                         let arg_vals: Vec<ValueId> =
                             args.iter().map(|a| self.lower_expr(a)).collect();
                         let elem_ir_ty = match &deref_velo_ty {
-                            Some(Type::Vec(e)) | Some(Type::Slice(e)) => {
+                            Some(Type::Vec(e)) | Some(Type::Slice(e)) | Some(Type::MutSlice(e)) => {
                                 IrType::from_velo_type(e, self.struct_ids, self.enum_ids)
                             }
                             _ => IrType::Unit,
@@ -2399,6 +2516,25 @@ impl<'a> FnLowerer<'a> {
                                 )
                             }
                             "as_slice" => {
+                                if is_mut_slice {
+                                    self.emit(ir_ty, InstKind::SliceAsImmut(col_val), expr.span)
+                                } else {
+                                    let zero =
+                                        self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
+                                    let len =
+                                        self.emit(IrType::I64, InstKind::VecLen(col_val), expr.span);
+                                    self.emit(
+                                        ir_ty,
+                                        InstKind::SliceFromVec {
+                                            vec: col_val,
+                                            start: zero,
+                                            end: len,
+                                        },
+                                        expr.span,
+                                    )
+                                }
+                            }
+                            "as_mut_slice" => {
                                 let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
                                 let len =
                                     self.emit(IrType::I64, InstKind::VecLen(col_val), expr.span);
@@ -2411,6 +2547,38 @@ impl<'a> FnLowerer<'a> {
                                     },
                                     expr.span,
                                 )
+                            }
+                            "slice_mut" => self.emit(
+                                ir_ty,
+                                InstKind::SliceFromVec {
+                                    vec: col_val,
+                                    start: arg_vals[0],
+                                    end: arg_vals[1],
+                                },
+                                expr.span,
+                            ),
+                            "swap" => {
+                                if is_slice {
+                                    self.emit(
+                                        IrType::Unit,
+                                        InstKind::SliceSwap {
+                                            slice: col_val,
+                                            i: arg_vals[0],
+                                            j: arg_vals[1],
+                                        },
+                                        expr.span,
+                                    )
+                                } else {
+                                    self.emit(
+                                        IrType::Unit,
+                                        InstKind::VecSwap {
+                                            vec: col_val,
+                                            i: arg_vals[0],
+                                            j: arg_vals[1],
+                                        },
+                                        expr.span,
+                                    )
+                                }
                             }
                             "push" => self.emit(
                                 IrType::Unit,
@@ -2526,6 +2694,141 @@ impl<'a> FnLowerer<'a> {
                                 ir_ty,
                                 expr.span,
                             ),
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::Box(_)) => {
+                        return match method.name.as_str() {
+                            "as_ref" => {
+                                let b_ref = self.lower_borrowed_base(receiver);
+                                self.emit(ir_ty, InstKind::BoxAsRef(b_ref), expr.span)
+                            }
+                            "as_mut" => {
+                                let b_ref = self.lower_mut_borrowed_base(receiver);
+                                self.emit(ir_ty, InstKind::BoxAsRef(b_ref), expr.span)
+                            }
+                            "set" => {
+                                let b_ref = self.lower_mut_borrowed_base(receiver);
+                                let v = self.lower_expr(&args[0]);
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::BoxSet {
+                                        boxed: b_ref,
+                                        value: v,
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            "into_inner" => {
+                                let b_val = self.lower_expr(receiver);
+                                self.emit(ir_ty, InstKind::BoxGet(b_val), expr.span)
+                            }
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::HashSet(elem_t)) => {
+                        let needs_mut = matches!(method.name.as_str(), "insert" | "remove");
+                        let set_val = if needs_mut {
+                            self.lower_mut_borrowed_base(receiver)
+                        } else {
+                            self.lower_borrowed_base(receiver)
+                        };
+                        let elem_ir =
+                            IrType::from_velo_type(&elem_t, self.struct_ids, self.enum_ids);
+                        return match method.name.as_str() {
+                            "len" => self.emit(IrType::I64, InstKind::MapLen(set_val), expr.span),
+                            "is_empty" => {
+                                let len =
+                                    self.emit(IrType::I64, InstKind::MapLen(set_val), expr.span);
+                                let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
+                                self.emit(
+                                    IrType::Bool,
+                                    InstKind::IntCmp(CmpOp::Eq, len, zero),
+                                    expr.span,
+                                )
+                            }
+                            "contains" => {
+                                let k = if elem_ir == IrType::String {
+                                    self.lower_borrowed_base(&args[0])
+                                } else {
+                                    self.lower_expr(&args[0])
+                                };
+                                self.emit(
+                                    IrType::Bool,
+                                    InstKind::MapContainsKey {
+                                        map: set_val,
+                                        key: k,
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            "to_vec" => self.emit(ir_ty, InstKind::MapKeys(set_val), expr.span),
+                            "remove" => {
+                                let k = if elem_ir == IrType::String {
+                                    self.lower_borrowed_base(&args[0])
+                                } else {
+                                    self.lower_expr(&args[0])
+                                };
+                                let opt = self.emit(
+                                    IrType::Option(Box::new(IrType::Unit)),
+                                    InstKind::MapRemove {
+                                        map: set_val,
+                                        key: k,
+                                    },
+                                    expr.span,
+                                );
+                                self.emit(IrType::Bool, InstKind::OptionIsSome(opt), expr.span)
+                            }
+                            "insert" => {
+                                let k_val = self.lower_expr(&args[0]);
+                                let k_loc = self.alloc_local(
+                                    "__set_key".to_string(),
+                                    elem_ir.clone(),
+                                    false,
+                                    false,
+                                    args[0].span,
+                                );
+                                self.emit(IrType::Unit, InstKind::LocalSet(k_loc, k_val), args[0].span);
+                                let k_chk = if elem_ir == IrType::String {
+                                    self.emit(
+                                        IrType::Ref {
+                                            mutable: false,
+                                            inner: Box::new(elem_ir.clone()),
+                                        },
+                                        InstKind::Borrow {
+                                            local: k_loc,
+                                            mutable: false,
+                                        },
+                                        args[0].span,
+                                    )
+                                } else {
+                                    self.emit(elem_ir.clone(), InstKind::LocalGet(k_loc), args[0].span)
+                                };
+                                let existed = self.emit(
+                                    IrType::Bool,
+                                    InstKind::MapContainsKey {
+                                        map: set_val,
+                                        key: k_chk,
+                                    },
+                                    expr.span,
+                                );
+                                let is_new =
+                                    self.emit(IrType::Bool, InstKind::BoolNot(existed), expr.span);
+                                let k_ins =
+                                    self.emit(elem_ir, InstKind::LocalGet(k_loc), args[0].span);
+                                let unit_v =
+                                    self.emit(IrType::Unit, InstKind::ConstUnit, expr.span);
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::MapInsert {
+                                        map: set_val,
+                                        key: k_ins,
+                                        value: unit_v,
+                                    },
+                                    expr.span,
+                                );
+                                is_new
+                            }
                             _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                         };
                     }
@@ -3448,13 +3751,28 @@ impl<'a> FnLowerer<'a> {
             }
             ast::ExprKind::Index { receiver, index } => {
                 let recv_ty = self.expr_ir_type(receiver.id);
-                if matches!(recv_ty, IrType::Slice(_)) {
+                let deref_recv = match &recv_ty {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if matches!(deref_recv, IrType::Slice(_)) {
                     let slice_v = self.lower_expr(receiver);
                     let idx_v = self.lower_expr(index);
                     self.emit(
                         ir_ty,
                         InstKind::SliceGet {
                             slice: slice_v,
+                            index: idx_v,
+                        },
+                        expr.span,
+                    )
+                } else if matches!(deref_recv, IrType::MutSlice(_)) {
+                    let slice_ref = self.lower_borrowed_base(receiver);
+                    let idx_v = self.lower_expr(index);
+                    self.emit(
+                        ir_ty,
+                        InstKind::SliceGet {
+                            slice: slice_ref,
                             index: idx_v,
                         },
                         expr.span,
@@ -3478,7 +3796,11 @@ impl<'a> FnLowerer<'a> {
                 end,
             } => {
                 let recv_ty = self.expr_ir_type(receiver.id);
-                if matches!(recv_ty, IrType::Slice(_)) {
+                let deref_recv = match &recv_ty {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if matches!(deref_recv, IrType::Slice(_)) {
                     let slice_v = self.lower_expr(receiver);
                     let st_v = self.lower_expr(start);
                     let en_v = self.lower_expr(end);
@@ -3486,6 +3808,19 @@ impl<'a> FnLowerer<'a> {
                         ir_ty,
                         InstKind::SliceSub {
                             slice: slice_v,
+                            start: st_v,
+                            end: en_v,
+                        },
+                        expr.span,
+                    )
+                } else if matches!(deref_recv, IrType::MutSlice(_)) {
+                    let slice_ref = self.lower_mut_borrowed_base(receiver);
+                    let st_v = self.lower_expr(start);
+                    let en_v = self.lower_expr(end);
+                    self.emit(
+                        ir_ty,
+                        InstKind::SliceSub {
+                            slice: slice_ref,
                             start: st_v,
                             end: en_v,
                         },
@@ -5572,6 +5907,155 @@ fn verify_inst(
                     function: func.name.clone(),
                     message: format!("vec_set index must be `i64`, found `{it}`"),
                 });
+            }
+        }
+        InstKind::VecSwap { vec, i, j } => {
+            if let Some(vt) = require_val(func, *vec, val_types, errors) {
+                let deref = match vt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if !matches!(deref, IrType::Vec(_)) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("vec_swap expected `vec<_>`, found `{vt}`"),
+                    });
+                }
+            }
+            for idx in [*i, *j] {
+                if let Some(it) = require_val(func, idx, val_types, errors)
+                    && *it != IrType::I64
+                {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("vec_swap index must be `i64`, found `{it}`"),
+                    });
+                }
+            }
+        }
+        InstKind::SliceSet { slice, index, value } => {
+            if let Some(st) = require_val(func, *slice, val_types, errors) {
+                let deref = match st {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if let IrType::MutSlice(elem_ty) = deref {
+                    if let Some(et) = require_val(func, *value, val_types, errors)
+                        && et != elem_ty.as_ref()
+                    {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!(
+                                "slice_set mismatch: expected `{elem_ty}`, found `{et}`"
+                            ),
+                        });
+                    }
+                } else {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("slice_set expected `mut_slice<_>`, found `{st}`"),
+                    });
+                }
+            }
+            if let Some(it) = require_val(func, *index, val_types, errors)
+                && *it != IrType::I64
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("slice_set index must be `i64`, found `{it}`"),
+                });
+            }
+        }
+        InstKind::SliceSwap { slice, i, j } => {
+            if let Some(st) = require_val(func, *slice, val_types, errors) {
+                let deref = match st {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if !matches!(deref, IrType::MutSlice(_)) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("slice_swap expected `mut_slice<_>`, found `{st}`"),
+                    });
+                }
+            }
+            for idx in [*i, *j] {
+                if let Some(it) = require_val(func, idx, val_types, errors)
+                    && *it != IrType::I64
+                {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("slice_swap index must be `i64`, found `{it}`"),
+                    });
+                }
+            }
+        }
+        InstKind::SliceAsImmut(s) => {
+            if let Some(st) = require_val(func, *s, val_types, errors) {
+                let deref = match st {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if !matches!(deref, IrType::MutSlice(_) | IrType::Slice(_)) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("slice_as_immut expected slice, found `{st}`"),
+                    });
+                }
+            }
+        }
+        InstKind::BoxNew(v) => {
+            if let IrType::Box(inner) = &inst.ty {
+                if let Some(vt) = require_val(func, *v, val_types, errors)
+                    && vt != inner.as_ref()
+                {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("box_new mismatch: expected `{inner}`, found `{vt}`"),
+                    });
+                }
+            } else {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("box_new result must be `box<_>`, found `{}`", inst.ty),
+                });
+            }
+        }
+        InstKind::BoxGet(b) | InstKind::BoxAsRef(b) => {
+            if let Some(bt) = require_val(func, *b, val_types, errors) {
+                let deref = match bt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if !matches!(deref, IrType::Box(_)) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("box op expected `box<_>`, found `{bt}`"),
+                    });
+                }
+            }
+        }
+        InstKind::BoxSet { boxed, value } => {
+            if let Some(bt) = require_val(func, *boxed, val_types, errors) {
+                let deref = match bt {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if let IrType::Box(inner) = deref {
+                    if let Some(vt) = require_val(func, *value, val_types, errors)
+                        && vt != inner.as_ref()
+                    {
+                        errors.push(IrVerifyError {
+                            function: func.name.clone(),
+                            message: format!("box_set mismatch: expected `{inner}`, found `{vt}`"),
+                        });
+                    }
+                } else {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("box_set expected `box<_>`, found `{bt}`"),
+                    });
+                }
             }
         }
         InstKind::MakeDynamicMoney { currency, amount } => {

@@ -1,0 +1,125 @@
+// VELO M18 Reference Example (`VELO-SPEC-021`):
+// - `Box<T>` owned heap indirection & safe recursive ADTs (`enum Expr`, `struct Node`)
+// - Mutable slices `&mut [T]` with in-place mutation (`ms[i] = v`, `ms.swap(i, j)`) & NLL
+// - Deterministic insertion-ordered `HashSet<T>` with canonical `Decimal` keys
+
+enum Expr {
+    Lit(Decimal),
+    Neg(Box<Expr>),
+    Add(Box<Expr>, Box<Expr>),
+    Mul(Box<Expr>, Box<Expr>),
+}
+
+fn eval(e: &Expr) -> Decimal {
+    match e {
+        Expr::Lit(v) => v,
+        Expr::Neg(inner) => - eval(inner.as_ref()),
+        Expr::Add(lhs, rhs) => eval(lhs.as_ref()) + eval(rhs.as_ref()),
+        Expr::Mul(lhs, rhs) => eval(lhs.as_ref()) * eval(rhs.as_ref()),
+    }
+}
+
+struct Node {
+    val: Int64,
+    next: Option<Box<Node>>,
+}
+
+fn sum_list(node: &Node) -> Int64 {
+    let tail_sum = match & node.next {
+        Some(next_box) => sum_list(next_box.as_ref()),
+        None => 0,
+    }
+    return node.val + tail_sum
+}
+
+struct Counter {
+    total: Int64,
+}
+
+impl Counter {
+    fn add(&mut self, delta: Int64) -> Unit {
+        self.total = self.total + delta
+    }
+}
+
+fn sort_in_place(buf: &mut [Int64]) -> Unit {
+    let n = buf.len()
+    let mut i = 0
+    while i < n {
+        let mut j = i + 1
+        while j < n {
+            if buf[j] < buf[i] {
+                buf.swap(i, j)
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Recursive exact-Decimal AST: (0.1 + 0.2) * -(10.0) == -3.0
+    let expr = Expr::Mul(
+    Box::new(Expr::Add(
+    Box::new(Expr::Lit(0.1)),
+    Box::new(Expr::Lit(0.2)),
+    )),
+    Box::new(Expr::Neg(Box::new(Expr::Lit(10.0)))),
+    )
+    let result = eval(&expr)
+    assert(result == -3.0)
+    print(result)
+
+    // 2. Recursive linked list via `Option<Box<Node>>`
+    let list = Node {
+        val: 10,
+        next: Some(Box::new(Node {
+            val: 20,
+            next: Some(Box::new(Node {
+                val: 12,
+                next: None,
+            })),
+        })),
+    }
+    let total = sum_list(&list)
+    assert(total == 42)
+    print(total)
+
+    // 3. Mutable `Box<Counter>` with `.as_mut()` and `.into_inner()`
+    let mut counter = Box::new(Counter { total: 5 })
+    counter.as_mut().add(7)
+    let unboxed = counter.into_inner()
+    assert(unboxed.total == 12)
+    print(unboxed.total)
+
+    // 4. In-place sorting via `&mut [Int64]` and NLL release back to `Vec`
+    let mut nums: Vec<Int64> = [40, 10, 30, 20]
+    let mut view = nums.as_mut_slice()
+    sort_in_place(view)
+    // `view` is no longer used (NLL): `nums` is usable again with sorted contents
+    assert(nums[0] == 10)
+    assert(nums[1] == 20)
+    assert(nums[2] == 30)
+    assert(nums[3] == 40)
+    print(nums[0])
+    print(nums[3])
+
+    // 5. Deterministic insertion-ordered `HashSet<T>`
+    let mut tags = HashSet::<String>::new()
+    assert(tags.insert("core"))
+    assert(tags.insert("decimal"))
+    assert(!tags.insert("core"))
+    assert(tags.contains("decimal"))
+    assert(tags.len() == 2)
+    for tag in &tags {
+        print(tag)
+    }
+
+    let mut rates = HashSet::<Decimal>::new()
+    assert(rates.insert(0.18))
+    assert(!rates.insert(0.1800))
+    assert(rates.len() == 1)
+    print(rates.len())
+
+    return Ok(())
+}

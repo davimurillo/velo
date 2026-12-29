@@ -270,10 +270,11 @@ fn llvm_type(ty: &IrType) -> String {
         IrType::I64 | IrType::U64 => "i64".to_string(),
         IrType::F64 => "double".to_string(),
         IrType::String => "%VeloStr".to_string(),
-        IrType::Slice(_) => "%VeloSlice".to_string(),
+        IrType::Slice(_) | IrType::MutSlice(_) => "%VeloSlice".to_string(),
         IrType::Fn { .. } => "%VeloFn".to_string(),
         IrType::DynamicMoney => "%VeloDynMoney".to_string(),
         IrType::Vec(_)
+        | IrType::Box(_)
         | IrType::HashMap(_, _)
         | IrType::CancelToken
         | IrType::OpaquePtr => "ptr".to_string(),
@@ -332,10 +333,11 @@ fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
         | IrType::U64
         | IrType::F64
         | IrType::Vec(_)
+        | IrType::Box(_)
         | IrType::HashMap(_, _)
         | IrType::CancelToken
         | IrType::OpaquePtr => (8, 8),
-        IrType::String | IrType::Slice(_) | IrType::Fn { .. } => (16, 8),
+        IrType::String | IrType::Slice(_) | IrType::MutSlice(_) | IrType::Fn { .. } => (16, 8),
         IrType::DynamicMoney => (40, 8),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
             (24, 8)
@@ -1605,10 +1607,98 @@ fn emit_function(
                     writeln!(out, "vpop_done_{lbl}:").unwrap();
                 }
 
-                // Safe immutable slices `&[T]` (`%VeloSlice = type { ptr, i64 }`)
+                // Owned-Heap `Box<T>` (VELO-SPEC-021)
+                InstKind::BoxNew(val) => {
+                    let inner_ty = match &inst.ty {
+                        IrType::Box(t) => t.as_ref().clone(),
+                        _ => IrType::Unit,
+                    };
+                    let inner_lty = llvm_type(&inner_ty);
+                    let (sz, align) = llvm_type_size_align(module, &inner_ty);
+                    let p = next_tmp();
+                    let v = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{p} = call ptr @velo_abi_v0_3_alloc(i64 {sz}, i64 {align})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{v} = load {inner_lty}, ptr %val_{}", val.0).unwrap();
+                    writeln!(out, "  store {inner_lty} %t{v}, ptr %t{p}").unwrap();
+                    writeln!(out, "  store ptr %t{p}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::BoxGet(boxed) => {
+                    let p = next_tmp();
+                    let v = next_tmp();
+                    writeln!(out, "  %t{p} = load ptr, ptr %val_{}", boxed.0).unwrap();
+                    writeln!(out, "  %t{v} = load {dst_ty}, ptr %t{p}").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{v}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::BoxAsRef(boxed) => {
+                    let inner_ty = match &inst.ty {
+                        IrType::Ref { inner, .. } => inner.as_ref().clone(),
+                        other => other.clone(),
+                    };
+                    let p = next_tmp();
+                    writeln!(out, "  %t{p} = load ptr, ptr %val_{}", boxed.0).unwrap();
+                    if inner_ty.is_aggregate() {
+                        writeln!(out, "  store ptr %t{p}, ptr %val_{dst}").unwrap();
+                    } else {
+                        let inner_lty = llvm_type(&inner_ty);
+                        let v = next_tmp();
+                        writeln!(out, "  %t{v} = load {inner_lty}, ptr %t{p}").unwrap();
+                        writeln!(out, "  store {inner_lty} %t{v}, ptr %val_{dst}").unwrap();
+                    }
+                }
+                InstKind::BoxSet { boxed, value } => {
+                    let vty = llvm_type(&val_types[value]);
+                    let p = next_tmp();
+                    let v = next_tmp();
+                    writeln!(out, "  %t{p} = load ptr, ptr %val_{}", boxed.0).unwrap();
+                    writeln!(out, "  %t{v} = load {vty}, ptr %val_{}", value.0).unwrap();
+                    writeln!(out, "  store {vty} %t{v}, ptr %t{p}").unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::VecSwap { vec, i, j } => {
+                    let elem_ty = match &val_types[vec] {
+                        IrType::Vec(e) => e.as_ref().clone(),
+                        IrType::Ref { inner, .. } => match inner.as_ref() {
+                            IrType::Vec(e) => e.as_ref().clone(),
+                            _ => IrType::Unit,
+                        },
+                        _ => IrType::Unit,
+                    };
+                    let elty = llvm_type(&elem_ty);
+                    let vp = next_tmp();
+                    let ti = next_tmp();
+                    let tj = next_tmp();
+                    let pi = next_tmp();
+                    let pj = next_tmp();
+                    let vi = next_tmp();
+                    let vj = next_tmp();
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
+                    writeln!(out, "  %t{ti} = load i64, ptr %val_{}", i.0).unwrap();
+                    writeln!(out, "  %t{tj} = load i64, ptr %val_{}", j.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{pi} = call ptr @velo_abi_v0_2_vec_elem_ptr(ptr %t{vp}, i64 %t{ti})"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "  %t{pj} = call ptr @velo_abi_v0_2_vec_elem_ptr(ptr %t{vp}, i64 %t{tj})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{vi} = load {elty}, ptr %t{pi}").unwrap();
+                    writeln!(out, "  %t{vj} = load {elty}, ptr %t{pj}").unwrap();
+                    writeln!(out, "  store {elty} %t{vj}, ptr %t{pi}").unwrap();
+                    writeln!(out, "  store {elty} %t{vi}, ptr %t{pj}").unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+
+                // Safe immutable & mutable slices (`&[T]` / `&mut [T]`, `%VeloSlice = type { ptr, i64 }`)
                 InstKind::SliceFromVec { vec, start, end } => {
                     let elem_ty = match &inst.ty {
-                        IrType::Slice(e) => e.as_ref().clone(),
+                        IrType::Slice(e) | IrType::MutSlice(e) => e.as_ref().clone(),
                         _ => IrType::Unit,
                     };
                     let (esz, _) = llvm_type_size_align(module, &elem_ty);
@@ -1657,7 +1747,7 @@ fn emit_function(
                 }
                 InstKind::SliceSub { slice, start, end } => {
                     let elem_ty = match &inst.ty {
-                        IrType::Slice(e) => e.as_ref().clone(),
+                        IrType::Slice(e) | IrType::MutSlice(e) => e.as_ref().clone(),
                         _ => IrType::Unit,
                     };
                     let (esz, _) = llvm_type_size_align(module, &elem_ty);
@@ -1726,6 +1816,79 @@ fn emit_function(
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {dst_ty}, ptr %t{ep}").unwrap();
                     writeln!(out, "  store {dst_ty} %t{ev}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::SliceSet {
+                    slice,
+                    index,
+                    value,
+                } => {
+                    let elem_ty = &val_types[value];
+                    let (esz, _) = llvm_type_size_align(module, elem_ty);
+                    let vty = llvm_type(elem_ty);
+                    let sv = next_tmp();
+                    let sdata = next_tmp();
+                    let slen = next_tmp();
+                    let iv = next_tmp();
+                    let ep = next_tmp();
+                    let ev = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloSlice, ptr %val_{}", slice.0).unwrap();
+                    writeln!(out, "  %t{sdata} = extractvalue %VeloSlice %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{slen} = extractvalue %VeloSlice %t{sv}, 1").unwrap();
+                    writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_abi_v0_3_slice_elem_ptr(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{iv})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{ev} = load {vty}, ptr %val_{}", value.0).unwrap();
+                    writeln!(out, "  store {vty} %t{ev}, ptr %t{ep}").unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::SliceSwap { slice, i, j } => {
+                    let elem_ty = match &val_types[slice] {
+                        IrType::MutSlice(e) | IrType::Slice(e) => e.as_ref().clone(),
+                        IrType::Ref { inner, .. } => match inner.as_ref() {
+                            IrType::MutSlice(e) | IrType::Slice(e) => e.as_ref().clone(),
+                            _ => IrType::Unit,
+                        },
+                        _ => IrType::Unit,
+                    };
+                    let (esz, _) = llvm_type_size_align(module, &elem_ty);
+                    let elty = llvm_type(&elem_ty);
+                    let sv = next_tmp();
+                    let sdata = next_tmp();
+                    let slen = next_tmp();
+                    let ti = next_tmp();
+                    let tj = next_tmp();
+                    let pi = next_tmp();
+                    let pj = next_tmp();
+                    let vi = next_tmp();
+                    let vj = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloSlice, ptr %val_{}", slice.0).unwrap();
+                    writeln!(out, "  %t{sdata} = extractvalue %VeloSlice %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{slen} = extractvalue %VeloSlice %t{sv}, 1").unwrap();
+                    writeln!(out, "  %t{ti} = load i64, ptr %val_{}", i.0).unwrap();
+                    writeln!(out, "  %t{tj} = load i64, ptr %val_{}", j.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{pi} = call ptr @velo_abi_v0_3_slice_elem_ptr(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{ti})"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "  %t{pj} = call ptr @velo_abi_v0_3_slice_elem_ptr(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{tj})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{vi} = load {elty}, ptr %t{pi}").unwrap();
+                    writeln!(out, "  %t{vj} = load {elty}, ptr %t{pj}").unwrap();
+                    writeln!(out, "  store {elty} %t{vj}, ptr %t{pi}").unwrap();
+                    writeln!(out, "  store {elty} %t{vi}, ptr %t{pj}").unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::SliceAsImmut(s) => {
+                    let sv = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloSlice, ptr %val_{}", s.0).unwrap();
+                    writeln!(out, "  store %VeloSlice %t{sv}, ptr %val_{dst}").unwrap();
                 }
 
                 // First-class functions & closures (`%VeloFn = type { ptr, ptr }`)

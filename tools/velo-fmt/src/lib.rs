@@ -301,7 +301,7 @@ fn needs_space_between(
                 return match prev {
                     FmtTok::Word(w) => matches!(
                         w.as_str(),
-                        "effects" | "return" | "in" | "if" | "while" | "match" | "else" | "discard"
+                        "effects" | "return" | "in" | "if" | "while" | "match" | "else" | "discard" | "mut"
                     ),
                     FmtTok::Op(p) => !matches!(p.as_str(), "(" | "[" | ")" | "]" | "&" | "!" | "#"),
                     _ => false,

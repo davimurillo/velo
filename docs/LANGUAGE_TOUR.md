@@ -276,7 +276,39 @@ assert(word.rotate_right(8).wrapping_to_u8() == 0xABu8)
 
 ---
 
-## 12. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 12. Controlled Heap (`Box<T>`), Recursive ADTs, Mutable Slices `&mut [T]` & `HashSet<T>` (`VELO-SPEC-021`)
+
+- **`Box<T>` & safe recursive types:** Single-owner heap indirection (`Box::new`, `.as_ref()`, `.as_mut()`, `.set()`, `.into_inner()`, `*b` on `Copy`, Move semantics `E0402`) breaks infinite inline recursion cycles (`E0311`) cleanly for recursive `enum` ASTs and `struct` linked lists.
+- **Mutable slices `&mut [T]`:** Zero-copy bounds-checked mutable views (`v.as_mut_slice()`, `v.slice_mut(a, b)`, `ms[a..b]`, `ms[i] = val`, `ms.swap(i, j)`, `v.swap(i, j)`, `ms.as_slice()`) guarded by CFG/NLL borrow exclusivity (`E0401`/`E0402`/`E0403`/`E0404`) and deterministic `AbiStatus::IndexOutOfBounds (9)` traps.
+- **Deterministic `HashSet<T>`:** Insertion-ordered FNV-1a set over `String`, all 8 integer types, `Bool`, and canonical `Decimal` (`1.0 == 1.00`) with `.insert()`, `.contains()`, `.remove()`, `.to_vec()`, and `for` iteration (`E0313` rejects unsupported elements like `Float64`).
+
+```velo
+enum Expr {
+    Lit(Decimal),
+    Add(Box<Expr>, Box<Expr>),
+}
+
+fn eval(e: &Expr) -> Decimal {
+    match e {
+        Expr::Lit(v) => v,
+        Expr::Add(a, b) => eval(a.as_ref()) + eval(b.as_ref()),
+    }
+}
+
+let mut nums: Vec<Int64> = [30, 10, 20]
+let mut view = nums.as_mut_slice()
+view.swap(0, 1)
+view[2] = 25
+// After NLL release, `nums` holds [10, 30, 25]
+
+let mut tags = HashSet::<String>::new()
+assert(tags.insert("core"))
+assert(!tags.insert("core"))
+```
+
+---
+
+## 13. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

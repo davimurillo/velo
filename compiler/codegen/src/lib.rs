@@ -206,6 +206,7 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::Result(_, _)
         | IrType::Option(_)
         | IrType::Vec(_)
+        | IrType::Box(_)
         | IrType::HashMap(_, _)
         | IrType::CancelToken
         | IrType::OpaquePtr
@@ -222,6 +223,7 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::U64
         | IrType::String
         | IrType::Slice(_)
+        | IrType::MutSlice(_)
         | IrType::Fn { .. } => ValType::I64,
         IrType::F64 => ValType::F64,
         IrType::Ref { inner, .. } => ir_to_valtype(inner),
@@ -250,6 +252,7 @@ pub(crate) fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
         | IrType::Error
         | IrType::Result(_, _)
         | IrType::Vec(_)
+        | IrType::Box(_)
         | IrType::HashMap(_, _)
         | IrType::CancelToken
         | IrType::OpaquePtr => (4, 4),
@@ -262,6 +265,7 @@ pub(crate) fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
         | IrType::F64
         | IrType::String
         | IrType::Slice(_)
+        | IrType::MutSlice(_)
         | IrType::Fn { .. } => (8, 8),
         IrType::Ref { inner, .. } => {
             if inner.is_aggregate() {
@@ -603,6 +607,57 @@ fn emit_wasm_store(b: &mut FuncBody, ty: &IrType, off: u32) {
             ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
         },
     }
+}
+
+fn emit_wasm_swap_ptrs(
+    b: &mut FuncBody,
+    elem_ty: &IrType,
+    elem_sz: u32,
+    ptr_i: u32,
+    ptr_j: u32,
+    dst: u32,
+    ctx: &EmitCtx<'_>,
+) {
+    let rt = ctx.rt;
+    if !elem_ty.is_aggregate() && ir_to_valtype(elem_ty) == ValType::I64 {
+        b.local_get(ptr_i);
+        emit_wasm_load(b, elem_ty, 0);
+        b.local_set(ctx.tmp_i64);
+        b.local_get(ptr_i);
+        b.local_get(ptr_j);
+        emit_wasm_load(b, elem_ty, 0);
+        emit_wasm_store(b, elem_ty, 0);
+        b.local_get(ptr_j);
+        b.local_get(ctx.tmp_i64);
+        emit_wasm_store(b, elem_ty, 0);
+    } else if !elem_ty.is_aggregate() && ir_to_valtype(elem_ty) == ValType::I32 {
+        // dst is an i32 Unit local — safe to reuse as temporary before storing 0
+        b.local_get(ptr_i);
+        b.i32_load(2, 0);
+        b.local_set(dst);
+        b.local_get(ptr_i);
+        b.local_get(ptr_j);
+        b.i32_load(2, 0);
+        b.i32_store(2, 0);
+        b.local_get(ptr_j);
+        b.local_get(dst);
+        b.i32_store(2, 0);
+    } else {
+        b.local_get(ptr_i);
+        b.i32_const(elem_sz as i32);
+        b.call(rt.mem_clone);
+        b.local_set(dst);
+        b.local_get(ptr_i);
+        b.local_get(ptr_j);
+        b.i32_const(elem_sz as i32);
+        b.call(rt.mem_copy);
+        b.local_get(ptr_j);
+        b.local_get(dst);
+        b.i32_const(elem_sz as i32);
+        b.call(rt.mem_copy);
+    }
+    b.i32_const(0);
+    b.local_set(dst);
 }
 
 fn emit_wasm_canon(b: &mut FuncBody, ty: &IrType) {
@@ -1911,10 +1966,96 @@ fn emit_inst(
             b.local_set(dst);
         }
 
-        // Safe immutable slices `&[T]` (packed i64: low 32 = data_ptr, high 32 = len)
+        // Owned-Heap `Box<T>` (VELO-SPEC-021)
+        InstKind::BoxNew(val) => {
+            let inner_ty = match &inst.ty {
+                IrType::Box(t) => t.as_ref().clone(),
+                _ => IrType::Unit,
+            };
+            let (sz, _) = wasm_type_layout(ctx.module, &inner_ty);
+            b.i32_const(sz as i32);
+            b.call(rt.alloc);
+            b.local_set(ctx.tmp_ptr);
+            if inner_ty.is_aggregate() {
+                b.local_get(ctx.tmp_ptr);
+                b.local_get(get(*val));
+                b.i32_const(sz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(ctx.tmp_ptr);
+                b.local_get(get(*val));
+                emit_wasm_store(b, &inner_ty, 0);
+            }
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::BoxGet(boxed) => {
+            if inst.ty.is_aggregate() {
+                let (sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+                b.local_get(get(*boxed));
+                b.i32_const(sz as i32);
+                b.call(rt.mem_clone);
+            } else {
+                b.local_get(get(*boxed));
+                emit_wasm_load(b, &inst.ty, 0);
+            }
+            b.local_set(dst);
+        }
+        InstKind::BoxAsRef(boxed) => {
+            let inner_ty = match &inst.ty {
+                IrType::Ref { inner, .. } => inner.as_ref().clone(),
+                other => other.clone(),
+            };
+            if inner_ty.is_aggregate() {
+                b.local_get(get(*boxed));
+            } else {
+                b.local_get(get(*boxed));
+                emit_wasm_load(b, &inner_ty, 0);
+            }
+            b.local_set(dst);
+        }
+        InstKind::BoxSet { boxed, value } => {
+            let val_ty = val_slots[value].1.clone();
+            if val_ty.is_aggregate() {
+                let (sz, _) = wasm_type_layout(ctx.module, &val_ty);
+                b.local_get(get(*boxed));
+                b.local_get(get(*value));
+                b.i32_const(sz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(get(*boxed));
+                b.local_get(get(*value));
+                emit_wasm_store(b, &val_ty, 0);
+            }
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::VecSwap { vec, i, j } => {
+            let vty = &val_slots[vec].1;
+            let elem_ty = match vty {
+                IrType::Vec(e) => e.as_ref().clone(),
+                IrType::Ref { inner, .. } => match inner.as_ref() {
+                    IrType::Vec(e) => e.as_ref().clone(),
+                    _ => IrType::Unit,
+                },
+                _ => IrType::Unit,
+            };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, &elem_ty);
+            b.local_get(get(*vec));
+            b.local_get(get(*i));
+            b.call(rt.vec_elem_ptr);
+            b.local_set(ctx.tmp_ptr);
+            b.local_get(get(*vec));
+            b.local_get(get(*j));
+            b.call(rt.vec_elem_ptr);
+            b.local_set(ctx.tmp_ptr2);
+            emit_wasm_swap_ptrs(b, &elem_ty, elem_sz, ctx.tmp_ptr, ctx.tmp_ptr2, dst, ctx);
+        }
+
+        // Safe immutable & mutable slices (`&[T]` / `&mut [T]`, packed i64: low 32 = data_ptr, high 32 = len)
         InstKind::SliceFromVec { vec, start, end } => {
             let elem_ty = match &inst.ty {
-                IrType::Slice(e) => e.as_ref().clone(),
+                IrType::Slice(e) | IrType::MutSlice(e) => e.as_ref().clone(),
                 _ => IrType::Unit,
             };
             let (elem_sz, _) = wasm_type_layout(ctx.module, &elem_ty);
@@ -1946,7 +2087,7 @@ fn emit_inst(
         }
         InstKind::SliceSub { slice, start, end } => {
             let elem_ty = match &inst.ty {
-                IrType::Slice(e) => e.as_ref().clone(),
+                IrType::Slice(e) | IrType::MutSlice(e) => e.as_ref().clone(),
                 _ => IrType::Unit,
             };
             let (elem_sz, _) = wasm_type_layout(ctx.module, &elem_ty);
@@ -1998,6 +2139,69 @@ fn emit_inst(
             } else {
                 emit_wasm_load(b, &inst.ty, 0);
             }
+            b.local_set(dst);
+        }
+        InstKind::SliceSet {
+            slice,
+            index,
+            value,
+        } => {
+            let elem_ty = val_slots[value].1.clone();
+            let (elem_sz, _) = wasm_type_layout(ctx.module, &elem_ty);
+            b.local_get(get(*slice));
+            b.i32_wrap_i64();
+            b.local_get(get(*slice));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.i32_const(elem_sz as i32);
+            b.local_get(get(*index));
+            b.call(rt.slice_elem_ptr);
+            if elem_ty.is_aggregate() {
+                b.local_get(get(*value));
+                b.i32_const(elem_sz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(get(*value));
+                emit_wasm_store(b, &elem_ty, 0);
+            }
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::SliceSwap { slice, i, j } => {
+            let sty = &val_slots[slice].1;
+            let elem_ty = match sty {
+                IrType::MutSlice(e) | IrType::Slice(e) => e.as_ref().clone(),
+                IrType::Ref { inner, .. } => match inner.as_ref() {
+                    IrType::MutSlice(e) | IrType::Slice(e) => e.as_ref().clone(),
+                    _ => IrType::Unit,
+                },
+                _ => IrType::Unit,
+            };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, &elem_ty);
+            b.local_get(get(*slice));
+            b.i32_wrap_i64();
+            b.local_get(get(*slice));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.i32_const(elem_sz as i32);
+            b.local_get(get(*i));
+            b.call(rt.slice_elem_ptr);
+            b.local_set(ctx.tmp_ptr);
+
+            b.local_get(get(*slice));
+            b.i32_wrap_i64();
+            b.local_get(get(*slice));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.i32_const(elem_sz as i32);
+            b.local_get(get(*j));
+            b.call(rt.slice_elem_ptr);
+            b.local_set(ctx.tmp_ptr2);
+
+            emit_wasm_swap_ptrs(b, &elem_ty, elem_sz, ctx.tmp_ptr, ctx.tmp_ptr2, dst, ctx);
+        }
+        InstKind::SliceAsImmut(s) => {
+            b.local_get(get(*s));
             b.local_set(dst);
         }
 

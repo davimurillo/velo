@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use velo_diagnostics::{Diagnostic, DiagnosticBag};
-use velo_ir::{BlockId, InstKind, Instruction, IrFunction, IrModule, LocalId, Terminator, ValueId};
+use velo_ir::{
+    BlockId, InstKind, Instruction, IrFunction, IrModule, IrType, LocalId, Terminator, ValueId,
+};
 use velo_span::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -82,7 +84,9 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
                             }
                         }
                     }
-                    InstKind::LocalGet(lid) => {
+                    InstKind::LocalGet(lid)
+                    | InstKind::Borrow { local: lid, .. }
+                    | InstKind::BorrowField { local: lid, .. } => {
                         let src = &local_borrows[lid.0 as usize];
                         if !src.is_empty() {
                             let dst = val_borrows.entry(inst.result).or_default();
@@ -99,6 +103,8 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
                     | InstKind::ResultUnwrap(v)
                     | InstKind::ResultUnwrapErr(v)
                     | InstKind::OptionUnwrap(v)
+                    | InstKind::BoxAsRef(v)
+                    | InstKind::SliceAsImmut(v)
                     | InstKind::SliceFromVec { vec: v, .. }
                     | InstKind::SliceSub { slice: v, .. } => {
                         if let Some(src) = val_borrows.get(v).cloned() {
@@ -127,6 +133,14 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
             for &bid in origin_borrows {
                 let binfo = &borrows[bid.0 as usize];
                 let local = &func.locals[binfo.target.0 as usize];
+                if local.is_param
+                    && matches!(
+                        local.ty,
+                        IrType::Ref { .. } | IrType::Slice(_) | IrType::MutSlice(_)
+                    )
+                {
+                    continue;
+                }
                 let ret_span = bb
                     .instructions
                     .last()
@@ -668,6 +682,10 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::PrintDec(v)
         | InstKind::PrintBool(v)
         | InstKind::Deref(v)
+        | InstKind::BoxNew(v)
+        | InstKind::BoxGet(v)
+        | InstKind::BoxAsRef(v)
+        | InstKind::SliceAsImmut(v)
         | InstKind::SliceLen(v)
         | InstKind::ClosureEnvGet { env: v, .. }
         | InstKind::Assert { cond: v, .. } => vec![*v],
@@ -711,6 +729,7 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
             index: b,
         }
         | InstKind::VecPush { vec: a, value: b }
+        | InstKind::BoxSet { boxed: a, value: b }
         | InstKind::VecGet { vec: a, index: b }
         | InstKind::SliceGet { slice: a, index: b }
         | InstKind::MapGet { map: a, key: b }
@@ -722,6 +741,9 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         } => vec![*a, *b],
 
         InstKind::VecSet { vec, index, value } => vec![*vec, *index, *value],
+        InstKind::VecSwap { vec, i, j } => vec![*vec, *i, *j],
+        InstKind::SliceSet { slice, index, value } => vec![*slice, *index, *value],
+        InstKind::SliceSwap { slice, i, j } => vec![*slice, *i, *j],
         InstKind::MapInsert { map, key, value } => vec![*map, *key, *value],
         InstKind::SliceFromVec { vec: a, start: b, end: c }
         | InstKind::SliceSub { slice: a, start: b, end: c } => vec![*a, *b, *c],

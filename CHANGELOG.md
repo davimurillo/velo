@@ -10,6 +10,13 @@
 
 ## `v0.4.0-dev` (In Progress on `feature/VELO-04`)
 
+### M18 — Controlled Heap (`Box<T>`), Safe Recursive ADTs, Mutable Slices `&mut [T]` & Deterministic `HashSet<T>` (`VELO-SPEC-021`)
+- Added owned single-pointer heap allocation **`Box<T>`** (`Box::new`, `.as_ref()`, `.as_mut()`, `.set()`, `.into_inner()`, `*b` on `Copy` types) across types, resolver, monomorphizer, semantic checker, VELO IR + verifier, WASM (4-byte linear-memory pointer), and LLVM Native (8-byte `ptr` via `velo_abi_v0_3_alloc`).
+- Enabled safe recursive `enum` ASTs (e.g., `enum Expr { Lit(Decimal), Add(Box<Expr>, Box<Expr>) }`) and `struct` linked lists (`Option<Box<Node>>`) while preserving `E0311` on direct inline recursion and `E0312` on `Box<&T>`; added transparent `&T`/`&mut T` expression receiver handling in IR so `b.as_mut().method()` mutates heap structs in-place.
+- Added zero-copy bounds-checked mutable slices **`&mut [T]`** (`TypeExprKind::MutSlice`, `v.as_mut_slice()`, `v.slice_mut(a, b)`, `ms[a..b]`, `ms[i] = val`, `ms.swap(i, j)`, `v.swap(i, j)`, `ms.as_slice()`, `for x in ms`, and `velo fmt` / `velo doc` support) trapping deterministically with `AbiStatus::IndexOutOfBounds (9)` and checked by CFG/NLL transitive borrow provenance (`E0401`/`E0402`/`E0403`/`E0404`).
+- Added deterministic insertion-ordered **`HashSet<T>`** (`HashSet::<T>::new()`, `.insert() -> Bool`, `.contains() -> Bool`, `.remove() -> Bool`, `.len()`, `.is_empty()`, `.to_vec()`, `for item in &s` / `for item in s`) across `String`, all 8 integer widths, `Bool`, and canonical `Decimal` (`1.0 == 1.00`), lowered cleanly to `IrType::HashMap(T, Unit)` with zero hash-engine duplication (`E0313` on invalid elements like `Float64`).
+- Verified with `AT-25a..d`, `examples/box_slices_and_hashset.velo`, `velo fmt --check`, and bit-for-bit WASM vs LLVM Native parity at `O0` and `O1` (**119/119** workspace tests passing, 0 Clippy warnings).
+
 ### M17 — Fixed-Width Integers (`Int8..UInt64`), Bitwise Ops, `Bytes`/UTF-8 & Pure-VELO `std::hash` (`VELO-ADR-008`, `VELO-SPEC-020`)
 - Evolved runtime ABI additively to **`VELO_ABI_V0_4` (`0x0000_0400`)** and `VELO IR v0.4.0`, preserving `AbiStatus 0..=12` and reserving `NotFound = 13`, `PermissionDenied = 14`, `OutOfMemory = 15`, `ProcessFailed = 16`, and `InvalidUtf8 = 17`.
 - Added bitwise tokens (`^`, `~`, `<<`, `>>`), Pratt precedence binding bitwise ops tighter than comparisons, `>>` splitting in nested generic type lists (`Vec<Vec<UInt8>>`), and canonical `velo-fmt` support for bitwise operators and unary `~`/`&`/`|`.

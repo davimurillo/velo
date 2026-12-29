@@ -56,6 +56,7 @@
 | `VELO-SPEC-018` | 0.3.0 | Concurrencia Estructurada (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>`, `fail_fast`) (Hito M15) | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-018-structured-concurrency.md` |
 | `VELO-SPEC-019` | 0.3.0 | Interoperabilidad Nivel 2 (`VeloDecimal`, `#[repr(C)]`), `velo doc` y Cierre `v0.3.0` (Hito M16) | `VERIFIED` | `SPECIFICATIONS/INTEROPERABILITY/VELO-SPEC-019-interop-level2-and-doc.md` |
 | `VELO-SPEC-020` | 0.4.0 | Enteros de Ancho Fijo (`Int8..UInt64`), Operadores Bit a Bit, `Bytes` y `std::hash` (SHA-256) (Hito M17) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-020-fixed-ints-bitwise-bytes.md` |
+| `VELO-SPEC-021` | 0.4.0 | Heap Controlado (`Box<T>`), ADTs Recursivos, Slices Mutables (`&mut [T]`) y `HashSet<T>` Determinista (Hito M18) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-021-box-mut-slices-hashset.md` |
 
 ---
 
@@ -107,9 +108,10 @@
 
 ---
 
-## 6. Matriz de Funcionalidades (`VELO v0.4.0-dev` — En progreso: M17 Completado)
+## 6. Matriz de Funcionalidades (`VELO v0.4.0-dev` — En progreso: M17–M18 Completados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
 | Evolución aditiva `VELO_ABI_V0_4` (`0x0000_0400`, `AbiStatus 13..=17`) & `VELO IR v0.4.0` | `VELO-ADR-008` | `VERIFIED` | `velo-rt-abi` + `AT-01` + `AT-18` + `AT-23` |
 | Enteros de ancho fijo (`Int8..UInt64`), operadores bit a bit (`& \| ^ ~ << >>`), `wrapping_*`/`rotate_*`, conversiones seguras (`from_*`/`try_from_*`/`wrapping_to_*`), `Bytes`/UTF-8 y `std::hash` (SHA-256 en VELO puro) | `VELO-SPEC-020` | `VERIFIED` | `AT-24a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, 3 vectores oficiales NIST FIPS 180-4 SHA-256, validación UTF-8 RFC 3629 `InvalidUtf8 (17)`, 5 traps `Overflow`/`DivisionByZero`, `E0301`/`E0302`/`E0308`/`W0101`, `velo fmt --check`) + `standard_library/core/hash.velo` + `examples/bytes_and_sha256.velo` |
+| Heap controlado (`Box<T>`), ADTs recursivos (`enum`/`struct`), slices mutables (`&mut [T]`, `.swap`, `ms[i] = x`) y `HashSet<T>` determinista | `VELO-SPEC-021` | `VERIFIED` | `AT-25a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, evaluador AST `enum Expr` + lista enlazada `struct Node`, ordenamiento in-place `&mut [T]` con liberación NLL, `HashSet<String/UInt32/Decimal>` canónico, 5 traps `IndexOutOfBounds (9)`, `E0311`/`E0312`/`E0313`/`E0401`–`E0404`, `velo fmt --check`) + `examples/box_slices_and_hashset.velo` |

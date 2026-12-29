@@ -276,7 +276,39 @@ assert(word.rotate_right(8).wrapping_to_u8() == 0xABu8)
 
 ---
 
-## 12. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
+## 12. Heap Controlado (`Box<T>`), ADTs Recursivos, Slices Mutables `&mut [T]` y `HashSet<T>` (`VELO-SPEC-021`)
+
+- **`Box<T>` y tipos recursivos seguros:** Propiedad única en heap (`Box::new`, `.as_ref()`, `.as_mut()`, `.set()`, `.into_inner()`, `*b` sobre `Copy`, semántica Move `E0402`) que rompe limpiamente los ciclos de recursión inline (`E0311`) para árboles AST `enum` y listas enlazadas `struct`.
+- **Slices mutables `&mut [T]`:** Vistas mutables cero-copia verificadas por límites (`v.as_mut_slice()`, `v.slice_mut(a, b)`, `ms[a..b]`, `ms[i] = val`, `ms.swap(i, j)`, `v.swap(i, j)`, `ms.as_slice()`) protegidas por exclusividad CFG/NLL (`E0401`/`E0402`/`E0403`/`E0404`) y traps deterministas `AbiStatus::IndexOutOfBounds (9)`.
+- **`HashSet<T>` determinista:** Conjunto con orden de inserción preservado y hash FNV-1a sobre `String`, los 8 tipos enteros, `Bool` y `Decimal` canónico (`1.0 == 1.00`) con `.insert()`, `.contains()`, `.remove()`, `.to_vec()` e iteración `for` (`E0313` rechaza tipos no soportados como `Float64`).
+
+```velo
+enum Expr {
+    Lit(Decimal),
+    Add(Box<Expr>, Box<Expr>),
+}
+
+fn eval(e: &Expr) -> Decimal {
+    match e {
+        Expr::Lit(v) => v,
+        Expr::Add(a, b) => eval(a.as_ref()) + eval(b.as_ref()),
+    }
+}
+
+let mut nums: Vec<Int64> = [30, 10, 20]
+let mut view = nums.as_mut_slice()
+view.swap(0, 1)
+view[2] = 25
+// Tras la liberación NLL, `nums` contiene [10, 30, 25]
+
+let mut tags = HashSet::<String>::new()
+assert(tags.insert("core"))
+assert(!tags.insert("core"))
+```
+
+---
+
+## 13. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
 
 - **Inmutabilidad por defecto:** `let` es inmutable (`E0401`); usa `let mut` para mutar.
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).

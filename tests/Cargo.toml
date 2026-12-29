@@ -84,6 +84,10 @@ path = "integration/interop_level2_and_doc_acceptance.rs"
 name = "fixed_ints_acceptance"
 path = "integration/fixed_ints_bytes_sha256_acceptance.rs"
 
+[[test]]
+name = "box_mut_slices_hashset_acceptance"
+path = "integration/box_mut_slices_hashset_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

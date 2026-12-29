@@ -240,6 +240,7 @@ pub enum TypeExprKind {
         inner: Box<TypeExpr>,
     },
     Slice(Box<TypeExpr>),
+    MutSlice(Box<TypeExpr>),
     Fn {
         params: Vec<TypeExpr>,
         return_type: Box<TypeExpr>,

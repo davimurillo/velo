@@ -10,6 +10,13 @@
 
 ## `v0.4.0-dev` (En progreso en `feature/VELO-04`)
 
+### M18 — Heap Controlado (`Box<T>`), ADTs Recursivos Seguros, Slices Mutables `&mut [T]` y `HashSet<T>` Determinista (`VELO-SPEC-021`)
+- Se añadió asignación controlada en heap con propiedad única **`Box<T>`** (`Box::new`, `.as_ref()`, `.as_mut()`, `.set()`, `.into_inner()`, `*b` sobre tipos `Copy`) en tipos, resolver, monomorfizador, semántica, VELO IR + verificador, WASM (puntero de 4 bytes en memoria lineal) y LLVM Nativo (`ptr` de 8 bytes vía `velo_abi_v0_3_alloc`).
+- Se habilitaron `enum` AST recursivos seguros (ej. `enum Expr { Lit(Decimal), Add(Box<Expr>, Box<Expr>) }`) y listas enlazadas `struct` (`Option<Box<Node>>`) manteniendo `E0311` sobre recursión inline directa y `E0312` sobre `Box<&T>`; se añadió soporte transparente de receptores `&T`/`&mut T` en IR para que `b.as_mut().method()` mute structs en heap in-place.
+- Se añadieron slices mutables cero-copia verificados por límites **`&mut [T]`** (`TypeExprKind::MutSlice`, `v.as_mut_slice()`, `v.slice_mut(a, b)`, `ms[a..b]`, `ms[i] = val`, `ms.swap(i, j)`, `v.swap(i, j)`, `ms.as_slice()`, `for x in ms`, además de soporte en `velo fmt` y `velo doc`) con trap determinista `AbiStatus::IndexOutOfBounds (9)` y procedencia transitiva de préstamos CFG/NLL (`E0401`/`E0402`/`E0403`/`E0404`).
+- Se añadió **`HashSet<T>`** determinista con orden de inserción preservado (`HashSet::<T>::new()`, `.insert() -> Bool`, `.contains() -> Bool`, `.remove() -> Bool`, `.len()`, `.is_empty()`, `.to_vec()`, `for item in &s` / `for item in s`) sobre `String`, los 8 anchos enteros, `Bool` y `Decimal` canónico (`1.0 == 1.00`), bajado limpiamente a `IrType::HashMap(T, Unit)` sin duplicar motores de hash (`E0313` en tipos inválidos como `Float64`).
+- Verificado con `AT-25a..d`, `examples/box_slices_and_hashset.velo`, `velo fmt --check` y paridad bit-a-bit WASM vs LLVM Nativo en `O0` y `O1` (**119/119** pruebas del workspace en verde, 0 advertencias de Clippy).
+
 ### M17 — Enteros de Ancho Fijo (`Int8..UInt64`), Operadores Bit a Bit, `Bytes`/UTF-8 y `std::hash` en VELO Puro (`VELO-ADR-008`, `VELO-SPEC-020`)
 - Se evolucionó aditivamente la ABI a **`VELO_ABI_V0_4` (`0x0000_0400`)** y `VELO IR v0.4.0`, conservando `AbiStatus 0..=12` y reservando `NotFound = 13`, `PermissionDenied = 14`, `OutOfMemory = 15`, `ProcessFailed = 16` e `InvalidUtf8 = 17`.
 - Se añadieron los tokens bit a bit (`^`, `~`, `<<`, `>>`), precedencia Pratt con operadores de bits más fuertes que las comparaciones, división de `>>` en genéricos anidados (`Vec<Vec<UInt8>>`) y formateo canónico en `velo-fmt` para operadores bit a bit y `~`/`&`/`|`.

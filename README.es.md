@@ -6,13 +6,13 @@
 
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
-> **Estado:** `v0.3.0` Verificado · `v0.4.0-dev` en progreso (`M17` `VERIFIED` · `M18–M21` planificados) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Estado:** `v0.3.0` Verificado · `v0.4.0-dev` en progreso (`M17–M18` `VERIFIED` · `M19–M21` planificados) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_4`).
 
 ---
 
-## Capacidades Verificadas (`v0.3.0` → `v0.4.0-dev` M17)
+## Capacidades Verificadas (`v0.3.0` → `v0.4.0-dev` M18)
 
 - **Motor Decimal Financiero Nativo (`#![no_std]`, cero `Float64`):**
   - Literales decimales exactos por defecto (`0.1 + 0.2 == 0.3` en compilación y ejecución).
@@ -54,11 +54,15 @@
 - **Enteros de Ancho Fijo, Operadores Bit a Bit, `Bytes`/UTF-8 y SHA-256 en VELO Puro (`M17`, `VELO-ADR-008`, `VELO-SPEC-020`):**
   - Ejecución completa en ambos backends de los 8 tipos enteros de ancho fijo (`Int8..Int64`, `UInt8..UInt64`) con overflow verificado (`AbiStatus::Overflow (1)`), operadores bit a bit (`&`, `|`, `^`, `~`, `<<`, `>>` con desambiguación limpia frente a genéricos anidados como `Vec<Vec<UInt8>>`), operaciones modulares explícitas (`.wrapping_add/sub/mul`, `.rotate_left/right`) y conversiones explícitas sin pérdida silenciosa (`from_*`, `try_from_* -> Result`, `.wrapping_to_*`).
   - Buffers contiguos de 1 byte por elemento `Bytes` (`Vec<UInt8>`), `String::as_bytes()`, `String::byte_at()` en O(1), `String::from_utf8()` con validación estricta RFC 3629 (`AbiStatus::InvalidUtf8 (17)`) y módulo [`std::hash`](standard_library/core/hash.velo) (`sha256_bytes`, `sha256_hex`, `bytes_to_hex`) verificado contra vectores oficiales NIST FIPS 180-4.
+- **Heap Controlado (`Box<T>`), ADTs Recursivos, Slices Mutables `&mut [T]` y `HashSet<T>` (`M18`, `VELO-SPEC-021`):**
+  - Propiedad única en heap `Box<T>` (`Box::new`, `.as_ref()`, `.as_mut()`, `.set()`, `.into_inner()`, `*b` sobre `Copy`, semántica Move `E0402`, `E0312` sobre `Box<&T>`) habilitando `enum` AST y listas enlazadas `struct` recursivos seguros sin relajar `E0311` sobre recursión inline directa.
+  - Slices mutables cero-copia verificados por límites `&mut [T]` (`v.as_mut_slice()`, `v.slice_mut(a, b)`, `ms[a..b]`, `ms[i] = val`, `ms.swap(i, j)`, `v.swap(i, j)`, `ms.as_slice()`) con trap determinista `AbiStatus::IndexOutOfBounds (9)` y exclusividad verificada por CFG/NLL (`E0401`/`E0402`/`E0403`/`E0404`).
+  - `HashSet<T>` determinista con orden de inserción preservado (`String`, los 8 tipos enteros, `Bool` y `Decimal` canónico `1.0 == 1.00`; `E0313` para tipos no soportados) con `.insert()`, `.contains()`, `.remove()`, `.len()`, `.is_empty()`, `.to_vec()` e iteración `for`.
 - **Toolchain Integrado (`velo`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [ruta] [-o <salida.md>]`** (extrae comentarios `///`, `#[repr(C)]`, genéricos/bounds, variantes, `extern "C"`, métodos `impl` y `effects`), `lock [--check]` y `doctor`.
 - **Doble Backend Oficial con Paridad Bit-a-Bit:**
   - `wasm32-wasi` *(por defecto)*: binarios `.wasm` standalone de ~9 KB ejecutados en el sandbox *Default Deny* de Wasmtime, con exportación automática de `pub fn` / `pub extern "C" fn` e importaciones de host `"env"` para navegador y Node.js (ver [`examples/web/`](examples/web/index.html) y [`examples/interop/`](examples/interop/level2_exports.velo)).
   - `native` (`--target native`): LLVM IR enlazada estáticamente con `velo-rt-ffi` (`VELO_ABI_V0_4` `0x0000_0400` sobre `#![no_std]` `velo-rt-decimal`).
-- **Cero dependencias externas de terceros** en los 25 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **115/115** pruebas en verde, 0 advertencias de Clippy).
+- **Cero dependencias externas de terceros** en los 25 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **119/119** pruebas en verde, 0 advertencias de Clippy).
 
 ---
 
@@ -93,6 +97,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run examples/hashmap_and_text.velo
 ./target/debug/velo run examples/structured_concurrency.velo
 ./target/debug/velo run examples/bytes_and_sha256.velo
+./target/debug/velo run examples/box_slices_and_hashset.velo
 
 # Ejecutar los mismos programas en binario nativo vía LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
@@ -104,6 +109,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native examples/hashmap_and_text.velo
 ./target/debug/velo run --target native examples/structured_concurrency.velo
 ./target/debug/velo run --target native examples/bytes_and_sha256.velo
+./target/debug/velo run --target native examples/box_slices_and_hashset.velo
 
 # Interoperabilidad Nivel 1 y Nivel 2 C-ABI y WebAssembly (`M11`, `M16`)
 ./target/debug/velo run --target native --profile systems \

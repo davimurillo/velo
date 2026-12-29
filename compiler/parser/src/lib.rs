@@ -966,22 +966,26 @@ impl<'a> Parser<'a> {
         match self.peek_kind().clone() {
             TokenKind::Amp => {
                 let start = self.bump().span;
-                if *self.peek_kind() == TokenKind::LBracket {
-                    self.bump(); // '['
-                    let elem = self.parse_type_expr()?;
-                    let end = self.expect(TokenKind::RBracket, "`]`")?;
-                    return Some(TypeExpr {
-                        id: self.alloc_id(),
-                        kind: TypeExprKind::Slice(Box::new(elem)),
-                        span: start.merge(end),
-                    });
-                }
                 let mutable = if *self.peek_kind() == TokenKind::KwMut {
                     self.bump();
                     true
                 } else {
                     false
                 };
+                if *self.peek_kind() == TokenKind::LBracket {
+                    self.bump(); // '['
+                    let elem = self.parse_type_expr()?;
+                    let end = self.expect(TokenKind::RBracket, "`]`")?;
+                    return Some(TypeExpr {
+                        id: self.alloc_id(),
+                        kind: if mutable {
+                            TypeExprKind::MutSlice(Box::new(elem))
+                        } else {
+                            TypeExprKind::Slice(Box::new(elem))
+                        },
+                        span: start.merge(end),
+                    });
+                }
                 let inner = self.parse_type_expr()?;
                 let span = start.merge(inner.span);
                 Some(TypeExpr {
