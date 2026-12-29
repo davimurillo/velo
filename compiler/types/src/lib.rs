@@ -34,17 +34,99 @@ impl IntType {
         matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
     }
 
-    pub const fn fits_i128(self, value: i128) -> bool {
+    pub const fn bits(self) -> u32 {
         match self {
-            Self::I8 => value >= i8::MIN as i128 && value <= i8::MAX as i128,
-            Self::I16 => value >= i16::MIN as i128 && value <= i16::MAX as i128,
-            Self::I32 => value >= i32::MIN as i128 && value <= i32::MAX as i128,
-            Self::I64 => value >= i64::MIN as i128 && value <= i64::MAX as i128,
-            Self::U8 => value >= 0 && value <= u8::MAX as i128,
-            Self::U16 => value >= 0 && value <= u16::MAX as i128,
-            Self::U32 => value >= 0 && value <= u32::MAX as i128,
-            Self::U64 => value >= 0 && value <= u64::MAX as i128,
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 => 32,
+            Self::I64 | Self::U64 => 64,
         }
+    }
+
+    pub const fn byte_size(self) -> u32 {
+        self.bits() / 8
+    }
+
+    pub const fn suffix_str(self) -> &'static str {
+        match self {
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+        }
+    }
+
+    pub fn from_suffix_str(s: &str) -> Option<Self> {
+        match s {
+            "i8" => Some(Self::I8),
+            "i16" => Some(Self::I16),
+            "i32" => Some(Self::I32),
+            "i64" => Some(Self::I64),
+            "u8" => Some(Self::U8),
+            "u16" => Some(Self::U16),
+            "u32" => Some(Self::U32),
+            "u64" => Some(Self::U64),
+            _ => None,
+        }
+    }
+
+    pub fn from_type_name(s: &str) -> Option<Self> {
+        match s {
+            "Int8" => Some(Self::I8),
+            "Int16" => Some(Self::I16),
+            "Int32" => Some(Self::I32),
+            "Int64" => Some(Self::I64),
+            "UInt8" => Some(Self::U8),
+            "UInt16" => Some(Self::U16),
+            "UInt32" => Some(Self::U32),
+            "UInt64" => Some(Self::U64),
+            _ => None,
+        }
+    }
+
+    pub const fn min_i128(self) -> i128 {
+        match self {
+            Self::I8 => i8::MIN as i128,
+            Self::I16 => i16::MIN as i128,
+            Self::I32 => i32::MIN as i128,
+            Self::I64 => i64::MIN as i128,
+            Self::U8 | Self::U16 | Self::U32 | Self::U64 => 0,
+        }
+    }
+
+    pub const fn max_i128(self) -> i128 {
+        match self {
+            Self::I8 => i8::MAX as i128,
+            Self::I16 => i16::MAX as i128,
+            Self::I32 => i32::MAX as i128,
+            Self::I64 => i64::MAX as i128,
+            Self::U8 => u8::MAX as i128,
+            Self::U16 => u16::MAX as i128,
+            Self::U32 => u32::MAX as i128,
+            Self::U64 => u64::MAX as i128,
+        }
+    }
+
+    /// Returns `true` iff every value representable in `src` fits in `self` with zero loss.
+    pub const fn can_widen_losslessly_from(self, src: Self) -> bool {
+        src.min_i128() >= self.min_i128() && src.max_i128() <= self.max_i128()
+    }
+
+    pub const fn mask_u64(self) -> u64 {
+        match self {
+            Self::I8 | Self::U8 => 0xFF,
+            Self::I16 | Self::U16 => 0xFFFF,
+            Self::I32 | Self::U32 => 0xFFFF_FFFF,
+            Self::I64 | Self::U64 => u64::MAX,
+        }
+    }
+
+    pub const fn fits_i128(self, value: i128) -> bool {
+        value >= self.min_i128() && value <= self.max_i128()
     }
 }
 

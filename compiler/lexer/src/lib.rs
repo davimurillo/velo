@@ -84,6 +84,10 @@ pub enum TokenKind {
     AmpAmp,
     PipePipe,
     Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
     Bang,
     Eq,
     Arrow,
@@ -590,22 +594,30 @@ impl<'a> Lexer<'a> {
                     TokenKind::Bang
                 }
             }
-            b'<' => {
-                if self.peek() == Some(b'=') {
+            b'^' => TokenKind::Caret,
+            b'~' => TokenKind::Tilde,
+            b'<' => match self.peek() {
+                Some(b'=') => {
                     self.pos += 1;
                     TokenKind::LtEq
-                } else {
-                    TokenKind::Lt
                 }
-            }
-            b'>' => {
-                if self.peek() == Some(b'=') {
+                Some(b'<') => {
+                    self.pos += 1;
+                    TokenKind::Shl
+                }
+                _ => TokenKind::Lt,
+            },
+            b'>' => match self.peek() {
+                Some(b'=') => {
                     self.pos += 1;
                     TokenKind::GtEq
-                } else {
-                    TokenKind::Gt
                 }
-            }
+                Some(b'>') => {
+                    self.pos += 1;
+                    TokenKind::Shr
+                }
+                _ => TokenKind::Gt,
+            },
             b'&' => {
                 if self.peek() == Some(b'&') {
                     self.pos += 1;

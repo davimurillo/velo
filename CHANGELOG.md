@@ -8,6 +8,18 @@
 
 ---
 
+## `v0.4.0-dev` (In Progress on `feature/VELO-04`)
+
+### M17 — Fixed-Width Integers (`Int8..UInt64`), Bitwise Ops, `Bytes`/UTF-8 & Pure-VELO `std::hash` (`VELO-ADR-008`, `VELO-SPEC-020`)
+- Evolved runtime ABI additively to **`VELO_ABI_V0_4` (`0x0000_0400`)** and `VELO IR v0.4.0`, preserving `AbiStatus 0..=12` and reserving `NotFound = 13`, `PermissionDenied = 14`, `OutOfMemory = 15`, `ProcessFailed = 16`, and `InvalidUtf8 = 17`.
+- Added bitwise tokens (`^`, `~`, `<<`, `>>`), Pratt precedence binding bitwise ops tighter than comparisons, `>>` splitting in nested generic type lists (`Vec<Vec<UInt8>>`), and canonical `velo-fmt` support for bitwise operators and unary `~`/`&`/`|`.
+- Implemented all 8 fixed-width integer types (`Int8..Int64`, `UInt8..UInt64`) across semantic, IR + verifier, exact width-guarded optimizer, WASM (1/2/4/8-byte loads/stores + canonical `i64` SSA + checked overflow), and LLVM Native (`i8`/`i16`/`i32`/`i64` + `@llvm.{s,u}{add,sub,mul}.with.overflow`), including signed minimum literals (`-128i8`, etc.), unsigned `print` (`UInt64::MAX`), and `HashMap` integer keys of any width.
+- Added explicit zero-silent-loss integer conversions (`Dst::from_<src>` lossless widening, `Dst::try_from_<src> -> Result<Dst, Error>` range-checked, `.wrapping_to_<dst>()` explicit modular truncation) plus `.wrapping_add/sub/mul` and `.rotate_left/right`.
+- Added contiguous 1-byte `Bytes` (`Vec<UInt8>`), `Bytes::new()`, `String::as_bytes()`, O(1) `String::byte_at()`, strict RFC 3629 `String::from_utf8()` (`AbiStatus::InvalidUtf8 = 17`), and pure-VELO `standard_library/core/hash.velo` (`std::hash`: FIPS 180-4 SHA-256 `sha256_bytes`, `sha256_hex`, `bytes_to_hex`).
+- Verified with `AT-24a..d`, `examples/bytes_and_sha256.velo`, official NIST SHA-256 test vectors, and bit-for-bit WASM vs LLVM Native parity at `O0` and `O1` (**115/115** workspace tests passing, 0 Clippy warnings).
+
+---
+
 ## `v0.3.0` (Verified — Milestones M12–M16)
 
 ### M16 — Level-2 Universal Interop (`VeloDecimal` 128-bit, `#[repr(C)]`), `velo doc` & `v0.3.0` Release (`VELO-SPEC-019`)

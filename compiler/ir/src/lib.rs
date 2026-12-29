@@ -9,9 +9,9 @@ use velo_rt_abi::AbiStatus;
 use velo_rt_decimal::{Decimal, RoundingMode};
 use velo_semantic::CheckedProgram;
 use velo_span::Span;
-use velo_types::{MethodReceiver, Type};
+use velo_types::{IntType, MethodReceiver, Type};
 
-pub const VELO_IR_VERSION: (u16, u16, u16) = (0, 3, 0);
+pub const VELO_IR_VERSION: (u16, u16, u16) = (0, 4, 0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FuncId(pub u32);
@@ -42,7 +42,14 @@ pub struct StringId(pub u32);
 pub enum IrType {
     Unit,
     Bool,
+    I8,
+    I16,
+    I32,
     I64,
+    U8,
+    U16,
+    U32,
+    U64,
     Decimal,
     DecimalFixed { precision: u8, scale: u8 },
     F64,
@@ -99,6 +106,49 @@ pub struct IrEnumDef {
 }
 
 impl IrType {
+    pub fn from_int_type(it: IntType) -> Self {
+        match it {
+            IntType::I8 => Self::I8,
+            IntType::I16 => Self::I16,
+            IntType::I32 => Self::I32,
+            IntType::I64 => Self::I64,
+            IntType::U8 => Self::U8,
+            IntType::U16 => Self::U16,
+            IntType::U32 => Self::U32,
+            IntType::U64 => Self::U64,
+        }
+    }
+
+    pub fn int_type(&self) -> Option<IntType> {
+        match self {
+            Self::I8 => Some(IntType::I8),
+            Self::I16 => Some(IntType::I16),
+            Self::I32 => Some(IntType::I32),
+            Self::I64 => Some(IntType::I64),
+            Self::U8 => Some(IntType::U8),
+            Self::U16 => Some(IntType::U16),
+            Self::U32 => Some(IntType::U32),
+            Self::U64 => Some(IntType::U64),
+            _ => None,
+        }
+    }
+
+    pub fn is_int(&self) -> bool {
+        self.int_type().is_some()
+    }
+
+    pub fn is_signed_int(&self) -> bool {
+        self.int_type().is_some_and(IntType::is_signed)
+    }
+
+    pub fn int_bits(&self) -> Option<u32> {
+        self.int_type().map(IntType::bits)
+    }
+
+    pub fn int_byte_size(&self) -> Option<u32> {
+        self.int_type().map(IntType::byte_size)
+    }
+
     pub fn from_velo_type(
         ty: &Type,
         struct_ids: &HashMap<String, StructId>,
@@ -107,7 +157,7 @@ impl IrType {
         match ty {
             Type::Unit | Type::Never | Type::Poison => Self::Unit,
             Type::Bool => Self::Bool,
-            Type::Int(_) => Self::I64,
+            Type::Int(it) => Self::from_int_type(*it),
             Type::Decimal | Type::BigDecimal | Type::Percentage => Self::Decimal,
             Type::DecimalFixed { precision, scale } => Self::DecimalFixed {
                 precision: *precision,
@@ -206,7 +256,14 @@ impl IrType {
     pub fn hash_key_kind(&self) -> Option<u32> {
         match self {
             Self::String => Some(0),
-            Self::I64 => Some(1),
+            Self::I8
+            | Self::I16
+            | Self::I32
+            | Self::I64
+            | Self::U8
+            | Self::U16
+            | Self::U32
+            | Self::U64 => Some(1),
             Self::Bool => Some(2),
             Self::Decimal | Self::DecimalFixed { .. } => Some(3),
             Self::Ref { inner, .. } => inner.hash_key_kind(),
@@ -231,7 +288,14 @@ impl IrType {
         match self {
             Self::Unit
             | Self::Bool
+            | Self::I8
+            | Self::I16
+            | Self::I32
             | Self::I64
+            | Self::U8
+            | Self::U16
+            | Self::U32
+            | Self::U64
             | Self::Decimal
             | Self::DecimalFixed { .. }
             | Self::F64
@@ -263,7 +327,14 @@ impl fmt::Display for IrType {
         match self {
             Self::Unit => f.write_str("unit"),
             Self::Bool => f.write_str("bool"),
+            Self::I8 => f.write_str("i8"),
+            Self::I16 => f.write_str("i16"),
+            Self::I32 => f.write_str("i32"),
             Self::I64 => f.write_str("i64"),
+            Self::U8 => f.write_str("u8"),
+            Self::U16 => f.write_str("u16"),
+            Self::U32 => f.write_str("u32"),
+            Self::U64 => f.write_str("u64"),
             Self::Decimal => f.write_str("dec128"),
             Self::DecimalFixed { precision, scale } => write!(f, "dec<{precision},{scale}>"),
             Self::F64 => f.write_str("f64"),
@@ -362,7 +433,14 @@ impl IrModule {
         match ty {
             IrType::Unit
             | IrType::Bool
+            | IrType::I8
+            | IrType::I16
+            | IrType::I32
             | IrType::I64
+            | IrType::U8
+            | IrType::U16
+            | IrType::U32
+            | IrType::U64
             | IrType::Decimal
             | IrType::DecimalFixed { .. }
             | IrType::F64
@@ -503,6 +581,27 @@ pub enum InstKind {
     IntRem(ValueId, ValueId),
     IntNeg(ValueId),
     IntCmp(CmpOp, ValueId, ValueId),
+    IntBitAnd(ValueId, ValueId),
+    IntBitOr(ValueId, ValueId),
+    IntBitXor(ValueId, ValueId),
+    IntBitNot(ValueId),
+    IntShl(ValueId, ValueId),
+    IntShr(ValueId, ValueId),
+    IntWrapAdd(ValueId, ValueId),
+    IntWrapSub(ValueId, ValueId),
+    IntWrapMul(ValueId, ValueId),
+    IntRotL(ValueId, ValueId),
+    IntRotR(ValueId, ValueId),
+    IntCast {
+        src: ValueId,
+        src_ty: IrType,
+        dst_ty: IrType,
+    },
+    IntTryCast {
+        src: ValueId,
+        src_ty: IrType,
+        dst_ty: IrType,
+    },
 
     DecAdd(ValueId, ValueId),
     DecSub(ValueId, ValueId),
@@ -545,6 +644,12 @@ pub enum InstKind {
     StrSplit {
         str_val: ValueId,
         sep: ValueId,
+    },
+    StrAsBytes(ValueId),
+    StrFromUtf8(ValueId),
+    StrByteAt {
+        str_val: ValueId,
+        index: ValueId,
     },
     DecParse(ValueId),
     Int64Parse(ValueId),
@@ -1596,8 +1701,9 @@ impl<'a> FnLowerer<'a> {
                 ast::Literal::Unit => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                 ast::Literal::Bool(b) => self.emit(IrType::Bool, InstKind::ConstBool(*b), expr.span),
                 ast::Literal::Int { raw, radix, .. } => {
-                    let v = i64::from_str_radix(raw, *radix).unwrap_or(0);
-                    self.emit(IrType::I64, InstKind::ConstInt(v), expr.span)
+                    let v = i128::from_str_radix(raw, *radix).unwrap_or(0) as i64;
+                    let ty = if ir_ty.is_int() { ir_ty } else { IrType::I64 };
+                    self.emit(ty, InstKind::ConstInt(v), expr.span)
                 }
                 ast::Literal::Decimal(raw) => {
                     let d = Decimal::parse_str(raw).unwrap_or(Decimal::ZERO);
@@ -1685,6 +1791,16 @@ impl<'a> FnLowerer<'a> {
                         self.lower_expr(operand)
                     }
                     ast::UnaryOp::Neg => {
+                        if let ast::ExprKind::Literal(ast::Literal::Int { raw, radix, .. }) =
+                            &operand.kind
+                        {
+                            let v = i128::from_str_radix(raw, *radix)
+                                .ok()
+                                .and_then(i128::checked_neg)
+                                .unwrap_or(0) as i64;
+                            let ty = if ir_ty.is_int() { ir_ty } else { IrType::I64 };
+                            return self.emit(ty, InstKind::ConstInt(v), expr.span);
+                        }
                         let v = self.lower_expr(operand);
                         let op_ty = self.expr_ir_type(operand.id);
                         if op_ty.is_decimal_like() {
@@ -1692,8 +1808,13 @@ impl<'a> FnLowerer<'a> {
                         } else if op_ty == IrType::F64 {
                             self.emit(IrType::F64, InstKind::FloatNeg(v), expr.span)
                         } else {
-                            self.emit(IrType::I64, InstKind::IntNeg(v), expr.span)
+                            self.emit(op_ty, InstKind::IntNeg(v), expr.span)
                         }
+                    }
+                    ast::UnaryOp::BitNot => {
+                        let v = self.lower_expr(operand);
+                        let op_ty = self.expr_ir_type(operand.id);
+                        self.emit(op_ty, InstKind::IntBitNot(v), expr.span)
                     }
                     ast::UnaryOp::Not => {
                         let v = self.lower_expr(operand);
@@ -1845,13 +1966,22 @@ impl<'a> FnLowerer<'a> {
                     return self.emit(IrType::Bool, InstKind::IntCmp(cmp, lc, rc), expr.span);
                 }
 
-                // Integers
+                // Fixed-width integers (`Int8..Int64`, `UInt8..UInt64`)
                 match op {
-                    ast::BinaryOp::Add => self.emit(IrType::I64, InstKind::IntAdd(lv, rv), expr.span),
-                    ast::BinaryOp::Sub => self.emit(IrType::I64, InstKind::IntSub(lv, rv), expr.span),
-                    ast::BinaryOp::Mul => self.emit(IrType::I64, InstKind::IntMul(lv, rv), expr.span),
-                    ast::BinaryOp::Div => self.emit(IrType::I64, InstKind::IntDiv(lv, rv), expr.span),
-                    ast::BinaryOp::Rem => self.emit(IrType::I64, InstKind::IntRem(lv, rv), expr.span),
+                    ast::BinaryOp::Add => self.emit(op_ty, InstKind::IntAdd(lv, rv), expr.span),
+                    ast::BinaryOp::Sub => self.emit(op_ty, InstKind::IntSub(lv, rv), expr.span),
+                    ast::BinaryOp::Mul => self.emit(op_ty, InstKind::IntMul(lv, rv), expr.span),
+                    ast::BinaryOp::Div => self.emit(op_ty, InstKind::IntDiv(lv, rv), expr.span),
+                    ast::BinaryOp::Rem => self.emit(op_ty, InstKind::IntRem(lv, rv), expr.span),
+                    ast::BinaryOp::BitAnd => {
+                        self.emit(op_ty, InstKind::IntBitAnd(lv, rv), expr.span)
+                    }
+                    ast::BinaryOp::BitOr => self.emit(op_ty, InstKind::IntBitOr(lv, rv), expr.span),
+                    ast::BinaryOp::BitXor => {
+                        self.emit(op_ty, InstKind::IntBitXor(lv, rv), expr.span)
+                    }
+                    ast::BinaryOp::Shl => self.emit(op_ty, InstKind::IntShl(lv, rv), expr.span),
+                    ast::BinaryOp::Shr => self.emit(op_ty, InstKind::IntShr(lv, rv), expr.span),
                     _ => {
                         let cmp = map_cmp(*op).unwrap_or(CmpOp::Eq);
                         self.emit(IrType::Bool, InstKind::IntCmp(cmp, lv, rv), expr.span)
@@ -1904,7 +2034,7 @@ impl<'a> FnLowerer<'a> {
                                 let v = arg_vals[0];
                                 return match printable_ty {
                                     IrType::String => self.emit(IrType::Unit, InstKind::PrintStr(v), expr.span),
-                                    IrType::I64 => self.emit(IrType::Unit, InstKind::PrintInt(v), expr.span),
+                                    t if t.is_int() => self.emit(IrType::Unit, InstKind::PrintInt(v), expr.span),
                                     IrType::Bool => self.emit(IrType::Unit, InstKind::PrintBool(v), expr.span),
                                     IrType::Decimal | IrType::DecimalFixed { .. } => {
                                         self.emit(IrType::Unit, InstKind::PrintDec(v), expr.span)
@@ -1960,8 +2090,56 @@ impl<'a> FnLowerer<'a> {
                                     expr.span,
                                 );
                             }
-                            ("Vec", "new") => {
+                            ("Vec", "new") | ("Bytes", "new") => {
                                 return self.emit(ir_ty, InstKind::VecNew(Vec::new()), expr.span);
+                            }
+                            ("String", "from_utf8") => {
+                                return self.emit(ir_ty, InstKind::StrFromUtf8(arg_vals[0]), expr.span);
+                            }
+                            (ty_name, fn_name) if IntType::from_type_name(ty_name).is_some() => {
+                                let dst_it = IntType::from_type_name(ty_name).unwrap();
+                                let dst_ty = IrType::from_int_type(dst_it);
+                                if let Some(src_suf) = fn_name.strip_prefix("from_")
+                                    && let Some(src_it) = IntType::from_suffix_str(src_suf)
+                                {
+                                    let src_ty = IrType::from_int_type(src_it);
+                                    return self.emit(
+                                        dst_ty.clone(),
+                                        InstKind::IntCast {
+                                            src: arg_vals[0],
+                                            src_ty,
+                                            dst_ty,
+                                        },
+                                        expr.span,
+                                    );
+                                }
+                                if let Some(src_suf) = fn_name.strip_prefix("try_from_")
+                                    && let Some(src_it) = IntType::from_suffix_str(src_suf)
+                                {
+                                    let src_ty = IrType::from_int_type(src_it);
+                                    return self.emit(
+                                        ir_ty,
+                                        InstKind::IntTryCast {
+                                            src: arg_vals[0],
+                                            src_ty,
+                                            dst_ty,
+                                        },
+                                        expr.span,
+                                    );
+                                }
+                                if let Some((canonical, _)) =
+                                    self.checked.resolved_methods.get(&expr.id)
+                                    && let Some(&fid) = self.fn_ids.get(canonical)
+                                {
+                                    return self.emit(
+                                        ir_ty,
+                                        InstKind::Call {
+                                            callee: fid,
+                                            args: arg_vals,
+                                        },
+                                        expr.span,
+                                    );
+                                }
                             }
                             ("HashMap", "new") => {
                                 return self.emit(ir_ty, InstKind::MapNew, expr.span);
@@ -2842,7 +3020,73 @@ impl<'a> FnLowerer<'a> {
                                     expr.span,
                                 )
                             }
+                            "as_bytes" => {
+                                self.emit(ir_ty, InstKind::StrAsBytes(s_ref), expr.span)
+                            }
+                            "byte_at" => {
+                                let idx_v = self.lower_expr(&args[0]);
+                                self.emit(
+                                    ir_ty,
+                                    InstKind::StrByteAt {
+                                        str_val: s_ref,
+                                        index: idx_v,
+                                    },
+                                    expr.span,
+                                )
+                            }
                             _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::Int(src_it)) => {
+                        let recv_v = self.lower_expr(receiver);
+                        let src_ty = IrType::from_int_type(src_it);
+                        let arg_vals: Vec<ValueId> =
+                            args.iter().map(|a| self.lower_expr(a)).collect();
+                        let mname = method.name.as_str();
+                        return match mname {
+                            "wrapping_add" => self.emit(
+                                src_ty,
+                                InstKind::IntWrapAdd(recv_v, arg_vals[0]),
+                                expr.span,
+                            ),
+                            "wrapping_sub" => self.emit(
+                                src_ty,
+                                InstKind::IntWrapSub(recv_v, arg_vals[0]),
+                                expr.span,
+                            ),
+                            "wrapping_mul" => self.emit(
+                                src_ty,
+                                InstKind::IntWrapMul(recv_v, arg_vals[0]),
+                                expr.span,
+                            ),
+                            "rotate_left" => self.emit(
+                                src_ty,
+                                InstKind::IntRotL(recv_v, arg_vals[0]),
+                                expr.span,
+                            ),
+                            "rotate_right" => self.emit(
+                                src_ty,
+                                InstKind::IntRotR(recv_v, arg_vals[0]),
+                                expr.span,
+                            ),
+                            _ => {
+                                if let Some(dst_suf) = mname.strip_prefix("wrapping_to_")
+                                    && let Some(dst_it) = IntType::from_suffix_str(dst_suf)
+                                {
+                                    let dst_ty = IrType::from_int_type(dst_it);
+                                    self.emit(
+                                        dst_ty.clone(),
+                                        InstKind::IntCast {
+                                            src: recv_v,
+                                            src_ty,
+                                            dst_ty,
+                                        },
+                                        expr.span,
+                                    )
+                                } else {
+                                    self.emit(IrType::Unit, InstKind::ConstUnit, expr.span)
+                                }
+                            }
                         };
                     }
                     Some(Type::Percentage) => {
@@ -4370,7 +4614,12 @@ impl<'a> FnLowerer<'a> {
                         self.emit(IrType::Bool, InstKind::BoolEq(scrut_val, cb), arm.pattern.span)
                     }
                     ast::PatternKind::Int(n) => {
-                        let cn = self.emit(IrType::I64, InstKind::ConstInt(*n), arm.pattern.span);
+                        let pat_ty = if deref_scrut_ty.is_int() {
+                            deref_scrut_ty.clone()
+                        } else {
+                            IrType::I64
+                        };
+                        let cn = self.emit(pat_ty, InstKind::ConstInt(*n), arm.pattern.span);
                         self.emit(
                             IrType::Bool,
                             InstKind::IntCmp(CmpOp::Eq, scrut_val, cn),
@@ -5061,6 +5310,7 @@ fn verify_inst(
         | InstKind::StrTrim(s)
         | InstKind::StrToUpper(s)
         | InstKind::StrToLower(s)
+        | InstKind::StrAsBytes(s)
         | InstKind::DecParse(s)
         | InstKind::Int64Parse(s) => {
             if let Some(t) = require_val(func, *s, val_types, errors) {
@@ -5072,6 +5322,42 @@ fn verify_inst(
                     errors.push(IrVerifyError {
                         function: func.name.clone(),
                         message: format!("string/parse op expected `str` or `&str`, found `{t}`"),
+                    });
+                }
+            }
+        }
+        InstKind::StrByteAt { str_val, index } => {
+            if let Some(t) = require_val(func, *str_val, val_types, errors) {
+                let dt = match t {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if *dt != IrType::String {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("str_byte_at expected `str` or `&str`, found `{t}`"),
+                    });
+                }
+            }
+            if let Some(it) = require_val(func, *index, val_types, errors)
+                && *it != IrType::I64
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("str_byte_at index expected `i64`, found `{it}`"),
+                });
+            }
+        }
+        InstKind::StrFromUtf8(bytes_v) => {
+            if let Some(t) = require_val(func, *bytes_v, val_types, errors) {
+                let dt = match t {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if *dt != IrType::Vec(Box::new(IrType::U8)) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("str_from_utf8 expected `vec<u8>`, found `{t}`"),
                     });
                 }
             }
@@ -5522,21 +5808,93 @@ fn verify_inst(
         | InstKind::IntMul(a, b)
         | InstKind::IntDiv(a, b)
         | InstKind::IntRem(a, b)
+        | InstKind::IntBitAnd(a, b)
+        | InstKind::IntBitOr(a, b)
+        | InstKind::IntBitXor(a, b)
+        | InstKind::IntWrapAdd(a, b)
+        | InstKind::IntWrapSub(a, b)
+        | InstKind::IntWrapMul(a, b)
         | InstKind::IntCmp(_, a, b) => {
-            if let Some(ta) = require_val(func, *a, val_types, errors)
-                && *ta != IrType::I64
+            let ta = require_val(func, *a, val_types, errors).cloned();
+            let tb = require_val(func, *b, val_types, errors).cloned();
+            if let Some(ta) = &ta
+                && !ta.is_int()
             {
                 errors.push(IrVerifyError {
                     function: func.name.clone(),
-                    message: format!("int instruction received `{ta}`, expected `i64`"),
+                    message: format!("int instruction received non-int `{ta}`"),
+                });
+            }
+            if let Some(tb) = &tb
+                && !tb.is_int()
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("int instruction received non-int `{tb}`"),
+                });
+            }
+            if let (Some(ta), Some(tb)) = (ta, tb)
+                && ta != tb
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("int instruction type mismatch: `{ta}` vs `{tb}`"),
+                });
+            }
+        }
+        InstKind::IntShl(a, b)
+        | InstKind::IntShr(a, b)
+        | InstKind::IntRotL(a, b)
+        | InstKind::IntRotR(a, b) => {
+            if let Some(ta) = require_val(func, *a, val_types, errors)
+                && !ta.is_int()
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("shift/rotate instruction received non-int lhs `{ta}`"),
                 });
             }
             if let Some(tb) = require_val(func, *b, val_types, errors)
-                && *tb != IrType::I64
+                && *tb != IrType::U32
             {
                 errors.push(IrVerifyError {
                     function: func.name.clone(),
-                    message: format!("int instruction received `{tb}`, expected `i64`"),
+                    message: format!("shift/rotate rhs expected `u32`, found `{tb}`"),
+                });
+            }
+        }
+        InstKind::IntNeg(a) | InstKind::IntBitNot(a) => {
+            if let Some(ta) = require_val(func, *a, val_types, errors)
+                && !ta.is_int()
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("unary int instruction received non-int `{ta}`"),
+                });
+            }
+        }
+        InstKind::IntCast {
+            src,
+            src_ty,
+            dst_ty,
+        }
+        | InstKind::IntTryCast {
+            src,
+            src_ty,
+            dst_ty,
+        } => {
+            if !src_ty.is_int() || !dst_ty.is_int() {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("int cast requires integer types, got `{src_ty}` -> `{dst_ty}`"),
+                });
+            }
+            if let Some(ta) = require_val(func, *src, val_types, errors)
+                && ta != src_ty
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("int cast src mismatch: expected `{src_ty}`, found `{ta}`"),
                 });
             }
         }

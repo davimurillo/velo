@@ -8,6 +8,18 @@
 
 ---
 
+## `v0.4.0-dev` (En progreso en `feature/VELO-04`)
+
+### M17 — Enteros de Ancho Fijo (`Int8..UInt64`), Operadores Bit a Bit, `Bytes`/UTF-8 y `std::hash` en VELO Puro (`VELO-ADR-008`, `VELO-SPEC-020`)
+- Se evolucionó aditivamente la ABI a **`VELO_ABI_V0_4` (`0x0000_0400`)** y `VELO IR v0.4.0`, conservando `AbiStatus 0..=12` y reservando `NotFound = 13`, `PermissionDenied = 14`, `OutOfMemory = 15`, `ProcessFailed = 16` e `InvalidUtf8 = 17`.
+- Se añadieron los tokens bit a bit (`^`, `~`, `<<`, `>>`), precedencia Pratt con operadores de bits más fuertes que las comparaciones, división de `>>` en genéricos anidados (`Vec<Vec<UInt8>>`) y formateo canónico en `velo-fmt` para operadores bit a bit y `~`/`&`/`|`.
+- Se implementaron de extremo a extremo los 8 tipos enteros de ancho fijo (`Int8..Int64`, `UInt8..UInt64`) en semántica, IR + verificador, optimizador exacto, WASM (cargas/almacenamientos de 1/2/4/8 bytes + SSA `i64` canónico + overflow verificado) y LLVM Nativo (`i8`/`i16`/`i32`/`i64` + `@llvm.{s,u}{add,sub,mul}.with.overflow`), incluyendo mínimos con signo (`-128i8`), `print` sin signo (`UInt64::MAX`) y claves `HashMap` de cualquier ancho entero.
+- Se implementaron conversiones explícitas sin pérdida silenciosa (`Dst::from_<src>` sin pérdida, `Dst::try_from_<src> -> Result<Dst, Error>` verificada, `.wrapping_to_<dst>()` truncamiento modular explícito), además de `.wrapping_add/sub/mul` y `.rotate_left/right`.
+- Se añadieron `Bytes` contiguo de 1 byte (`Vec<UInt8>`), `Bytes::new()`, `String::as_bytes()`, `String::byte_at()` en O(1), `String::from_utf8()` con validación estricta RFC 3629 (`AbiStatus::InvalidUtf8 = 17`) y el módulo en VELO puro `standard_library/core/hash.velo` (`std::hash`: SHA-256 FIPS 180-4 `sha256_bytes`, `sha256_hex`, `bytes_to_hex`).
+- Verificado con `AT-24a..d`, `examples/bytes_and_sha256.velo`, vectores oficiales NIST SHA-256 y paridad bit-a-bit WASM vs LLVM Nativo en `O0` y `O1` (**115/115** pruebas del workspace en verde, 0 advertencias de Clippy).
+
+---
+
 ## `v0.3.0` (Verificado — Hitos M12–M16)
 
 ### M16 — Interoperabilidad Nivel 2 (`VeloDecimal` 128-bit, `#[repr(C)]`), `velo doc` y Cierre `v0.3.0` (`VELO-SPEC-019`)

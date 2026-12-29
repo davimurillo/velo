@@ -1,0 +1,38 @@
+// VELO M17 Reference Example (`VELO-SPEC-020`):
+// Fixed-width integers (`Int8..UInt64`), bitwise ops, safe explicit conversions,
+// UTF-8 `Bytes` validation, and pure-VELO FIPS 180-4 SHA-256 (`std::hash`).
+
+import std::hash { sha256_hex, bytes_to_hex }
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let mask: UInt32 = 0xFF00_00FFu32
+    let shifted = (mask >> 24) & 0xFFu32
+    assert(shifted == 0xFFu32)
+
+    let rotated = 0x1234_5678u32.rotate_left(8)
+    assert(rotated == 0x3456_7812u32)
+
+    // Safe explicit conversions: lossless widening vs fallible narrowing
+    let wide = UInt64::from_u32(rotated)
+    let narrow_ok = UInt8::try_from_u32(255u32)?
+    let narrow_err = UInt8::try_from_u32(256u32)
+    assert(narrow_ok == 255u8)
+    assert(narrow_err.is_err())
+
+    // Nested generics `Vec<Vec<UInt8>>` coexist cleanly with `>>`
+    let mut chunks: Vec<Vec<UInt8>> = Vec::<Vec<UInt8>>::new()
+    chunks.push("abc".as_bytes())
+    let restored = String::from_utf8(chunks[0])?
+    assert(restored == "abc")
+
+    let bad_utf8: Bytes = [0xFFu8, 0xFEu8]
+    let utf8_err = String::from_utf8(bad_utf8)
+    assert(utf8_err.is_err())
+
+    let digest_abc = sha256_hex(&restored)
+    assert(digest_abc == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    print(wide)
+    print(bytes_to_hex("VELO".as_bytes().as_slice()))
+    print(digest_abc)
+    return Ok(())
+}

@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
 </p>
 
-# Getting Started — VELO (`v0.3.0`)
+# Getting Started — VELO (`v0.3.0` → `v0.4.0-dev`)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`GETTING_STARTED.es.md`)](GETTING_STARTED.es.md)
 
@@ -21,7 +21,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo doctor
 ```
 
-Expected ABI reported by `velo doctor`: **`v0.3.0` (`0x00000300`)**.
+Expected ABI reported by `velo doctor`: **`v0.4.0` (`0x00000400`)**.
 
 ---
 
@@ -94,6 +94,7 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native examples/closures_and_slices.velo
 ./target/debug/velo run --target native examples/hashmap_and_text.velo
 ./target/debug/velo run --target native examples/structured_concurrency.velo
+./target/debug/velo run --target native examples/bytes_and_sha256.velo
 
 # Build a standalone native binary and inspect emitted LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
@@ -138,7 +139,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Regression Suite & Reproducible Benchmarks
 
 ```zsh
-# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, parity, and VPM test suite (111 tests)
+# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, fixed-width ints/Bytes/SHA-256, parity, and VPM test suite (115 tests)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

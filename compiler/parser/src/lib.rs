@@ -22,6 +22,7 @@ pub fn parse_with_base_id(
         pos: 0,
         next_id: base_id,
         allow_struct_lit: true,
+        pending_gt: None,
         diags,
     };
     let prog = parser.parse_program();
@@ -33,10 +34,31 @@ struct Parser<'a> {
     pos: usize,
     next_id: u32,
     allow_struct_lit: bool,
+    pending_gt: Option<Span>,
     diags: &'a mut DiagnosticBag,
 }
 
 impl<'a> Parser<'a> {
+    fn is_at_gt(&self) -> bool {
+        self.pending_gt.is_some()
+            || matches!(self.peek_kind(), TokenKind::Gt | TokenKind::Shr)
+    }
+
+    fn expect_gt(&mut self) -> Option<Span> {
+        if let Some(sp) = self.pending_gt.take() {
+            return Some(sp);
+        }
+        match self.peek_kind() {
+            TokenKind::Gt => Some(self.bump().span),
+            TokenKind::Shr => {
+                let sp = self.bump().span;
+                let mid = sp.start + 1;
+                self.pending_gt = Some(Span::new(sp.file, mid, sp.end));
+                Some(Span::new(sp.file, sp.start, mid))
+            }
+            _ => self.expect(TokenKind::Gt, "`>`"),
+        }
+    }
     fn alloc_id(&mut self) -> NodeId {
         let id = NodeId(self.next_id);
         self.next_id += 1;
@@ -455,7 +477,7 @@ impl<'a> Parser<'a> {
         }
         self.bump(); // '<'
         self.skip_newlines();
-        while !matches!(self.peek_kind(), TokenKind::Gt | TokenKind::Eof) {
+        while !self.is_at_gt() && *self.peek_kind() != TokenKind::Eof {
             match self.peek_kind().clone() {
                 TokenKind::IntLiteral { raw, radix, .. } => {
                     let s = self.bump().span;
@@ -471,14 +493,14 @@ impl<'a> Parser<'a> {
                 }
             }
             self.skip_newlines();
-            if *self.peek_kind() == TokenKind::Comma {
+            if !self.is_at_gt() && *self.peek_kind() == TokenKind::Comma {
                 self.bump();
                 self.skip_newlines();
             } else {
                 break;
             }
         }
-        let _ = self.expect(TokenKind::Gt, "`>`");
+        let _ = self.expect_gt();
         args
     }
 
@@ -489,7 +511,7 @@ impl<'a> Parser<'a> {
         }
         self.bump(); // '<'
         self.skip_newlines();
-        while !matches!(self.peek_kind(), TokenKind::Gt | TokenKind::Eof) {
+        while !self.is_at_gt() && *self.peek_kind() != TokenKind::Eof {
             if let Some(name) = self.parse_ident("type parameter") {
                 let mut end = name.span;
                 let mut bounds = Vec::new();
@@ -517,14 +539,14 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.skip_newlines();
-            if *self.peek_kind() == TokenKind::Comma {
+            if !self.is_at_gt() && *self.peek_kind() == TokenKind::Comma {
                 self.bump();
                 self.skip_newlines();
             } else {
                 break;
             }
         }
-        let _ = self.expect(TokenKind::Gt, "`>`");
+        let _ = self.expect_gt();
         params
     }
 
@@ -1043,7 +1065,7 @@ impl<'a> Parser<'a> {
                 let mut args = Vec::new();
                 if *self.peek_kind() == TokenKind::Lt {
                     self.bump();
-                    while !matches!(self.peek_kind(), TokenKind::Gt | TokenKind::Eof) {
+                    while !self.is_at_gt() && *self.peek_kind() != TokenKind::Eof {
                         match self.peek_kind().clone() {
                             TokenKind::IntLiteral { raw, radix, .. } => {
                                 let s = self.bump().span;
@@ -1055,13 +1077,13 @@ impl<'a> Parser<'a> {
                                 args.push(TypeArg::Type(t));
                             }
                         }
-                        if *self.peek_kind() == TokenKind::Comma {
+                        if !self.is_at_gt() && *self.peek_kind() == TokenKind::Comma {
                             self.bump();
                         } else {
                             break;
                         }
                     }
-                    if let Some(gt_span) = self.expect(TokenKind::Gt, "`>`") {
+                    if let Some(gt_span) = self.expect_gt() {
                         span = span.merge(gt_span);
                     }
                 }
@@ -1601,7 +1623,7 @@ impl<'a> Parser<'a> {
         match self.peek_kind().clone() {
             TokenKind::Minus => {
                 let start = self.bump().span;
-                let operand = self.parse_expr(7);
+                let operand = self.parse_expr(11);
                 let span = start.merge(operand.span);
                 Expr {
                     id: self.alloc_id(),
@@ -1614,7 +1636,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Bang => {
                 let start = self.bump().span;
-                let operand = self.parse_expr(7);
+                let operand = self.parse_expr(11);
                 let span = start.merge(operand.span);
                 Expr {
                     id: self.alloc_id(),
@@ -1625,9 +1647,22 @@ impl<'a> Parser<'a> {
                     span,
                 }
             }
+            TokenKind::Tilde => {
+                let start = self.bump().span;
+                let operand = self.parse_expr(11);
+                let span = start.merge(operand.span);
+                Expr {
+                    id: self.alloc_id(),
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::BitNot,
+                        operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
             TokenKind::Star => {
                 let start = self.bump().span;
-                let operand = self.parse_expr(7);
+                let operand = self.parse_expr(11);
                 let span = start.merge(operand.span);
                 Expr {
                     id: self.alloc_id(),
@@ -1646,7 +1681,7 @@ impl<'a> Parser<'a> {
                 } else {
                     UnaryOp::Ref
                 };
-                let operand = self.parse_expr(7);
+                let operand = self.parse_expr(11);
                 let span = start.merge(operand.span);
                 Expr {
                     id: self.alloc_id(),
@@ -1874,7 +1909,7 @@ impl<'a> Parser<'a> {
                     if *self.peek_kind() == TokenKind::Lt {
                         // Turbofish `Money::<USD>::new(...)`
                         self.bump();
-                        while !matches!(self.peek_kind(), TokenKind::Gt | TokenKind::Eof) {
+                        while !self.is_at_gt() && *self.peek_kind() != TokenKind::Eof {
                             match self.peek_kind().clone() {
                                 TokenKind::IntLiteral { raw, radix, .. } => {
                                     let s = self.bump().span;
@@ -1889,13 +1924,13 @@ impl<'a> Parser<'a> {
                                     }
                                 }
                             }
-                            if *self.peek_kind() == TokenKind::Comma {
+                            if !self.is_at_gt() && *self.peek_kind() == TokenKind::Comma {
                                 self.bump();
                             } else {
                                 break;
                             }
                         }
-                        if let Some(gt) = self.expect(TokenKind::Gt, "`>`") {
+                        if let Some(gt) = self.expect_gt() {
                             span = span.merge(gt);
                         }
                     } else if let Some(seg) = self.parse_ident("path segment") {
@@ -2356,11 +2391,16 @@ fn infix_op(kind: &TokenKind) -> Option<(BinaryOp, u8)> {
         TokenKind::LtEq => Some((BinaryOp::Le, 4)),
         TokenKind::Gt => Some((BinaryOp::Gt, 4)),
         TokenKind::GtEq => Some((BinaryOp::Ge, 4)),
-        TokenKind::Plus => Some((BinaryOp::Add, 5)),
-        TokenKind::Minus => Some((BinaryOp::Sub, 5)),
-        TokenKind::Star => Some((BinaryOp::Mul, 6)),
-        TokenKind::Slash => Some((BinaryOp::Div, 6)),
-        TokenKind::Percent => Some((BinaryOp::Rem, 6)),
+        TokenKind::Pipe => Some((BinaryOp::BitOr, 5)),
+        TokenKind::Caret => Some((BinaryOp::BitXor, 6)),
+        TokenKind::Amp => Some((BinaryOp::BitAnd, 7)),
+        TokenKind::Shl => Some((BinaryOp::Shl, 8)),
+        TokenKind::Shr => Some((BinaryOp::Shr, 8)),
+        TokenKind::Plus => Some((BinaryOp::Add, 9)),
+        TokenKind::Minus => Some((BinaryOp::Sub, 9)),
+        TokenKind::Star => Some((BinaryOp::Mul, 10)),
+        TokenKind::Slash => Some((BinaryOp::Div, 10)),
+        TokenKind::Percent => Some((BinaryOp::Rem, 10)),
         _ => None,
     }
 }

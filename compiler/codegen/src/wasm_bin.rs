@@ -175,6 +175,36 @@ impl FuncBody {
         encode_u32(offset, &mut self.code);
     }
 
+    pub fn i64_load8_s(&mut self, align: u32, offset: u32) {
+        self.code.push(0x30);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
+    pub fn i64_load8_u(&mut self, align: u32, offset: u32) {
+        self.code.push(0x31);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
+    pub fn i64_load16_s(&mut self, align: u32, offset: u32) {
+        self.code.push(0x32);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
+    pub fn i64_load16_u(&mut self, align: u32, offset: u32) {
+        self.code.push(0x33);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
+    pub fn i64_load32_s(&mut self, align: u32, offset: u32) {
+        self.code.push(0x34);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
     pub fn i64_load32_u(&mut self, align: u32, offset: u32) {
         self.code.push(0x35);
         encode_u32(align, &mut self.code);
@@ -201,6 +231,24 @@ impl FuncBody {
 
     pub fn i32_store8(&mut self, align: u32, offset: u32) {
         self.code.push(0x3A);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
+    pub fn i64_store8(&mut self, align: u32, offset: u32) {
+        self.code.push(0x3C);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
+    pub fn i64_store16(&mut self, align: u32, offset: u32) {
+        self.code.push(0x3D);
+        encode_u32(align, &mut self.code);
+        encode_u32(offset, &mut self.code);
+    }
+
+    pub fn i64_store32(&mut self, align: u32, offset: u32) {
+        self.code.push(0x3E);
         encode_u32(align, &mut self.code);
         encode_u32(offset, &mut self.code);
     }
@@ -239,6 +287,7 @@ impl FuncBody {
     pub fn i32_gt_s(&mut self) { self.code.push(0x4A); }
     pub fn i32_gt_u(&mut self) { self.code.push(0x4B); }
     pub fn i32_le_s(&mut self) { self.code.push(0x4C); }
+    pub fn i32_le_u(&mut self) { self.code.push(0x4D); }
     pub fn i32_ge_s(&mut self) { self.code.push(0x4E); }
     pub fn i32_ge_u(&mut self) { self.code.push(0x4F); }
 
@@ -276,6 +325,8 @@ impl FuncBody {
     pub fn i32_xor(&mut self) { self.code.push(0x73); }
     pub fn i32_shl(&mut self) { self.code.push(0x74); }
     pub fn i32_shr_u(&mut self) { self.code.push(0x76); }
+    pub fn i32_rotl(&mut self) { self.code.push(0x77); }
+    pub fn i32_rotr(&mut self) { self.code.push(0x78); }
 
     // i64 arithmetic
     pub fn i64_add(&mut self) { self.code.push(0x7C); }
@@ -289,7 +340,10 @@ impl FuncBody {
     pub fn i64_or(&mut self) { self.code.push(0x84); }
     pub fn i64_xor(&mut self) { self.code.push(0x85); }
     pub fn i64_shl(&mut self) { self.code.push(0x86); }
+    pub fn i64_shr_s(&mut self) { self.code.push(0x87); }
     pub fn i64_shr_u(&mut self) { self.code.push(0x88); }
+    pub fn i64_rotl(&mut self) { self.code.push(0x89); }
+    pub fn i64_rotr(&mut self) { self.code.push(0x8A); }
 
     // f64 arithmetic (used ONLY for explicit Float64, never Decimal!)
     pub fn f64_neg(&mut self) { self.code.push(0x9A); }

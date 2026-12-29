@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Recorrido del Lenguaje VELO (`v0.3.0` — Verificado hasta M16)
+# Recorrido del Lenguaje VELO (`v0.4.0-dev` — Verificado hasta M17)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 
@@ -259,7 +259,24 @@ fn run_quotes() -> Result<Decimal, Error> effects [concurrency.task] {
 
 ---
 
-## 11. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
+## 11. Enteros de Ancho Fijo, Operadores Bit a Bit, `Bytes`/UTF-8 y `std::hash` (`VELO-SPEC-020`)
+
+- **Los 8 tipos enteros de ancho fijo:** `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64` con overflow verificado (`+`, `-`, `*`, `/`, `%`, `<<`, `>>`), operadores bit a bit (`&`, `|`, `^`, `~`, `<<`, `>>` con precedencia mayor que las comparaciones), operaciones modulares explícitas (`.wrapping_add/sub/mul`, `.rotate_left/right`) y conversiones explícitas sin pérdida silenciosa (`Dst::from_<src>`, `Dst::try_from_<src> -> Result<Dst, Error>`, `.wrapping_to_<dst>()`).
+- **`Bytes` (`Vec<UInt8>`), UTF-8 estricto RFC 3629 y SHA-256 en VELO puro:**
+
+```velo
+import std::hash { sha256_hex }
+
+let raw: Bytes = "abc".as_bytes()
+let text = String::from_utf8(raw)?
+assert(sha256_hex(&text) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+let word: UInt32 = (UInt32::from_u8(0xABu8) << 8) | UInt32::from_u8(0xCDu8)
+assert(word.rotate_right(8).wrapping_to_u8() == 0xABu8)
+```
+
+---
+
+## 12. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
 
 - **Inmutabilidad por defecto:** `let` es inmutable (`E0401`); usa `let mut` para mutar.
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).

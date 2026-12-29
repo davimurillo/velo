@@ -1597,6 +1597,78 @@ impl<'a> Monomorphizer<'a> {
                                     span: expr.span,
                                 });
                             }
+                            ("Bytes", "new") => {
+                                return Some(ast::TypeExpr {
+                                    id: ast::NodeId(0),
+                                    kind: ast::TypeExprKind::Named {
+                                        path: vec![ast::Ident {
+                                            name: "Vec".to_string(),
+                                            span: expr.span,
+                                        }],
+                                        args: vec![ast::TypeArg::Type(simple_type_expr(
+                                            "UInt8", expr.span,
+                                        ))],
+                                    },
+                                    span: expr.span,
+                                });
+                            }
+                            ("String", "from_utf8") => {
+                                return Some(ast::TypeExpr {
+                                    id: ast::NodeId(0),
+                                    kind: ast::TypeExprKind::Named {
+                                        path: vec![ast::Ident {
+                                            name: "Result".to_string(),
+                                            span: expr.span,
+                                        }],
+                                        args: vec![
+                                            ast::TypeArg::Type(simple_type_expr(
+                                                "String", expr.span,
+                                            )),
+                                            ast::TypeArg::Type(simple_type_expr(
+                                                "Error", expr.span,
+                                            )),
+                                        ],
+                                    },
+                                    span: expr.span,
+                                });
+                            }
+                            (ty_name, fn_name)
+                                if matches!(
+                                    ty_name,
+                                    "Int8"
+                                        | "Int16"
+                                        | "Int32"
+                                        | "Int64"
+                                        | "UInt8"
+                                        | "UInt16"
+                                        | "UInt32"
+                                        | "UInt64"
+                                ) =>
+                            {
+                                if fn_name.starts_with("from_") {
+                                    return Some(simple_type_expr(ty_name, expr.span));
+                                }
+                                if fn_name.starts_with("try_from_") {
+                                    return Some(ast::TypeExpr {
+                                        id: ast::NodeId(0),
+                                        kind: ast::TypeExprKind::Named {
+                                            path: vec![ast::Ident {
+                                                name: "Result".to_string(),
+                                                span: expr.span,
+                                            }],
+                                            args: vec![
+                                                ast::TypeArg::Type(simple_type_expr(
+                                                    ty_name, expr.span,
+                                                )),
+                                                ast::TypeArg::Type(simple_type_expr(
+                                                    "Error", expr.span,
+                                                )),
+                                            ],
+                                        },
+                                        span: expr.span,
+                                    });
+                                }
+                            }
                             ("Percentage", "new") => {
                                 return Some(simple_type_expr("Percentage", expr.span));
                             }
@@ -1775,7 +1847,9 @@ impl<'a> Monomorphizer<'a> {
             },
             ast::ExprKind::Unary { op, operand } => match op {
                 ast::UnaryOp::Not => Some(simple_type_expr("Bool", expr.span)),
-                ast::UnaryOp::Neg => self.infer_expr_type(operand, env, self_type_name),
+                ast::UnaryOp::Neg | ast::UnaryOp::BitNot => {
+                    self.infer_expr_type(operand, env, self_type_name)
+                }
                 ast::UnaryOp::Deref => {
                     let it = self.infer_expr_type(operand, env, self_type_name)?;
                     Some(deref_type_expr(&it).clone())

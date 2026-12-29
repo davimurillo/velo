@@ -825,6 +825,7 @@ impl<'a> Checker<'a> {
                     "Never" => Type::Never,
                     "Bool" => Type::Bool,
                     "String" => Type::String,
+                    "Bytes" => Type::Vec(Box::new(Type::Int(IntType::U8))),
                     "Int8" => Type::Int(IntType::I8),
                     "Int16" => Type::Int(IntType::I16),
                     "Int32" => Type::Int(IntType::I32),
@@ -1390,6 +1391,42 @@ impl<'a> Checker<'a> {
                 self.check_path(expr.id, segments, type_args, expected, expr.span)
             }
             ExprKind::Unary { op, operand } => {
+                // Allow signed minimum literals like `-128i8`, `-32768i16`, `-2147483648i32`, `-9223372036854775808i64`
+                if *op == UnaryOp::Neg
+                    && let ExprKind::Literal(Literal::Int { raw, radix, suffix }) = &operand.kind
+                {
+                    let target_it = if let Some(suf) = suffix {
+                        map_ast_int_suffix(*suf)
+                    } else if let Some(Type::Int(it)) = expected {
+                        *it
+                    } else {
+                        IntType::I64
+                    };
+                    if !target_it.is_signed() {
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            format!("unary `-` cannot be applied to unsigned `{}`", target_it.as_str()),
+                            expr.span,
+                        ));
+                        self.out.expr_types.insert(operand.id, Type::Int(target_it));
+                        return Type::Poison;
+                    }
+                    let parsed = i128::from_str_radix(raw, *radix).ok();
+                    let neg_val = parsed.and_then(|v| v.checked_neg());
+                    if neg_val.is_none_or(|v| !target_it.fits_i128(v)) {
+                        self.diags.push(Diagnostic::error(
+                            "E0308",
+                            format!(
+                                "integer literal `-{raw}` does not fit in `{}`",
+                                target_it.as_str()
+                            ),
+                            expr.span,
+                        ));
+                    }
+                    self.out.expr_types.insert(operand.id, Type::Int(target_it));
+                    return Type::Int(target_it);
+                }
+
                 let inner_hint = if matches!(op, UnaryOp::Deref | UnaryOp::Ref | UnaryOp::RefMut) {
                     None
                 } else {
@@ -1432,6 +1469,18 @@ impl<'a> Checker<'a> {
                             self.diags.push(Diagnostic::error(
                                 "E0301",
                                 format!("unary `-` cannot be applied to `{inner}`"),
+                                expr.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    UnaryOp::BitNot => {
+                        if inner.is_int() {
+                            inner
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("bitwise `~` requires an integer operand, found `{inner}`"),
                                 expr.span,
                             ));
                             Type::Poison
@@ -1919,9 +1968,40 @@ impl<'a> Checker<'a> {
             return Type::Bool;
         }
 
-        // Propagate expected numeric type if arithmetic
+        // Shift operators (`<<`, `>>`): lhs is any fixed-width IntType, rhs is strictly `UInt32` (VELO-SPEC-020)
+        if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+            let lt = self.check_expr(lhs, expected);
+            let rt = self.check_expr(rhs, Some(&Type::Int(IntType::U32)));
+            if lt.is_poison() || rt.is_poison() {
+                return Type::Poison;
+            }
+            if !lt.is_int() {
+                self.diags.push(Diagnostic::error(
+                    "E0301",
+                    format!("shift operator `{op:?}` requires an integer operand, found `{lt}`"),
+                    lhs.span,
+                ));
+                return Type::Poison;
+            }
+            self.require_same_type(
+                &Type::Int(IntType::U32),
+                &rt,
+                rhs.span,
+                "shift amount (must be `UInt32`)",
+            );
+            return lt;
+        }
+
+        // Propagate expected numeric type if arithmetic or bitwise
         let operand_hint = match op {
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => expected,
+            BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Rem
+            | BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor => expected,
             _ => None,
         };
         let lt = self.check_expr(lhs, operand_hint);
@@ -2010,6 +2090,18 @@ impl<'a> Checker<'a> {
                     Type::Poison
                 }
             }
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                if lt.is_int() {
+                    lt
+                } else {
+                    self.diags.push(Diagnostic::error(
+                        "E0301",
+                        format!("bitwise operator `{op:?}` requires integer operands, found `{lt}`"),
+                        span,
+                    ));
+                    Type::Poison
+                }
+            }
             BinaryOp::Eq | BinaryOp::Ne => Type::Bool,
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                 if lt.is_int() || lt.is_numeric_decimal() || lt.is_float() {
@@ -2023,7 +2115,7 @@ impl<'a> Checker<'a> {
                     Type::Poison
                 }
             }
-            BinaryOp::And | BinaryOp::Or => unreachable!(),
+            BinaryOp::And | BinaryOp::Or | BinaryOp::Shl | BinaryOp::Shr => unreachable!(),
         }
     }
 
@@ -2213,6 +2305,127 @@ impl<'a> Checker<'a> {
                             Box::new(Type::Int(IntType::I64)),
                             Box::new(Type::Error),
                         );
+                    }
+                    ("Bytes", "new") => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Bytes::new()` takes 0 arguments",
+                                span,
+                            ));
+                        }
+                        return Type::Vec(Box::new(Type::Int(IntType::U8)));
+                    }
+                    ("String", "from_utf8") => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`String::from_utf8` expects 1 `Bytes` (`Vec<UInt8>`) argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let expected_bytes = Type::Vec(Box::new(Type::Int(IntType::U8)));
+                        let b_ty = self.check_expr(&args[0], Some(&expected_bytes));
+                        self.require_same_type(
+                            &expected_bytes,
+                            &b_ty,
+                            args[0].span,
+                            "String::from_utf8 bytes",
+                        );
+                        return Type::Result(Box::new(Type::String), Box::new(Type::Error));
+                    }
+                    (ty_name, fn_name) if IntType::from_type_name(ty_name).is_some() => {
+                        let dst = IntType::from_type_name(ty_name).unwrap();
+                        if let Some(src_suf) = fn_name.strip_prefix("from_")
+                            && let Some(src) = IntType::from_suffix_str(src_suf)
+                        {
+                            if args.len() != 1 {
+                                self.diags.push(Diagnostic::error(
+                                    "E0303",
+                                    format!("`{ty_name}::{fn_name}` expects 1 argument"),
+                                    span,
+                                ));
+                                return Type::Poison;
+                            }
+                            let a_ty = self.check_expr(&args[0], Some(&Type::Int(src)));
+                            self.require_same_type(
+                                &Type::Int(src),
+                                &a_ty,
+                                args[0].span,
+                                &format!("{ty_name}::{fn_name} argument"),
+                            );
+                            if !dst.can_widen_losslessly_from(src) {
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0302",
+                                        format!(
+                                            "cannot losslessly convert `{}` into `{}` via `{ty_name}::{fn_name}`",
+                                            src.as_str(),
+                                            dst.as_str()
+                                        ),
+                                        span,
+                                    )
+                                    .with_help(format!(
+                                        "use `{ty_name}::try_from_{src_suf}(x)` for range-checked conversion or `x.wrapping_to_{}()` for explicit modular truncation",
+                                        dst.suffix_str()
+                                    )),
+                                );
+                                return Type::Poison;
+                            }
+                            return Type::Int(dst);
+                        }
+                        if let Some(src_suf) = fn_name.strip_prefix("try_from_")
+                            && let Some(src) = IntType::from_suffix_str(src_suf)
+                        {
+                            if args.len() != 1 {
+                                self.diags.push(Diagnostic::error(
+                                    "E0303",
+                                    format!("`{ty_name}::{fn_name}` expects 1 argument"),
+                                    span,
+                                ));
+                                return Type::Poison;
+                            }
+                            let a_ty = self.check_expr(&args[0], Some(&Type::Int(src)));
+                            self.require_same_type(
+                                &Type::Int(src),
+                                &a_ty,
+                                args[0].span,
+                                &format!("{ty_name}::{fn_name} argument"),
+                            );
+                            return Type::Result(Box::new(Type::Int(dst)), Box::new(Type::Error));
+                        }
+                        if let Some(msig) = self
+                            .out
+                            .methods
+                            .get(&(ty_name.to_string(), fn_name.to_string()))
+                            .cloned()
+                        {
+                            if msig.receiver != MethodReceiver::Static {
+                                self.diags.push(Diagnostic::error(
+                                    "E0301",
+                                    format!("`{ty_name}::{fn_name}` is an instance method"),
+                                    span,
+                                ));
+                                return Type::Poison;
+                            }
+                            for (arg, expected_param) in args.iter().zip(msig.params.iter()) {
+                                let actual = self.check_expr(arg, Some(expected_param));
+                                self.require_same_type(
+                                    expected_param,
+                                    &actual,
+                                    arg.span,
+                                    "method argument",
+                                );
+                            }
+                            return msig.return_type;
+                        }
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            format!("unknown associated function `{ty_name}::{fn_name}`"),
+                            span,
+                        ));
+                        return Type::Poison;
                     }
                     ("Error", "from_code") => {
                         if args.len() != 1 {
@@ -3293,7 +3506,78 @@ impl<'a> Checker<'a> {
                     );
                     return Type::Vec(Box::new(Type::String));
                 }
+                "as_bytes" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.as_bytes()` takes 0 arguments",
+                            span,
+                        ));
+                    }
+                    return Type::Vec(Box::new(Type::Int(IntType::U8)));
+                }
+                "byte_at" => {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.byte_at(index)` expects 1 `Int64` argument",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    let idx_ty = self.check_expr(&args[0], Some(&Type::Int(IntType::I64)));
+                    self.require_same_type(
+                        &Type::Int(IntType::I64),
+                        &idx_ty,
+                        args[0].span,
+                        "String::byte_at index",
+                    );
+                    return Type::Option(Box::new(Type::Int(IntType::U8)));
+                }
                 _ => {}
+            }
+        }
+
+        // Fixed-width integer methods (VELO-SPEC-020: wrapping_*, rotate_*, wrapping_to_*)
+        if let Type::Int(it) = *deref_recv {
+            let mname = method.name.as_str();
+            if matches!(mname, "wrapping_add" | "wrapping_sub" | "wrapping_mul") {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        format!("`.{mname}(rhs)` expects 1 `{}` argument", it.as_str()),
+                        span,
+                    ));
+                    return Type::Poison;
+                }
+                let r_ty = self.check_expr(&args[0], Some(&Type::Int(it)));
+                self.require_same_type(&Type::Int(it), &r_ty, args[0].span, mname);
+                return Type::Int(it);
+            }
+            if matches!(mname, "rotate_left" | "rotate_right") {
+                if args.len() != 1 {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        format!("`.{mname}(bits)` expects 1 `UInt32` argument"),
+                        span,
+                    ));
+                    return Type::Poison;
+                }
+                let n_ty = self.check_expr(&args[0], Some(&Type::Int(IntType::U32)));
+                self.require_same_type(&Type::Int(IntType::U32), &n_ty, args[0].span, mname);
+                return Type::Int(it);
+            }
+            if let Some(dst_suf) = mname.strip_prefix("wrapping_to_")
+                && let Some(dst) = IntType::from_suffix_str(dst_suf)
+            {
+                if !args.is_empty() {
+                    self.diags.push(Diagnostic::error(
+                        "E0303",
+                        format!("`.{mname}()` takes 0 arguments"),
+                        span,
+                    ));
+                }
+                return Type::Int(dst);
             }
         }
 
@@ -4197,6 +4481,7 @@ fn builtin_type_from_name(name: &str) -> Option<Type> {
         "Unit" => Some(Type::Unit),
         "Bool" => Some(Type::Bool),
         "String" => Some(Type::String),
+        "Bytes" => Some(Type::Vec(Box::new(Type::Int(IntType::U8)))),
         "Int8" => Some(Type::Int(IntType::I8)),
         "Int16" => Some(Type::Int(IntType::I16)),
         "Int32" => Some(Type::Int(IntType::I32)),
@@ -4273,7 +4558,7 @@ fn contains_ref_type(ty: &Type) -> bool {
 fn is_valid_hashmap_key(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::String | Type::Int(IntType::I64) | Type::Bool | Type::Decimal | Type::Poison
+        Type::String | Type::Int(_) | Type::Bool | Type::Decimal | Type::Poison
     )
 }
 

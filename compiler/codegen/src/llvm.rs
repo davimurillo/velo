@@ -127,6 +127,19 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare ptr @velo_abi_v0_3_map_remove_ptr(ptr, ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_map_keys(ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_map_values(ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_4_print_u64(i64)").unwrap();
+    writeln!(out, "declare ptr @velo_abi_v0_4_str_as_bytes(ptr, i64)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_4_str_from_utf8(ptr, ptr)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_4_str_byte_at(ptr, i64, i64, ptr)").unwrap();
+    for w in ["i8", "i16", "i32", "i64"] {
+        for op in ["sadd", "ssub", "smul", "uadd", "usub", "umul"] {
+            writeln!(
+                out,
+                "declare {{ {w}, i1 }} @llvm.{op}.with.overflow.{w}({w}, {w})"
+            )
+            .unwrap();
+        }
+    }
     for ext in &module.extern_functions {
         let indirect_ret = is_c_abi_indirect(&ext.return_type);
         let ret_ty = if ext.return_type == IrType::Unit || indirect_ret {
@@ -251,7 +264,10 @@ fn llvm_type(ty: &IrType) -> String {
         | IrType::RoundingMode
         | IrType::DecimalError
         | IrType::Error => "i32".to_string(),
-        IrType::I64 => "i64".to_string(),
+        IrType::I8 | IrType::U8 => "i8".to_string(),
+        IrType::I16 | IrType::U16 => "i16".to_string(),
+        IrType::I32 | IrType::U32 => "i32".to_string(),
+        IrType::I64 | IrType::U64 => "i64".to_string(),
         IrType::F64 => "double".to_string(),
         IrType::String => "%VeloStr".to_string(),
         IrType::Slice(_) => "%VeloSlice".to_string(),
@@ -303,12 +319,17 @@ fn llvm_align_up(off: usize, align: usize) -> usize {
 /// Conservative exact 64-bit ABI `(size, align)` of an LLVM IR type for enum payload sizing.
 fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
     match ty {
-        IrType::Unit
+        IrType::I8 | IrType::U8 => (1, 1),
+        IrType::I16 | IrType::U16 => (2, 2),
+        IrType::I32
+        | IrType::U32
+        | IrType::Unit
         | IrType::Bool
         | IrType::RoundingMode
         | IrType::DecimalError
         | IrType::Error => (4, 4),
         IrType::I64
+        | IrType::U64
         | IrType::F64
         | IrType::Vec(_)
         | IrType::HashMap(_, _)
@@ -481,7 +502,18 @@ fn emit_function(
                     .unwrap();
                 }
                 InstKind::ConstInt(v) => {
-                    writeln!(out, "  store i64 {v}, ptr %val_{dst}").unwrap();
+                    let val_str = match inst.ty {
+                        IrType::I8 => format!("{}", *v as i8),
+                        IrType::I16 => format!("{}", *v as i16),
+                        IrType::I32 => format!("{}", *v as i32),
+                        IrType::I64 => format!("{v}"),
+                        IrType::U8 => format!("{}", *v as u8),
+                        IrType::U16 => format!("{}", *v as u16),
+                        IrType::U32 => format!("{}", *v as u32),
+                        IrType::U64 => format!("{}", *v as u64),
+                        _ => format!("{v}"),
+                    };
+                    writeln!(out, "  store {dst_ty} {val_str}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::ConstFloat64(bits) => {
                     let f = f64::from_bits(*bits);
@@ -653,33 +685,312 @@ fn emit_function(
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
 
-                // Integer arithmetic
-                InstKind::IntAdd(l, r) => emit_bin_i64(out, "add", l.0, r.0, dst, &mut next_tmp),
-                InstKind::IntSub(l, r) => emit_bin_i64(out, "sub", l.0, r.0, dst, &mut next_tmp),
-                InstKind::IntMul(l, r) => emit_bin_i64(out, "mul", l.0, r.0, dst, &mut next_tmp),
+                // Fixed-width integer arithmetic (checked overflow, bitwise, wrapping, rotates, casts)
+                InstKind::IntAdd(l, r) => emit_checked_int_bin(
+                    out,
+                    &inst.ty,
+                    "add",
+                    l.0,
+                    r.0,
+                    dst,
+                    &mut next_tmp,
+                ),
+                InstKind::IntSub(l, r) => emit_checked_int_bin(
+                    out,
+                    &inst.ty,
+                    "sub",
+                    l.0,
+                    r.0,
+                    dst,
+                    &mut next_tmp,
+                ),
+                InstKind::IntMul(l, r) => emit_checked_int_bin(
+                    out,
+                    &inst.ty,
+                    "mul",
+                    l.0,
+                    r.0,
+                    dst,
+                    &mut next_tmp,
+                ),
                 InstKind::IntDiv(l, r) => {
-                    emit_checked_div_rem(out, "sdiv", l.0, r.0, dst, nonzero_ints.contains(r), &mut next_tmp);
+                    emit_checked_div_rem(
+                        out,
+                        &inst.ty,
+                        false,
+                        l.0,
+                        r.0,
+                        dst,
+                        nonzero_ints.contains(r),
+                        &mut next_tmp,
+                    );
                 }
                 InstKind::IntRem(l, r) => {
-                    emit_checked_div_rem(out, "srem", l.0, r.0, dst, nonzero_ints.contains(r), &mut next_tmp);
+                    emit_checked_div_rem(
+                        out,
+                        &inst.ty,
+                        true,
+                        l.0,
+                        r.0,
+                        dst,
+                        nonzero_ints.contains(r),
+                        &mut next_tmp,
+                    );
                 }
                 InstKind::IntNeg(v) => {
-                    let t1 = next_tmp();
-                    let t2 = next_tmp();
-                    writeln!(out, "  %t{t1} = load i64, ptr %val_{}", v.0).unwrap();
-                    writeln!(out, "  %t{t2} = sub i64 0, %t{t1}").unwrap();
-                    writeln!(out, "  store i64 %t{t2}, ptr %val_{dst}").unwrap();
+                    let ity = llvm_type(&inst.ty);
+                    let tv = next_tmp();
+                    let pair = next_tmp();
+                    let res = next_tmp();
+                    let ovf = next_tmp();
+                    let lbl = next_tmp();
+                    writeln!(out, "  %t{tv} = load {ity}, ptr %val_{}", v.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{pair} = call {{ {ity}, i1 }} @llvm.ssub.with.overflow.{ity}({ity} 0, {ity} %t{tv})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{res} = extractvalue {{ {ity}, i1 }} %t{pair}, 0").unwrap();
+                    writeln!(out, "  %t{ovf} = extractvalue {{ {ity}, i1 }} %t{pair}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  br i1 %t{ovf}, label %ovf_trap_{lbl}, label %ovf_ok_{lbl}"
+                    )
+                    .unwrap();
+                    writeln!(out, "ovf_trap_{lbl}:").unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_1_trap(i32 {})",
+                        AbiStatus::Overflow as i32
+                    )
+                    .unwrap();
+                    writeln!(out, "  unreachable").unwrap();
+                    writeln!(out, "ovf_ok_{lbl}:").unwrap();
+                    writeln!(out, "  store {ity} %t{res}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::IntCmp(op, l, r) => {
+                    let op_ty = &val_types[l];
+                    let ity = llvm_type(op_ty);
+                    let signed = op_ty.is_signed_int();
                     let t1 = next_tmp();
                     let t2 = next_tmp();
                     let t3 = next_tmp();
                     let t4 = next_tmp();
-                    writeln!(out, "  %t{t1} = load i64, ptr %val_{}", l.0).unwrap();
-                    writeln!(out, "  %t{t2} = load i64, ptr %val_{}", r.0).unwrap();
-                    writeln!(out, "  %t{t3} = icmp {} i64 %t{t1}, %t{t2}", llvm_icmp(*op)).unwrap();
+                    writeln!(out, "  %t{t1} = load {ity}, ptr %val_{}", l.0).unwrap();
+                    writeln!(out, "  %t{t2} = load {ity}, ptr %val_{}", r.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{t3} = icmp {} {ity} %t{t1}, %t{t2}",
+                        llvm_icmp_signed(*op, signed)
+                    )
+                    .unwrap();
                     writeln!(out, "  %t{t4} = zext i1 %t{t3} to i32").unwrap();
                     writeln!(out, "  store i32 %t{t4}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::IntBitAnd(l, r) => {
+                    emit_bin_int(out, &inst.ty, "and", l.0, r.0, dst, &mut next_tmp)
+                }
+                InstKind::IntBitOr(l, r) => {
+                    emit_bin_int(out, &inst.ty, "or", l.0, r.0, dst, &mut next_tmp)
+                }
+                InstKind::IntBitXor(l, r) => {
+                    emit_bin_int(out, &inst.ty, "xor", l.0, r.0, dst, &mut next_tmp)
+                }
+                InstKind::IntBitNot(v) => {
+                    let ity = llvm_type(&inst.ty);
+                    let t1 = next_tmp();
+                    let t2 = next_tmp();
+                    writeln!(out, "  %t{t1} = load {ity}, ptr %val_{}", v.0).unwrap();
+                    writeln!(out, "  %t{t2} = xor {ity} %t{t1}, -1").unwrap();
+                    writeln!(out, "  store {ity} %t{t2}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::IntShl(l, r) | InstKind::IntShr(l, r) => {
+                    let is_shl = matches!(inst.kind, InstKind::IntShl(_, _));
+                    let bits = inst.ty.int_bits().unwrap_or(64);
+                    let ity = llvm_type(&inst.ty);
+                    let tl = next_tmp();
+                    let tr = next_tmp();
+                    let tbad = next_tmp();
+                    let lbl = next_tmp();
+                    writeln!(out, "  %t{tl} = load {ity}, ptr %val_{}", l.0).unwrap();
+                    writeln!(out, "  %t{tr} = load i32, ptr %val_{}", r.0).unwrap();
+                    writeln!(out, "  %t{tbad} = icmp uge i32 %t{tr}, {bits}").unwrap();
+                    writeln!(
+                        out,
+                        "  br i1 %t{tbad}, label %sh_trap_{lbl}, label %sh_ok_{lbl}"
+                    )
+                    .unwrap();
+                    writeln!(out, "sh_trap_{lbl}:").unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_1_trap(i32 {})",
+                        AbiStatus::Overflow as i32
+                    )
+                    .unwrap();
+                    writeln!(out, "  unreachable").unwrap();
+                    writeln!(out, "sh_ok_{lbl}:").unwrap();
+                    let shift_val = emit_u32_to_int_width(out, tr, bits, &mut next_tmp);
+                    let op_name = if is_shl {
+                        "shl"
+                    } else if inst.ty.is_signed_int() {
+                        "ashr"
+                    } else {
+                        "lshr"
+                    };
+                    let tres = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{tres} = {op_name} {ity} %t{tl}, %t{shift_val}"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store {ity} %t{tres}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::IntWrapAdd(l, r) => {
+                    emit_bin_int(out, &inst.ty, "add", l.0, r.0, dst, &mut next_tmp)
+                }
+                InstKind::IntWrapSub(l, r) => {
+                    emit_bin_int(out, &inst.ty, "sub", l.0, r.0, dst, &mut next_tmp)
+                }
+                InstKind::IntWrapMul(l, r) => {
+                    emit_bin_int(out, &inst.ty, "mul", l.0, r.0, dst, &mut next_tmp)
+                }
+                InstKind::IntRotL(v, n) | InstKind::IntRotR(v, n) => {
+                    let is_left = matches!(inst.kind, InstKind::IntRotL(_, _));
+                    let bits = inst.ty.int_bits().unwrap_or(64);
+                    let mask = bits - 1;
+                    let ity = llvm_type(&inst.ty);
+                    let tv = next_tmp();
+                    let tn = next_tmp();
+                    let tk = next_tmp();
+                    let tdiff = next_tmp();
+                    let tk2 = next_tmp();
+                    writeln!(out, "  %t{tv} = load {ity}, ptr %val_{}", v.0).unwrap();
+                    writeln!(out, "  %t{tn} = load i32, ptr %val_{}", n.0).unwrap();
+                    writeln!(out, "  %t{tk} = and i32 %t{tn}, {mask}").unwrap();
+                    writeln!(out, "  %t{tdiff} = sub i32 {bits}, %t{tk}").unwrap();
+                    writeln!(out, "  %t{tk2} = and i32 %t{tdiff}, {mask}").unwrap();
+                    let k_w = emit_u32_to_int_width(out, tk, bits, &mut next_tmp);
+                    let k2_w = emit_u32_to_int_width(out, tk2, bits, &mut next_tmp);
+                    let p1 = next_tmp();
+                    let p2 = next_tmp();
+                    let res = next_tmp();
+                    if is_left {
+                        writeln!(out, "  %t{p1} = shl {ity} %t{tv}, %t{k_w}").unwrap();
+                        writeln!(out, "  %t{p2} = lshr {ity} %t{tv}, %t{k2_w}").unwrap();
+                    } else {
+                        writeln!(out, "  %t{p1} = lshr {ity} %t{tv}, %t{k_w}").unwrap();
+                        writeln!(out, "  %t{p2} = shl {ity} %t{tv}, %t{k2_w}").unwrap();
+                    }
+                    writeln!(out, "  %t{res} = or {ity} %t{p1}, %t{p2}").unwrap();
+                    writeln!(out, "  store {ity} %t{res}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::IntCast {
+                    src,
+                    src_ty,
+                    dst_ty: target_ty,
+                } => {
+                    let s_lty = llvm_type(src_ty);
+                    let d_lty = llvm_type(target_ty);
+                    let t_src = next_tmp();
+                    writeln!(out, "  %t{t_src} = load {s_lty}, ptr %val_{}", src.0).unwrap();
+                    let t_cast =
+                        emit_llvm_int_cast(out, t_src, src_ty, target_ty, &mut next_tmp);
+                    writeln!(out, "  store {d_lty} %t{t_cast}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::IntTryCast {
+                    src,
+                    src_ty,
+                    dst_ty: target_ty,
+                } => {
+                    let src_it = src_ty.int_type().unwrap();
+                    let dst_it = target_ty.int_type().unwrap();
+                    let s_lty = llvm_type(src_ty);
+                    let d_lty = llvm_type(target_ty);
+                    let t_src = next_tmp();
+                    writeln!(out, "  %t{t_src} = load {s_lty}, ptr %val_{}", src.0).unwrap();
+                    if dst_it.can_widen_losslessly_from(src_it) {
+                        let t_cast =
+                            emit_llvm_int_cast(out, t_src, src_ty, target_ty, &mut next_tmp);
+                        let t_res = next_tmp();
+                        writeln!(
+                            out,
+                            "  %t{t_res} = insertvalue {dst_ty} {{ i32 0, i32 0, {d_lty} 0 }}, {d_lty} %t{t_cast}, 2"
+                        )
+                        .unwrap();
+                        writeln!(out, "  store {dst_ty} %t{t_res}, ptr %val_{dst}").unwrap();
+                    } else {
+                        let ok_cond = if !src_it.is_signed() {
+                            let c = next_tmp();
+                            writeln!(
+                                out,
+                                "  %t{c} = icmp ule {s_lty} %t{t_src}, {}",
+                                dst_it.max_i128() as u64
+                            )
+                            .unwrap();
+                            c
+                        } else if !dst_it.is_signed() {
+                            let c_lo = next_tmp();
+                            writeln!(out, "  %t{c_lo} = icmp sge {s_lty} %t{t_src}, 0").unwrap();
+                            if dst_it.max_i128() < src_it.max_i128() {
+                                let c_hi = next_tmp();
+                                let c_both = next_tmp();
+                                writeln!(
+                                    out,
+                                    "  %t{c_hi} = icmp sle {s_lty} %t{t_src}, {}",
+                                    dst_it.max_i128()
+                                )
+                                .unwrap();
+                                writeln!(out, "  %t{c_both} = and i1 %t{c_lo}, %t{c_hi}").unwrap();
+                                c_both
+                            } else {
+                                c_lo
+                            }
+                        } else {
+                            let c_lo = next_tmp();
+                            let c_hi = next_tmp();
+                            let c_both = next_tmp();
+                            writeln!(
+                                out,
+                                "  %t{c_lo} = icmp sge {s_lty} %t{t_src}, {}",
+                                dst_it.min_i128()
+                            )
+                            .unwrap();
+                            writeln!(
+                                out,
+                                "  %t{c_hi} = icmp sle {s_lty} %t{t_src}, {}",
+                                dst_it.max_i128()
+                            )
+                            .unwrap();
+                            writeln!(out, "  %t{c_both} = and i1 %t{c_lo}, %t{c_hi}").unwrap();
+                            c_both
+                        };
+                        let lbl = next_tmp();
+                        writeln!(
+                            out,
+                            "  br i1 %t{ok_cond}, label %tcast_ok_{lbl}, label %tcast_err_{lbl}"
+                        )
+                        .unwrap();
+                        writeln!(out, "tcast_ok_{lbl}:").unwrap();
+                        let t_cast =
+                            emit_llvm_int_cast(out, t_src, src_ty, target_ty, &mut next_tmp);
+                        let t_res = next_tmp();
+                        writeln!(
+                            out,
+                            "  %t{t_res} = insertvalue {dst_ty} {{ i32 0, i32 0, {d_lty} 0 }}, {d_lty} %t{t_cast}, 2"
+                        )
+                        .unwrap();
+                        writeln!(out, "  store {dst_ty} %t{t_res}, ptr %val_{dst}").unwrap();
+                        writeln!(out, "  br label %tcast_join_{lbl}").unwrap();
+                        writeln!(out, "tcast_err_{lbl}:").unwrap();
+                        writeln!(
+                            out,
+                            "  store {dst_ty} {{ i32 1, i32 {}, {d_lty} 0 }}, ptr %val_{dst}",
+                            AbiStatus::Overflow as i32
+                        )
+                        .unwrap();
+                        writeln!(out, "  br label %tcast_join_{lbl}").unwrap();
+                        writeln!(out, "tcast_join_{lbl}:").unwrap();
+                    }
                 }
 
                 // Native Financial Decimal Engine calls (zero heap allocation, stack %VeloDec ptrs!)
@@ -928,6 +1239,85 @@ fn emit_function(
                     )
                     .unwrap();
                     writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::StrAsBytes(s) => {
+                    let sv = next_tmp();
+                    let sp = next_tmp();
+                    let sl = next_tmp();
+                    let vp = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloStr, ptr %val_{}", s.0).unwrap();
+                    writeln!(out, "  %t{sp} = extractvalue %VeloStr %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{sl} = extractvalue %VeloStr %t{sv}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{vp} = call ptr @velo_abi_v0_4_str_as_bytes(ptr %t{sp}, i64 %t{sl})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::StrFromUtf8(bytes_v) => {
+                    let vp = next_tmp();
+                    let out_s = next_tmp();
+                    let st = next_tmp();
+                    let is_err = next_tmp();
+                    let tag = next_tmp();
+                    let s_loaded = next_tmp();
+                    let r1 = next_tmp();
+                    let r2 = next_tmp();
+                    let r3 = next_tmp();
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", bytes_v.0).unwrap();
+                    writeln!(out, "  %t{out_s} = alloca %VeloStr").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{st} = call i32 @velo_abi_v0_4_str_from_utf8(ptr %t{vp}, ptr %t{out_s})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{is_err} = icmp ne i32 %t{st}, 0").unwrap();
+                    writeln!(out, "  %t{tag} = zext i1 %t{is_err} to i32").unwrap();
+                    writeln!(out, "  %t{s_loaded} = load %VeloStr, ptr %t{out_s}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{r1} = insertvalue {dst_ty} zeroinitializer, i32 %t{tag}, 0"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{r2} = insertvalue {dst_ty} %t{r1}, i32 %t{st}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{r3} = insertvalue {dst_ty} %t{r2}, %VeloStr %t{s_loaded}, 2"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store {dst_ty} %t{r3}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::StrByteAt { str_val, index } => {
+                    let sv = next_tmp();
+                    let sp = next_tmp();
+                    let sl = next_tmp();
+                    let idx_v = next_tmp();
+                    let out_b = next_tmp();
+                    let tag = next_tmp();
+                    let b_val = next_tmp();
+                    let r1 = next_tmp();
+                    let r2 = next_tmp();
+                    writeln!(out, "  %t{sv} = load %VeloStr, ptr %val_{}", str_val.0).unwrap();
+                    writeln!(out, "  %t{sp} = extractvalue %VeloStr %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{sl} = extractvalue %VeloStr %t{sv}, 1").unwrap();
+                    writeln!(out, "  %t{idx_v} = load i64, ptr %val_{}", index.0).unwrap();
+                    writeln!(out, "  %t{out_b} = alloca i8").unwrap();
+                    writeln!(out, "  store i8 0, ptr %t{out_b}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{tag} = call i32 @velo_abi_v0_4_str_byte_at(ptr %t{sp}, i64 %t{sl}, i64 %t{idx_v}, ptr %t{out_b})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{b_val} = load i8, ptr %t{out_b}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{r1} = insertvalue {dst_ty} zeroinitializer, i32 %t{tag}, 0"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{r2} = insertvalue {dst_ty} %t{r1}, i8 %t{b_val}, 1")
+                        .unwrap();
+                    writeln!(out, "  store {dst_ty} %t{r2}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::DecParse(s) | InstKind::Int64Parse(s) => {
                     let callee = if matches!(inst.kind, InstKind::DecParse(_)) {
@@ -1823,9 +2213,30 @@ fn emit_function(
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::PrintInt(v) => {
+                    let vty = &val_types[v];
+                    let ity = llvm_type(vty);
+                    let bits = vty.int_bits().unwrap_or(64);
                     let t = next_tmp();
-                    writeln!(out, "  %t{t} = load i64, ptr %val_{}", v.0).unwrap();
-                    writeln!(out, "  call void @velo_abi_v0_1_print_i64(i64 %t{t})").unwrap();
+                    writeln!(out, "  %t{t} = load {ity}, ptr %val_{}", v.0).unwrap();
+                    if vty.is_signed_int() {
+                        let t64 = if bits < 64 {
+                            let ext = next_tmp();
+                            writeln!(out, "  %t{ext} = sext {ity} %t{t} to i64").unwrap();
+                            ext
+                        } else {
+                            t
+                        };
+                        writeln!(out, "  call void @velo_abi_v0_1_print_i64(i64 %t{t64})").unwrap();
+                    } else {
+                        let t64 = if bits < 64 {
+                            let ext = next_tmp();
+                            writeln!(out, "  %t{ext} = zext {ity} %t{t} to i64").unwrap();
+                            ext
+                        } else {
+                            t
+                        };
+                        writeln!(out, "  call void @velo_abi_v0_4_print_u64(i64 %t{t64})").unwrap();
+                    }
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::PrintBool(v) => {
@@ -1906,40 +2317,145 @@ fn emit_function(
     writeln!(out, "}}").unwrap();
 }
 
-fn emit_bin_i64(
+fn emit_bin_int(
     out: &mut String,
+    ty: &IrType,
     op: &str,
     l: u32,
     r: u32,
     dst: u32,
     next_tmp: &mut impl FnMut() -> u32,
 ) {
+    let ity = llvm_type(ty);
     let t1 = next_tmp();
     let t2 = next_tmp();
     let t3 = next_tmp();
-    writeln!(out, "  %t{t1} = load i64, ptr %val_{l}").unwrap();
-    writeln!(out, "  %t{t2} = load i64, ptr %val_{r}").unwrap();
-    writeln!(out, "  %t{t3} = {op} i64 %t{t1}, %t{t2}").unwrap();
-    writeln!(out, "  store i64 %t{t3}, ptr %val_{dst}").unwrap();
+    writeln!(out, "  %t{t1} = load {ity}, ptr %val_{l}").unwrap();
+    writeln!(out, "  %t{t2} = load {ity}, ptr %val_{r}").unwrap();
+    writeln!(out, "  %t{t3} = {op} {ity} %t{t1}, %t{t2}").unwrap();
+    writeln!(out, "  store {ity} %t{t3}, ptr %val_{dst}").unwrap();
 }
 
+fn emit_checked_int_bin(
+    out: &mut String,
+    ty: &IrType,
+    base_op: &str, // "add" | "sub" | "mul"
+    l: u32,
+    r: u32,
+    dst: u32,
+    next_tmp: &mut impl FnMut() -> u32,
+) {
+    let ity = llvm_type(ty);
+    let prefix = if ty.is_signed_int() { "s" } else { "u" };
+    let t1 = next_tmp();
+    let t2 = next_tmp();
+    let pair = next_tmp();
+    let res = next_tmp();
+    let ovf = next_tmp();
+    let lbl = next_tmp();
+    writeln!(out, "  %t{t1} = load {ity}, ptr %val_{l}").unwrap();
+    writeln!(out, "  %t{t2} = load {ity}, ptr %val_{r}").unwrap();
+    writeln!(
+        out,
+        "  %t{pair} = call {{ {ity}, i1 }} @llvm.{prefix}{base_op}.with.overflow.{ity}({ity} %t{t1}, {ity} %t{t2})"
+    )
+    .unwrap();
+    writeln!(out, "  %t{res} = extractvalue {{ {ity}, i1 }} %t{pair}, 0").unwrap();
+    writeln!(out, "  %t{ovf} = extractvalue {{ {ity}, i1 }} %t{pair}, 1").unwrap();
+    writeln!(
+        out,
+        "  br i1 %t{ovf}, label %ovf_trap_{lbl}, label %ovf_ok_{lbl}"
+    )
+    .unwrap();
+    writeln!(out, "ovf_trap_{lbl}:").unwrap();
+    writeln!(
+        out,
+        "  call void @velo_abi_v0_1_trap(i32 {})",
+        AbiStatus::Overflow as i32
+    )
+    .unwrap();
+    writeln!(out, "  unreachable").unwrap();
+    writeln!(out, "ovf_ok_{lbl}:").unwrap();
+    writeln!(out, "  store {ity} %t{res}, ptr %val_{dst}").unwrap();
+}
+
+fn emit_u32_to_int_width(
+    out: &mut String,
+    u32_tmp: u32,
+    bits: u32,
+    next_tmp: &mut impl FnMut() -> u32,
+) -> u32 {
+    match bits {
+        8 => {
+            let t = next_tmp();
+            writeln!(out, "  %t{t} = trunc i32 %t{u32_tmp} to i8").unwrap();
+            t
+        }
+        16 => {
+            let t = next_tmp();
+            writeln!(out, "  %t{t} = trunc i32 %t{u32_tmp} to i16").unwrap();
+            t
+        }
+        32 => u32_tmp,
+        _ => {
+            let t = next_tmp();
+            writeln!(out, "  %t{t} = zext i32 %t{u32_tmp} to i64").unwrap();
+            t
+        }
+    }
+}
+
+fn emit_llvm_int_cast(
+    out: &mut String,
+    src_tmp: u32,
+    src_ty: &IrType,
+    dst_ty: &IrType,
+    next_tmp: &mut impl FnMut() -> u32,
+) -> u32 {
+    let sb = src_ty.int_bits().unwrap_or(64);
+    let db = dst_ty.int_bits().unwrap_or(64);
+    if sb == db {
+        return src_tmp;
+    }
+    let s_lty = llvm_type(src_ty);
+    let d_lty = llvm_type(dst_ty);
+    let t = next_tmp();
+    if sb < db {
+        let op = if src_ty.is_signed_int() { "sext" } else { "zext" };
+        writeln!(out, "  %t{t} = {op} {s_lty} %t{src_tmp} to {d_lty}").unwrap();
+    } else {
+        writeln!(out, "  %t{t} = trunc {s_lty} %t{src_tmp} to {d_lty}").unwrap();
+    }
+    t
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_checked_div_rem(
     out: &mut String,
-    op: &str,
+    ty: &IrType,
+    is_rem: bool,
     l: u32,
     r: u32,
     dst: u32,
     proven_nonzero: bool,
     next_tmp: &mut impl FnMut() -> u32,
 ) {
+    let ity = llvm_type(ty);
+    let signed = ty.is_signed_int();
+    let op = match (is_rem, signed) {
+        (false, true) => "sdiv",
+        (false, false) => "udiv",
+        (true, true) => "srem",
+        (true, false) => "urem",
+    };
     let t1 = next_tmp();
     let t2 = next_tmp();
-    writeln!(out, "  %t{t1} = load i64, ptr %val_{l}").unwrap();
-    writeln!(out, "  %t{t2} = load i64, ptr %val_{r}").unwrap();
+    writeln!(out, "  %t{t1} = load {ity}, ptr %val_{l}").unwrap();
+    writeln!(out, "  %t{t2} = load {ity}, ptr %val_{r}").unwrap();
     if !proven_nonzero {
         let tz = next_tmp();
         let lbl = next_tmp();
-        writeln!(out, "  %t{tz} = icmp eq i64 %t{t2}, 0").unwrap();
+        writeln!(out, "  %t{tz} = icmp eq {ity} %t{t2}, 0").unwrap();
         writeln!(out, "  br i1 %t{tz}, label %divz_{lbl}, label %divok_{lbl}").unwrap();
         writeln!(out, "divz_{lbl}:").unwrap();
         writeln!(
@@ -1951,9 +2467,33 @@ fn emit_checked_div_rem(
         writeln!(out, "  unreachable").unwrap();
         writeln!(out, "divok_{lbl}:").unwrap();
     }
+    if signed {
+        let min_v = ty.int_type().unwrap().min_i128();
+        let c1 = next_tmp();
+        let c2 = next_tmp();
+        let cb = next_tmp();
+        let lbl = next_tmp();
+        writeln!(out, "  %t{c1} = icmp eq {ity} %t{t1}, {min_v}").unwrap();
+        writeln!(out, "  %t{c2} = icmp eq {ity} %t{t2}, -1").unwrap();
+        writeln!(out, "  %t{cb} = and i1 %t{c1}, %t{c2}").unwrap();
+        writeln!(
+            out,
+            "  br i1 %t{cb}, label %divovf_{lbl}, label %divok2_{lbl}"
+        )
+        .unwrap();
+        writeln!(out, "divovf_{lbl}:").unwrap();
+        writeln!(
+            out,
+            "  call void @velo_abi_v0_1_trap(i32 {})",
+            AbiStatus::Overflow as i32
+        )
+        .unwrap();
+        writeln!(out, "  unreachable").unwrap();
+        writeln!(out, "divok2_{lbl}:").unwrap();
+    }
     let t3 = next_tmp();
-    writeln!(out, "  %t{t3} = {op} i64 %t{t1}, %t{t2}").unwrap();
-    writeln!(out, "  store i64 %t{t3}, ptr %val_{dst}").unwrap();
+    writeln!(out, "  %t{t3} = {op} {ity} %t{t1}, %t{t2}").unwrap();
+    writeln!(out, "  store {ity} %t{t3}, ptr %val_{dst}").unwrap();
 }
 
 fn emit_bin_f64(
@@ -1974,13 +2514,21 @@ fn emit_bin_f64(
 }
 
 fn llvm_icmp(op: CmpOp) -> &'static str {
-    match op {
-        CmpOp::Eq => "eq",
-        CmpOp::Ne => "ne",
-        CmpOp::Lt => "slt",
-        CmpOp::Le => "sle",
-        CmpOp::Gt => "sgt",
-        CmpOp::Ge => "sge",
+    llvm_icmp_signed(op, true)
+}
+
+fn llvm_icmp_signed(op: CmpOp, signed: bool) -> &'static str {
+    match (op, signed) {
+        (CmpOp::Eq, _) => "eq",
+        (CmpOp::Ne, _) => "ne",
+        (CmpOp::Lt, true) => "slt",
+        (CmpOp::Lt, false) => "ult",
+        (CmpOp::Le, true) => "sle",
+        (CmpOp::Le, false) => "ule",
+        (CmpOp::Gt, true) => "sgt",
+        (CmpOp::Gt, false) => "ugt",
+        (CmpOp::Ge, true) => "sge",
+        (CmpOp::Ge, false) => "uge",
     }
 }
 

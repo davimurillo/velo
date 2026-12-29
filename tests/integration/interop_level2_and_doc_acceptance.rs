@@ -84,7 +84,7 @@ fn at_23a_c99_host_calls_velo_level2_repr_c_struct_and_128bit_decimal() {
     );
 
     let header_src = fs::read_to_string(&header_path).unwrap();
-    assert!(header_src.contains("#define VELO_ABI_VERSION 0x00000300U"));
+    assert!(header_src.contains("#define VELO_ABI_VERSION 0x00000400U"));
     assert!(header_src.contains("typedef struct VeloDecimal {"));
     assert!(header_src.contains("typedef struct InvoiceLine {"));
     assert!(header_src.contains("typedef struct InvoiceTotals {"));
@@ -230,7 +230,7 @@ fn at_23c_nodejs_calls_wasm_level2_decimal_and_repr_c_struct_via_web_bindings() 
     let mjs_path = tmp_dir.join("level2_exports.mjs");
     let dts_path = tmp_dir.join("level2_exports.d.ts");
     let dts = fs::read_to_string(&dts_path).unwrap();
-    assert!(dts.contains("export const VELO_ABI_VERSION: 0x00000300;"));
+    assert!(dts.contains("export const VELO_ABI_VERSION: 0x00000400;"));
     assert!(dts.contains("export interface InvoiceLine {"));
     assert!(dts.contains("export interface InvoiceTotals {"));
     assert!(dts.contains("velo_add_exact_decimal(a: string, b: string): string;"));
@@ -245,7 +245,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {{ instantiateVelo, VELO_ABI_VERSION }} from '{}';
 
-assert.equal(VELO_ABI_VERSION, 0x00000300);
+assert.equal(VELO_ABI_VERSION, 0x00000400);
 const bytes = fs.readFileSync('{}');
 const velo = await instantiateVelo(bytes);
 

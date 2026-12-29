@@ -80,6 +80,10 @@ path = "semantics/structured_concurrency_acceptance.rs"
 name = "interop_level2_acceptance"
 path = "integration/interop_level2_and_doc_acceptance.rs"
 
+[[test]]
+name = "fixed_ints_acceptance"
+path = "integration/fixed_ints_bytes_sha256_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

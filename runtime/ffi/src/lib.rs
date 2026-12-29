@@ -775,7 +775,7 @@ fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
-unsafe fn hash_map_key(key_kind: i32, key_ptr: *const u8) -> u64 {
+unsafe fn hash_map_key(key_kind: i32, key_ptr: *const u8, key_size: usize) -> u64 {
     match key_kind {
         0 => {
             // String (`AbiStr`)
@@ -784,9 +784,9 @@ unsafe fn hash_map_key(key_kind: i32, key_ptr: *const u8) -> u64 {
             fnv1a_update(FNV_OFFSET, bytes)
         }
         1 => {
-            // Int64
-            let v = unsafe { *(key_ptr.cast::<i64>()) };
-            fnv1a_update(FNV_OFFSET, &v.to_le_bytes())
+            // Any fixed-width integer (`Int8..Int64`, `UInt8..UInt64`, 1/2/4/8 LE bytes)
+            let bytes = unsafe { slice::from_raw_parts(key_ptr, key_size) };
+            fnv1a_update(FNV_OFFSET, bytes)
         }
         2 => {
             // Bool (i32)
@@ -813,7 +813,7 @@ unsafe fn hash_map_key(key_kind: i32, key_ptr: *const u8) -> u64 {
     }
 }
 
-unsafe fn eq_map_key(key_kind: i32, a_ptr: *const u8, b_ptr: *const u8) -> bool {
+unsafe fn eq_map_key(key_kind: i32, a_ptr: *const u8, b_ptr: *const u8, key_size: usize) -> bool {
     match key_kind {
         0 => {
             let sa = unsafe { *(a_ptr.cast::<AbiStr>()) };
@@ -822,7 +822,9 @@ unsafe fn eq_map_key(key_kind: i32, a_ptr: *const u8, b_ptr: *const u8) -> bool 
             let bb = unsafe { raw_bytes(sb.ptr, sb.len) };
             ba == bb
         }
-        1 => unsafe { *(a_ptr.cast::<i64>()) == *(b_ptr.cast::<i64>()) },
+        1 => unsafe {
+            slice::from_raw_parts(a_ptr, key_size) == slice::from_raw_parts(b_ptr, key_size)
+        },
         2 => unsafe { (*(a_ptr.cast::<i32>()) != 0) == (*(b_ptr.cast::<i32>()) != 0) },
         3 => {
             let da = unsafe { *(a_ptr.cast::<AbiDecimal>()) }.to_decimal();
@@ -870,7 +872,7 @@ impl AbiHashMap {
         self.used_buckets = 0;
         let mask = new_cap - 1;
         for (idx, e) in self.entries.iter().enumerate() {
-            let h = unsafe { hash_map_key(self.key_kind, e.key.as_ptr()) };
+            let h = unsafe { hash_map_key(self.key_kind, e.key.as_ptr(), self.key_size) };
             let mut slot = (h as usize) & mask;
             while self.buckets[slot] >= 0 {
                 slot = (slot + 1) & mask;
@@ -881,7 +883,7 @@ impl AbiHashMap {
     }
 
     unsafe fn find_slot(&self, key_ptr: *const u8) -> Option<(usize, usize)> {
-        let h = unsafe { hash_map_key(self.key_kind, key_ptr) };
+        let h = unsafe { hash_map_key(self.key_kind, key_ptr, self.key_size) };
         let mask = self.buckets.len() - 1;
         let mut slot = (h as usize) & mask;
         loop {
@@ -892,7 +894,10 @@ impl AbiHashMap {
             if state >= 0 {
                 let eidx = state as usize;
                 let entry = &self.entries[eidx];
-                if entry.alive && unsafe { eq_map_key(self.key_kind, entry.key.as_ptr(), key_ptr) }
+                if entry.alive
+                    && unsafe {
+                        eq_map_key(self.key_kind, entry.key.as_ptr(), key_ptr, self.key_size)
+                    }
                 {
                     return Some((slot, eidx));
                 }
@@ -934,7 +939,7 @@ pub unsafe extern "C" fn velo_abi_v0_3_map_insert(
     if (map.used_buckets + 1) * 10 >= map.buckets.len() * 7 {
         map.rehash();
     }
-    let h = unsafe { hash_map_key(map.key_kind, key_ptr) };
+    let h = unsafe { hash_map_key(map.key_kind, key_ptr, map.key_size) };
     let mask = map.buckets.len() - 1;
     let mut slot = (h as usize) & mask;
     let mut first_tomb: Option<usize> = None;
@@ -964,7 +969,14 @@ pub unsafe extern "C" fn velo_abi_v0_3_map_insert(
         } else {
             let eidx = state as usize;
             if map.entries[eidx].alive
-                && unsafe { eq_map_key(map.key_kind, map.entries[eidx].key.as_ptr(), key_ptr) }
+                && unsafe {
+                    eq_map_key(
+                        map.key_kind,
+                        map.entries[eidx].key.as_ptr(),
+                        key_ptr,
+                        map.key_size,
+                    )
+                }
             {
                 let vbytes = unsafe { slice::from_raw_parts(val_ptr, map.val_size) };
                 map.entries[eidx].val.copy_from_slice(vbytes);
@@ -1043,4 +1055,84 @@ pub unsafe extern "C" fn velo_abi_v0_3_map_values(m: *const AbiHashMap) -> *mut 
         }
     }
     vec_ptr
+}
+
+// ============================================================================
+// VELO_ABI_V0_4: Fixed-Width Unsigned Print & UTF-8 / Bytes Primitives (M17)
+// ============================================================================
+
+/// Prints an unsigned 64-bit integer followed by `\n` to stdout (`VELO_ABI_V0_4`).
+#[unsafe(no_mangle)]
+pub extern "C" fn velo_abi_v0_4_print_u64(v: u64) {
+    let mut stdout = io::stdout().lock();
+    let _ = writeln!(stdout, "{v}");
+}
+
+/// Copies a string's exact UTF-8 bytes into a newly allocated `Bytes` (`Vec<UInt8>`, `elem_size = 1`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_str_as_bytes(p: *const u8, l: u64) -> *mut AbiVec {
+    let bytes = unsafe { raw_bytes(p, l) };
+    let cap = (bytes.len().max(4)) as i64;
+    let vec_ptr = velo_abi_v0_2_vec_new(1, cap);
+    if !bytes.is_empty() {
+        let vec_ref = unsafe { &mut *vec_ptr };
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), vec_ref.data, bytes.len());
+        }
+        vec_ref.len = bytes.len() as i64;
+    }
+    vec_ptr
+}
+
+/// Validates RFC 3629 UTF-8 bytes from a `Vec<UInt8>` and writes an owned `AbiStr`.
+/// Returns `AbiStatus::Ok (0)` on valid UTF-8 or `AbiStatus::InvalidUtf8 (17)` otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_str_from_utf8(
+    v: *const AbiVec,
+    out_str: *mut AbiStr,
+) -> u32 {
+    let vec_ref = unsafe { &*v };
+    let len = vec_ref.len.max(0) as usize;
+    let bytes = if len == 0 || vec_ref.data.is_null() {
+        &[][..]
+    } else {
+        unsafe { slice::from_raw_parts(vec_ref.data, len) }
+    };
+    match std::str::from_utf8(bytes) {
+        Ok(_) => {
+            let owned = leak_abi_str(bytes.to_vec());
+            unsafe {
+                *out_str = owned;
+            }
+            AbiStatus::Ok as u32
+        }
+        Err(_) => {
+            unsafe {
+                *out_str = AbiStr {
+                    ptr: std::ptr::null(),
+                    len: 0,
+                };
+            }
+            AbiStatus::InvalidUtf8 as u32
+        }
+    }
+}
+
+/// O(1) bounds-checked byte lookup on `String` (`s.byte_at(idx) -> Option<UInt8>`).
+/// Returns `1` and writes `*out_byte` if in bounds; returns `0` (`None`) otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_str_byte_at(
+    p: *const u8,
+    l: u64,
+    idx: i64,
+    out_byte: *mut u8,
+) -> i32 {
+    if idx < 0 || (idx as u64) >= l {
+        return 0;
+    }
+    let bytes = unsafe { raw_bytes(p, l) };
+    unsafe {
+        *out_byte = bytes[idx as usize];
+    }
+    1
 }

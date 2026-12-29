@@ -631,6 +631,8 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::StrTrim(v)
         | InstKind::StrToUpper(v)
         | InstKind::StrToLower(v)
+        | InstKind::StrAsBytes(v)
+        | InstKind::StrFromUtf8(v)
         | InstKind::DecParse(v)
         | InstKind::Int64Parse(v)
         | InstKind::VecLen(v)
@@ -645,6 +647,9 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::DynamicMoneyCurrency(v)
         | InstKind::DynamicMoneyAmount(v)
         | InstKind::IntNeg(v)
+        | InstKind::IntBitNot(v)
+        | InstKind::IntCast { src: v, .. }
+        | InstKind::IntTryCast { src: v, .. }
         | InstKind::DecNeg(v)
         | InstKind::DecFromI64(v)
         | InstKind::FloatNeg(v)
@@ -672,6 +677,16 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::IntMul(a, b)
         | InstKind::IntDiv(a, b)
         | InstKind::IntRem(a, b)
+        | InstKind::IntBitAnd(a, b)
+        | InstKind::IntBitOr(a, b)
+        | InstKind::IntBitXor(a, b)
+        | InstKind::IntShl(a, b)
+        | InstKind::IntShr(a, b)
+        | InstKind::IntWrapAdd(a, b)
+        | InstKind::IntWrapSub(a, b)
+        | InstKind::IntWrapMul(a, b)
+        | InstKind::IntRotL(a, b)
+        | InstKind::IntRotR(a, b)
         | InstKind::IntCmp(_, a, b)
         | InstKind::DecAdd(a, b)
         | InstKind::DecSub(a, b)
@@ -691,6 +706,10 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::StrStartsWith(a, b)
         | InstKind::StrEndsWith(a, b)
         | InstKind::StrSplit { str_val: a, sep: b }
+        | InstKind::StrByteAt {
+            str_val: a,
+            index: b,
+        }
         | InstKind::VecPush { vec: a, value: b }
         | InstKind::VecGet { vec: a, index: b }
         | InstKind::SliceGet { slice: a, index: b }

@@ -15,6 +15,7 @@ use velo_vpm::VeloManifest;
 const STD_MATH_SRC: &str = include_str!("../../../standard_library/core/math.velo");
 const STD_FINANCE_SRC: &str = include_str!("../../../standard_library/core/finance.velo");
 const STD_TEXT_SRC: &str = include_str!("../../../standard_library/core/text.velo");
+const STD_HASH_SRC: &str = include_str!("../../../standard_library/core/hash.velo");
 
 #[derive(Debug, Clone)]
 struct ExportedSymbol {
@@ -217,6 +218,11 @@ impl<'a> ModuleLoader<'a> {
                 ["std", "text"] => Some((
                     "standard_library/core/text.velo".to_string(),
                     STD_TEXT_SRC.to_string(),
+                    None,
+                )),
+                ["std", "hash"] => Some((
+                    "standard_library/core/hash.velo".to_string(),
+                    STD_HASH_SRC.to_string(),
                     None,
                 )),
                 _ => None,

@@ -27,7 +27,7 @@ pub fn optimize_module(module: &mut IrModule, level: OptLevel) {
 }
 
 fn fold_constants(func: &mut IrFunction) {
-    let mut const_ints: HashMap<ValueId, i64> = HashMap::new();
+    let mut const_ints: HashMap<ValueId, (velo_ir::IrType, i64)> = HashMap::new();
     let mut const_decs: HashMap<ValueId, Decimal> = HashMap::new();
     let mut const_bools: HashMap<ValueId, bool> = HashMap::new();
 
@@ -35,7 +35,7 @@ fn fold_constants(func: &mut IrFunction) {
         for inst in &mut bb.instructions {
             match &inst.kind {
                 InstKind::ConstInt(v) => {
-                    const_ints.insert(inst.result, *v);
+                    const_ints.insert(inst.result, (inst.ty.clone(), *v));
                 }
                 InstKind::ConstDecimal(d) => {
                     const_decs.insert(inst.result, *d);
@@ -44,27 +44,33 @@ fn fold_constants(func: &mut IrFunction) {
                     const_bools.insert(inst.result, *b);
                 }
                 InstKind::IntAdd(a, b) => {
-                    if let (Some(&x), Some(&y)) = (const_ints.get(a), const_ints.get(b))
-                        && let Some(sum) = x.checked_add(y)
+                    if let (Some((ta, x)), Some((tb, y))) = (const_ints.get(a), const_ints.get(b))
+                        && *ta == velo_ir::IrType::I64
+                        && *tb == velo_ir::IrType::I64
+                        && let Some(sum) = x.checked_add(*y)
                     {
                         inst.kind = InstKind::ConstInt(sum);
-                        const_ints.insert(inst.result, sum);
+                        const_ints.insert(inst.result, (velo_ir::IrType::I64, sum));
                     }
                 }
                 InstKind::IntSub(a, b) => {
-                    if let (Some(&x), Some(&y)) = (const_ints.get(a), const_ints.get(b))
-                        && let Some(diff) = x.checked_sub(y)
+                    if let (Some((ta, x)), Some((tb, y))) = (const_ints.get(a), const_ints.get(b))
+                        && *ta == velo_ir::IrType::I64
+                        && *tb == velo_ir::IrType::I64
+                        && let Some(diff) = x.checked_sub(*y)
                     {
                         inst.kind = InstKind::ConstInt(diff);
-                        const_ints.insert(inst.result, diff);
+                        const_ints.insert(inst.result, (velo_ir::IrType::I64, diff));
                     }
                 }
                 InstKind::IntMul(a, b) => {
-                    if let (Some(&x), Some(&y)) = (const_ints.get(a), const_ints.get(b))
-                        && let Some(prod) = x.checked_mul(y)
+                    if let (Some((ta, x)), Some((tb, y))) = (const_ints.get(a), const_ints.get(b))
+                        && *ta == velo_ir::IrType::I64
+                        && *tb == velo_ir::IrType::I64
+                        && let Some(prod) = x.checked_mul(*y)
                     {
                         inst.kind = InstKind::ConstInt(prod);
-                        const_ints.insert(inst.result, prod);
+                        const_ints.insert(inst.result, (velo_ir::IrType::I64, prod));
                     }
                 }
                 InstKind::DecAdd(a, b) => {

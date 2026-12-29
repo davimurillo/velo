@@ -1,0 +1,183 @@
+/// VELO Standard Library — `std::hash` (`VELO-SPEC-020`, M17)
+///
+/// Pure-VELO deterministic FIPS 180-4 SHA-256 cryptographic hash engine
+/// built directly on fixed-width `UInt8`, `UInt32`, `UInt64`, bitwise operators,
+/// explicit wrapping arithmetic, and safe `Bytes` slices.
+
+fn nibble_hex(n: UInt8) -> String {
+    return match n {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "a",
+        11 => "b",
+        12 => "c",
+        13 => "d",
+        14 => "e",
+        _ => "f",
+    }
+}
+
+/// Encodes a byte slice as lowercase hexadecimal text (2 ASCII hex chars per byte).
+pub fn bytes_to_hex(bytes: &[UInt8]) -> String {
+    let mut out = ""
+    let mut i = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        let hi = (b >> 4) & 0x0Fu8
+        let lo = b & 0x0Fu8
+        out = out + nibble_hex(hi) + nibble_hex(lo)
+        i = i + 1
+    }
+    return out
+}
+
+fn push_be_u32(out: &mut Bytes, word: UInt32) -> Unit {
+    out.push((word >> 24).wrapping_to_u8())
+    out.push((word >> 16).wrapping_to_u8())
+    out.push((word >> 8).wrapping_to_u8())
+    out.push(word.wrapping_to_u8())
+}
+
+/// Computes the exact 32-byte FIPS 180-4 SHA-256 digest of an arbitrary byte slice.
+pub fn sha256_bytes(data: &[UInt8]) -> Bytes {
+    let k: Vec<UInt32> = [
+    0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32,
+    0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32,
+    0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32,
+    0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32,
+    0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32,
+    0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32,
+    0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32,
+    0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32,
+    0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32,
+    0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32,
+    0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32,
+    0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32,
+    0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32,
+    0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32,
+    0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32,
+    0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32,
+    ]
+
+    let mut h0 = 0x6a09e667u32
+    let mut h1 = 0xbb67ae85u32
+    let mut h2 = 0x3c6ef372u32
+    let mut h3 = 0xa54ff53au32
+    let mut h4 = 0x510e527fu32
+    let mut h5 = 0x9b05688cu32
+    let mut h6 = 0x1f83d9abu32
+    let mut h7 = 0x5be0cd19u32
+
+    // Build padded message: data || 0x80 || 0x00* || be64(bit_len)
+    let mut padded = Bytes::new()
+    let mut idx = 0
+    while idx < data.len() {
+        padded.push(data[idx])
+        idx = idx + 1
+    }
+    padded.push(0x80u8)
+    while (padded.len() % 64) != 56 {
+        padded.push(0x00u8)
+    }
+
+    let bit_len = UInt64::try_from_i64(data.len()).unwrap() * 8u64
+    padded.push((bit_len >> 56).wrapping_to_u8())
+    padded.push((bit_len >> 48).wrapping_to_u8())
+    padded.push((bit_len >> 40).wrapping_to_u8())
+    padded.push((bit_len >> 32).wrapping_to_u8())
+    padded.push((bit_len >> 24).wrapping_to_u8())
+    padded.push((bit_len >> 16).wrapping_to_u8())
+    padded.push((bit_len >> 8).wrapping_to_u8())
+    padded.push(bit_len.wrapping_to_u8())
+
+    // Compress each 512-bit (64-byte) block
+    let mut off = 0
+    while off < padded.len() {
+        let mut w = Vec::<UInt32>::new()
+        let mut j = 0
+        while j < 16 {
+            let base = off + j * 4
+            let b0 = UInt32::from_u8(padded[base])
+            let b1 = UInt32::from_u8(padded[base + 1])
+            let b2 = UInt32::from_u8(padded[base + 2])
+            let b3 = UInt32::from_u8(padded[base + 3])
+            let word = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+            w.push(word)
+            j = j + 1
+        }
+        while j < 64 {
+            let w15 = w[j - 15]
+            let w2 = w[j - 2]
+            let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3)
+            let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10)
+            let next_w = w[j - 16].wrapping_add(s0).wrapping_add(w[j - 7]).wrapping_add(s1)
+            w.push(next_w)
+            j = j + 1
+        }
+
+        let mut a = h0
+        let mut b = h1
+        let mut c = h2
+        let mut d = h3
+        let mut e = h4
+        let mut f = h5
+        let mut g = h6
+        let mut h = h7
+
+        let mut r = 0
+        while r < 64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25)
+            let ch = (e & f) ^ ((~e) & g)
+            let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(k[r]).wrapping_add(w[r])
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0.wrapping_add(maj)
+
+            h = g
+            g = f
+            f = e
+            e = d.wrapping_add(t1)
+            d = c
+            c = b
+            b = a
+            a = t1.wrapping_add(t2)
+            r = r + 1
+        }
+
+        h0 = h0.wrapping_add(a)
+        h1 = h1.wrapping_add(b)
+        h2 = h2.wrapping_add(c)
+        h3 = h3.wrapping_add(d)
+        h4 = h4.wrapping_add(e)
+        h5 = h5.wrapping_add(f)
+        h6 = h6.wrapping_add(g)
+        h7 = h7.wrapping_add(h)
+        off = off + 64
+    }
+
+    let mut digest = Bytes::new()
+    push_be_u32(&mut digest, h0)
+    push_be_u32(&mut digest, h1)
+    push_be_u32(&mut digest, h2)
+    push_be_u32(&mut digest, h3)
+    push_be_u32(&mut digest, h4)
+    push_be_u32(&mut digest, h5)
+    push_be_u32(&mut digest, h6)
+    push_be_u32(&mut digest, h7)
+    return digest
+}
+
+/// Computes the lowercase 64-character hexadecimal SHA-256 digest of a UTF-8 `String`.
+pub fn sha256_hex(text: &String) -> String {
+    let raw = text.as_bytes()
+    let digest = sha256_bytes(raw.as_slice())
+    return bytes_to_hex(digest.as_slice())
+}

@@ -16,7 +16,7 @@ use velo_rt_decimal::MAX_MANTISSA_U128;
 const IO_IOVEC: i32 = 0x0000;
 const IO_NWRITTEN: i32 = 0x0008;
 const IO_NL_BYTE: i32 = 0x0010;
-const FMT_BUF: i32 = 0x0020;
+pub(crate) const FMT_BUF: i32 = 0x0020;
 
 pub(crate) const S0: i32 = 0x0100;
 pub(crate) const S1: i32 = 0x0140;
@@ -54,6 +54,9 @@ pub struct RuntimeFuncs {
     pub str_to_upper: u32,
     pub str_to_lower: u32,
     pub str_split: u32,
+    pub str_as_bytes: u32,
+    pub str_from_utf8: u32,
+    pub str_byte_at: u32,
     pub dec_parse: u32,
     pub i64_parse: u32,
     pub map_hash_key: u32,
@@ -75,6 +78,7 @@ pub struct RuntimeFuncs {
     pub trap: u32,
     pub print_str: u32,
     pub print_i64: u32,
+    pub print_u64: u32,
     pub print_bool: u32,
     pub print_dec: u32,
 
@@ -186,6 +190,9 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
         str_to_upper: module.reserve_func(vec![ValType::I64], vec![ValType::I64]),
         str_to_lower: module.reserve_func(vec![ValType::I64], vec![ValType::I64]),
         str_split: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
+        str_as_bytes: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
+        str_from_utf8: module.reserve_func(vec![ValType::I32], vec![ValType::I32]),
+        str_byte_at: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
         dec_parse: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
         i64_parse: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
         map_hash_key: module.reserve_func(vec![ValType::I32, ValType::I64], vec![ValType::I64]),
@@ -219,6 +226,7 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
         trap: module.reserve_func(vec![ValType::I32], vec![]),
         print_str: module.reserve_func(vec![ValType::I64], vec![]),
         print_i64: module.reserve_func(vec![ValType::I64], vec![]),
+        print_u64: module.reserve_func(vec![ValType::I64], vec![]),
         print_bool: module.reserve_func(vec![ValType::I32], vec![]),
         print_dec: module.reserve_func(vec![ValType::I32], vec![]),
 
@@ -309,6 +317,7 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
 
     build_res_helpers(module, &rt);
     crate::wasm_m14_runtime::emit_m14_runtime(module, &rt);
+    crate::wasm_m17_runtime::emit_m17_runtime(module, &rt);
 
     rt
 }

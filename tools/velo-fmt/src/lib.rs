@@ -174,6 +174,7 @@ fn format_code_line(code: &str) -> String {
     let mut angle_depth: usize = 0;
     let mut prev_closed_generic = false;
     let mut prev_was_unary_star = false;
+    let mut prev_was_unary_amp = false;
     let mut in_closure_params = false;
     let mut prev_opened_closure = false;
 
@@ -199,12 +200,18 @@ fn format_code_line(code: &str) -> String {
         let starts_generic = is_generic_lt || is_generic_lt_turbo;
         let cur_is_unary_star =
             matches!(tok, FmtTok::Op(s) if s == "*") && is_unary_context(prev);
+        let cur_is_unary_amp =
+            matches!(tok, FmtTok::Op(s) if s == "&") && is_unary_context(prev);
         let cur_is_pipe = matches!(tok, FmtTok::Op(s) if s == "|");
         let cur_closes_closure = cur_is_pipe && in_closure_params;
-        let cur_opens_closure = cur_is_pipe && !in_closure_params;
+        let cur_opens_closure = cur_is_pipe && !in_closure_params && is_unary_context(prev);
 
         if i > 0 {
-            let need_space = if prev_was_unary_star || prev_opened_closure || cur_closes_closure {
+            let need_space = if prev_was_unary_star
+                || prev_was_unary_amp
+                || prev_opened_closure
+                || cur_closes_closure
+            {
                 false
             } else {
                 needs_space_between(
@@ -227,9 +234,13 @@ fn format_code_line(code: &str) -> String {
         } else if matches!(tok, FmtTok::Op(s) if s == ">") && angle_depth > 0 {
             angle_depth -= 1;
             closed_generic_now = true;
+        } else if matches!(tok, FmtTok::Op(s) if s == ">>") && angle_depth >= 2 {
+            angle_depth -= 2;
+            closed_generic_now = true;
         }
         prev_closed_generic = closed_generic_now;
         prev_was_unary_star = cur_is_unary_star;
+        prev_was_unary_amp = cur_is_unary_amp;
         if cur_opens_closure {
             in_closure_params = true;
             prev_opened_closure = true;
@@ -253,7 +264,8 @@ fn is_unary_context(prev: Option<&FmtTok>) -> bool {
         Some(FmtTok::Op(op)) => matches!(
             op.as_str(),
             "(" | "[" | "{" | "," | "=" | "==" | "!=" | "<" | "<=" | ">" | ">="
-                | "+" | "-" | "*" | "/" | "%" | "&&" | "||" | "|" | "!" | "->" | ":" | ";" | ".."
+                | "+" | "-" | "*" | "/" | "%" | "&&" | "||" | "|" | "^" | "&" | "~"
+                | "<<" | ">>" | "!" | "->" | ":" | ";" | ".."
         ),
         Some(FmtTok::Word(w)) => matches!(w.as_str(), "return" | "if" | "while" | "discard" | "in"),
         _ => false,
@@ -279,7 +291,9 @@ fn needs_space_between(
                 // Space before `(` only after keywords like `if`, `while`, `return`, or binary ops
                 return match prev {
                     FmtTok::Word(w) => matches!(w.as_str(), "if" | "while" | "return" | "else"),
-                    FmtTok::Op(p) => !matches!(p.as_str(), "(" | "[" | "!" | "-" | "&" | "." | "::"),
+                    FmtTok::Op(p) => {
+                        !matches!(p.as_str(), "(" | "[" | "!" | "~" | "-" | "&" | "." | "::")
+                    }
                     _ => false,
                 };
             }
@@ -295,6 +309,7 @@ fn needs_space_between(
             }
             "<" if cur_starts_generic => return false,
             ">" if angle_depth > 0 => return false,
+            ">>" if angle_depth >= 2 => return false,
             "{" => return true,
             "}" => return !matches!(prev, FmtTok::Op(p) if p == "{"),
             _ => {}
@@ -303,9 +318,8 @@ fn needs_space_between(
 
     if let FmtTok::Op(p) = prev {
         match p.as_str() {
-            "(" | "[" | "." | ".." | "::" | "!" | "#" => return false,
+            "(" | "[" | "." | ".." | "::" | "!" | "~" | "#" => return false,
             "<" if angle_depth > 0 => return false,
-            "&" => return false,
             "-" => {
                 // Unary minus attached to operand (`-2.5`) vs binary minus (`a - b`)
                 // Checked via context: if preceded by an operator/keyword, keep tight
@@ -404,7 +418,10 @@ fn tokenize_line(code: &str) -> Vec<FmtTok> {
         // Two-character operators
         if i + 1 < bytes.len() {
             let pair = &code[i..i + 2];
-            if matches!(pair, "->" | "=>" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "::" | "..") {
+            if matches!(
+                pair,
+                "->" | "=>" | "==" | "!=" | "<=" | ">=" | "<<" | ">>" | "&&" | "||" | "::" | ".."
+            ) {
                 tokens.push(FmtTok::Op(pair.to_string()));
                 i += 2;
                 continue;

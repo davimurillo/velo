@@ -2,7 +2,7 @@
   <img src="../docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.3.0`)
+# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.4.0-dev`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.
 
@@ -28,6 +28,7 @@
 | `VELO-ADR-005` | 1.0.0 | Estructura del repositorio, crates del workspace y runtime modular | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-005-repository-and-workspace.md` |
 | `VELO-ADR-006` | 1.0.0 | Licencia dual `MIT OR Apache-2.0` y evolución aditiva de ABI (`VELO_ABI_V0_2`) | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md` |
 | `VELO-ADR-007` | 1.0.0 | Estrategia de monomorfización de generics, traits y evolución aditiva `VELO_ABI_V0_3` | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-007-generics-monomorphization-and-v0-3-abi.md` |
+| `VELO-ADR-008` | 1.0.0 | Enteros de ancho fijo, conversiones sin pérdida silenciosa y evolución aditiva `VELO_ABI_V0_4` | `VERIFIED` | `SPECIFICATIONS/ADR/ADR-008-fixed-ints-bitwise-and-v0-4-abi.md` |
 
 ---
 
@@ -54,6 +55,7 @@
 | `VELO-SPEC-017` | 0.3.0 | `HashMap<K, V>` Determinista, Primitivas de `String`, Parsing Seguro y `std::text` (Hito M14) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-017-hashmap-and-std-text.md` |
 | `VELO-SPEC-018` | 0.3.0 | Concurrencia Estructurada (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>`, `fail_fast`) (Hito M15) | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-018-structured-concurrency.md` |
 | `VELO-SPEC-019` | 0.3.0 | Interoperabilidad Nivel 2 (`VeloDecimal`, `#[repr(C)]`), `velo doc` y Cierre `v0.3.0` (Hito M16) | `VERIFIED` | `SPECIFICATIONS/INTEROPERABILITY/VELO-SPEC-019-interop-level2-and-doc.md` |
+| `VELO-SPEC-020` | 0.4.0 | Enteros de Ancho Fijo (`Int8..UInt64`), Operadores Bit a Bit, `Bytes` y `std::hash` (SHA-256) (Hito M17) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-020-fixed-ints-bitwise-bytes.md` |
 
 ---
 
@@ -102,3 +104,12 @@
 | `HashMap<K, V>` determinista (FNV-1a 64-bit, orden de inserción), primitivas de `String`, `Decimal::parse`/`Int64::parse` y `std::text` | `VELO-SPEC-017` | `VERIFIED` | `AT-21a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, rehash con tombstones, claves `String`/`Int64`/`Bool`/`Decimal` canónico `1.0==1.00`, `AbiStatus::InvalidFormat (5)` / `Overflow (1)`, `E0313`, `E0401`–`E0403`, `W0101`) + `standard_library/core/text.velo` + `examples/hashmap_and_text.velo` |
 | Concurrencia estructurada (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>`, `fail_fast`/`collect_all`, `velo-rt-task`) | `VELO-SPEC-018` | `VERIFIED` | `velo-rt-task` (2 unitarias `#![no_std]`) + `AT-22a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, cancelación de hermanas `TaskCancelled=11`, espera de limpieza, preservación de errores secundarios, `effects [concurrency.task]` `E0501`, `E0401`/`E0402`/`E0301`/`W0101`) + `examples/structured_concurrency.velo` |
 | Interoperabilidad Nivel 2 (`#[repr(C)]`, `VeloDecimal` 128-bit, `--emit-c-header`, `--emit-web-bindings`), `velo doc` y cierre `v0.3.0` | `VELO-SPEC-019` | `VERIFIED` | `AT-23a..d` (C99 `-std=c99 -Wall -Wextra -Werror`↔VELO con `VeloDecimal` >64-bit `hi=1` y `#[repr(C)]`, VELO→C99 `c_adjust_quote`, Node.js v24↔WASM con `BigInt` 28 dígitos + structs, `velo doc` sobre archivo y `standard_library/core`, 7 rechazos `E0602` en semántica/monomorfizador/parser) + `examples/interop/level2_exports.velo` + `examples/interop/c_level2_calls.velo` |
+
+---
+
+## 6. Matriz de Funcionalidades (`VELO v0.4.0-dev` — En progreso: M17 Completado)
+
+| Componente | Especificación | Estado | Evidencia de pruebas |
+|---|---|---|---|
+| Evolución aditiva `VELO_ABI_V0_4` (`0x0000_0400`, `AbiStatus 13..=17`) & `VELO IR v0.4.0` | `VELO-ADR-008` | `VERIFIED` | `velo-rt-abi` + `AT-01` + `AT-18` + `AT-23` |
+| Enteros de ancho fijo (`Int8..UInt64`), operadores bit a bit (`& \| ^ ~ << >>`), `wrapping_*`/`rotate_*`, conversiones seguras (`from_*`/`try_from_*`/`wrapping_to_*`), `Bytes`/UTF-8 y `std::hash` (SHA-256 en VELO puro) | `VELO-SPEC-020` | `VERIFIED` | `AT-24a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, 3 vectores oficiales NIST FIPS 180-4 SHA-256, validación UTF-8 RFC 3629 `InvalidUtf8 (17)`, 5 traps `Overflow`/`DivisionByZero`, `E0301`/`E0302`/`E0308`/`W0101`, `velo fmt --check`) + `standard_library/core/hash.velo` + `examples/bytes_and_sha256.velo` |

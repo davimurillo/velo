@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
 </p>
 
-# VELO Language Tour (`v0.3.0` — Verified through M16)
+# VELO Language Tour (`v0.4.0-dev` — Verified through M17)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`LANGUAGE_TOUR.es.md`)](LANGUAGE_TOUR.es.md)
 
@@ -259,7 +259,24 @@ fn run_quotes() -> Result<Decimal, Error> effects [concurrency.task] {
 
 ---
 
-## 11. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 11. Fixed-Width Integers, Bitwise Ops, `Bytes`/UTF-8 & `std::hash` (`VELO-SPEC-020`)
+
+- **All 8 fixed-width integer types:** `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64` with checked overflow (`+`, `-`, `*`, `/`, `%`, `<<`, `>>`), bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>` binding tighter than comparisons), explicit modular ops (`.wrapping_add/sub/mul`, `.rotate_left/right`), and zero-silent-loss explicit conversions (`Dst::from_<src>`, `Dst::try_from_<src> -> Result<Dst, Error>`, `.wrapping_to_<dst>()`).
+- **`Bytes` (`Vec<UInt8>`), strict RFC 3629 UTF-8 & pure-VELO SHA-256:**
+
+```velo
+import std::hash { sha256_hex }
+
+let raw: Bytes = "abc".as_bytes()
+let text = String::from_utf8(raw)?
+assert(sha256_hex(&text) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+let word: UInt32 = (UInt32::from_u8(0xABu8) << 8) | UInt32::from_u8(0xCDu8)
+assert(word.rotate_right(8).wrapping_to_u8() == 0xABu8)
+```
+
+---
+
+## 12. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

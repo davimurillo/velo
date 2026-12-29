@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Guía de Inicio Rápido — VELO (`v0.3.0`)
+# Guía de Inicio Rápido — VELO (`v0.3.0` → `v0.4.0-dev`)
 
 > 🌐 **Idioma / Language:** [English (`GETTING_STARTED.md`)](GETTING_STARTED.md) | **Español**
 
@@ -21,7 +21,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo doctor
 ```
 
-ABI esperada reportada por `velo doctor`: **`v0.3.0` (`0x00000300`)**.
+ABI esperada reportada por `velo doctor`: **`v0.4.0` (`0x00000400`)**.
 
 ---
 
@@ -94,6 +94,7 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native examples/closures_and_slices.velo
 ./target/debug/velo run --target native examples/hashmap_and_text.velo
 ./target/debug/velo run --target native examples/structured_concurrency.velo
+./target/debug/velo run --target native examples/bytes_and_sha256.velo
 
 # Generar binario nativo standalone e inspeccionar la LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
@@ -138,7 +139,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Pruebas de Regresión y Benchmarks Reproducibles
 
 ```zsh
-# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, paridad y VPM (111 pruebas)
+# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, enteros fijos/Bytes/SHA-256, paridad y VPM (115 pruebas)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

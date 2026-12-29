@@ -206,7 +206,7 @@ fn at_18b_c_host_calls_velo_library_via_emitted_c_header_and_object_file() {
 
     let header_src = fs::read_to_string(&header_path).unwrap();
     assert!(header_src.contains("#ifndef VELO_VELO_EXPORTS_H"));
-    assert!(header_src.contains("#define VELO_ABI_VERSION 0x00000300U"));
+    assert!(header_src.contains("#define VELO_ABI_VERSION 0x00000400U"));
     assert!(header_src.contains("typedef int32_t velo_bool_t;"));
     assert!(header_src.contains("extern \"C\" {"));
     assert!(header_src.contains(
@@ -226,7 +226,7 @@ fn at_18b_c_host_calls_velo_library_via_emitted_c_header_and_object_file() {
 #include "velo_exports.h"
 
 int main(void) {
-    assert(VELO_ABI_VERSION == 0x00000300U);
+    assert(VELO_ABI_VERSION == 0x00000400U);
     /* 100.01 * 18.00% = 18.0018 -> HALF_EVEN 18.00 (1800 cents) */
     assert(velo_verify_exact_tax(10001, 1800, 1800) == 1);
     assert(velo_verify_exact_tax(10001, 1800, 1801) == 0);
@@ -334,7 +334,7 @@ pub extern "C" fn log_cents(cents: Int64) -> Unit effects [io.stdout] {
     assert!(dts_path.exists());
 
     let dts = fs::read_to_string(&dts_path).unwrap();
-    assert!(dts.contains("export const VELO_ABI_VERSION: 0x00000300;"));
+    assert!(dts.contains("export const VELO_ABI_VERSION: 0x00000400;"));
     assert!(dts.contains("host_bonus_cents(base: bigint): bigint;"));
     assert!(dts.contains("calc_total_cents(net_cents: bigint): bigint;"));
     assert!(dts.contains("log_cents(cents: bigint): void;"));
@@ -349,7 +349,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { instantiateVelo, VELO_ABI_VERSION } from './bridge.mjs';
 
-assert.equal(VELO_ABI_VERSION, 0x00000300);
+assert.equal(VELO_ABI_VERSION, 0x00000400);
 const bytes = fs.readFileSync(new URL('./bridge.wasm', import.meta.url));
 const velo = await instantiateVelo(bytes, {
   host_bonus_cents(base) {

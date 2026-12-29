@@ -7,6 +7,7 @@ pub mod bindings;
 pub mod llvm;
 pub mod wasm_bin;
 mod wasm_m14_runtime;
+mod wasm_m17_runtime;
 mod wasm_runtime;
 
 pub use bindings::{emit_c_header, emit_web_bindings};
@@ -211,7 +212,17 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::Struct(_)
         | IrType::Enum(_)
         | IrType::Tuple(_) => ValType::I32,
-        IrType::I64 | IrType::String | IrType::Slice(_) | IrType::Fn { .. } => ValType::I64,
+        IrType::I8
+        | IrType::I16
+        | IrType::I32
+        | IrType::I64
+        | IrType::U8
+        | IrType::U16
+        | IrType::U32
+        | IrType::U64
+        | IrType::String
+        | IrType::Slice(_)
+        | IrType::Fn { .. } => ValType::I64,
         IrType::F64 => ValType::F64,
         IrType::Ref { inner, .. } => ir_to_valtype(inner),
     }
@@ -243,7 +254,15 @@ pub(crate) fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
         | IrType::CancelToken
         | IrType::OpaquePtr => (4, 4),
         IrType::DynamicMoney => (16, 8),
-        IrType::I64 | IrType::F64 | IrType::String | IrType::Slice(_) | IrType::Fn { .. } => (8, 8),
+        IrType::I8 | IrType::U8 => (1, 1),
+        IrType::I16 | IrType::U16 => (2, 2),
+        IrType::I32 | IrType::U32 => (4, 4),
+        IrType::I64
+        | IrType::U64
+        | IrType::F64
+        | IrType::String
+        | IrType::Slice(_)
+        | IrType::Fn { .. } => (8, 8),
         IrType::Ref { inner, .. } => {
             if inner.is_aggregate() {
                 (4, 4)
@@ -417,6 +436,8 @@ fn compile_function(
 
     let tmp_ptr = param_count + b.add_local(ValType::I32);
     let tmp_ptr2 = param_count + b.add_local(ValType::I32);
+    let tmp_i64 = param_count + b.add_local(ValType::I64);
+    let tmp_i64_2 = param_count + b.add_local(ValType::I64);
 
     let is_void_extern = func.extern_abi.is_some() && func.return_type == IrType::Unit;
 
@@ -434,6 +455,8 @@ fn compile_function(
         nonzero_ints: &nonzero_ints,
         tmp_ptr,
         tmp_ptr2,
+        tmp_i64,
+        tmp_i64_2,
     };
 
     if func.blocks.len() == 1 {
@@ -543,6 +566,297 @@ struct EmitCtx<'a> {
     nonzero_ints: &'a HashSet<ValueId>,
     tmp_ptr: u32,
     tmp_ptr2: u32,
+    tmp_i64: u32,
+    tmp_i64_2: u32,
+}
+
+fn emit_wasm_load(b: &mut FuncBody, ty: &IrType, off: u32) {
+    match ty {
+        IrType::I8 => b.i64_load8_s(0, off),
+        IrType::U8 => b.i64_load8_u(0, off),
+        IrType::I16 => b.i64_load16_s(1, off),
+        IrType::U16 => b.i64_load16_u(1, off),
+        IrType::I32 => b.i64_load32_s(2, off),
+        IrType::U32 => b.i64_load32_u(2, off),
+        IrType::I64 | IrType::U64 => b.i64_load(3, off),
+        IrType::Ref { inner, .. } => emit_wasm_load(b, inner, off),
+        _ => match ir_to_valtype(ty) {
+            ValType::I32 => b.i32_load(2, off),
+            ValType::I64 => b.i64_load(3, off),
+            ValType::F64 => b.f64_load(3, off),
+            ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+        },
+    }
+}
+
+fn emit_wasm_store(b: &mut FuncBody, ty: &IrType, off: u32) {
+    match ty {
+        IrType::I8 | IrType::U8 => b.i64_store8(0, off),
+        IrType::I16 | IrType::U16 => b.i64_store16(1, off),
+        IrType::I32 | IrType::U32 => b.i64_store32(2, off),
+        IrType::I64 | IrType::U64 => b.i64_store(3, off),
+        IrType::Ref { inner, .. } => emit_wasm_store(b, inner, off),
+        _ => match ir_to_valtype(ty) {
+            ValType::I32 => b.i32_store(2, off),
+            ValType::I64 => b.i64_store(3, off),
+            ValType::F64 => b.f64_store(3, off),
+            ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
+        },
+    }
+}
+
+fn emit_wasm_canon(b: &mut FuncBody, ty: &IrType) {
+    match ty {
+        IrType::I8 => {
+            b.i64_const(56);
+            b.i64_shl();
+            b.i64_const(56);
+            b.i64_shr_s();
+        }
+        IrType::I16 => {
+            b.i64_const(48);
+            b.i64_shl();
+            b.i64_const(48);
+            b.i64_shr_s();
+        }
+        IrType::I32 => {
+            b.i64_const(32);
+            b.i64_shl();
+            b.i64_const(32);
+            b.i64_shr_s();
+        }
+        IrType::U8 => {
+            b.i64_const(0xFF);
+            b.i64_and();
+        }
+        IrType::U16 => {
+            b.i64_const(0xFFFF);
+            b.i64_and();
+        }
+        IrType::U32 => {
+            b.i64_const(0xFFFF_FFFF);
+            b.i64_and();
+        }
+        _ => {}
+    }
+}
+
+fn canon_const_int(v: i64, ty: &IrType) -> i64 {
+    match ty {
+        IrType::I8 => v as i8 as i64,
+        IrType::I16 => v as i16 as i64,
+        IrType::I32 => v as i32 as i64,
+        IrType::U8 => v as u8 as i64,
+        IrType::U16 => v as u16 as i64,
+        IrType::U32 => v as u32 as i64,
+        _ => v,
+    }
+}
+
+fn emit_wasm_int_checked_bin(
+    b: &mut FuncBody,
+    ty: &IrType,
+    op: u8, // 0 = add, 1 = sub, 2 = mul
+    l_slot: u32,
+    r_slot: u32,
+    dst: u32,
+    ctx: &EmitCtx<'_>,
+) {
+    let rt = ctx.rt;
+    match ty {
+        IrType::I8 | IrType::I16 | IrType::I32 => {
+            let it = ty.int_type().unwrap();
+            let min_v = it.min_i128() as i64;
+            let max_v = it.max_i128() as i64;
+            b.local_get(l_slot);
+            b.local_get(r_slot);
+            match op {
+                0 => b.i64_add(),
+                1 => b.i64_sub(),
+                _ => b.i64_mul(),
+            }
+            b.local_tee(ctx.tmp_i64);
+            b.i64_const(min_v);
+            b.i64_lt_s();
+            b.local_get(ctx.tmp_i64);
+            b.i64_const(max_v);
+            b.i64_gt_s();
+            b.i32_or();
+            b.if_(BlockType::Empty);
+            b.i32_const(AbiStatus::Overflow as i32);
+            b.call(rt.trap);
+            b.end();
+            b.local_get(ctx.tmp_i64);
+            b.local_set(dst);
+        }
+        IrType::U8 | IrType::U16 | IrType::U32 => {
+            let max_v = ty.int_type().unwrap().max_i128() as i64;
+            if op == 1 {
+                b.local_get(l_slot);
+                b.local_get(r_slot);
+                b.i64_lt_u();
+                b.if_(BlockType::Empty);
+                b.i32_const(AbiStatus::Overflow as i32);
+                b.call(rt.trap);
+                b.end();
+                b.local_get(l_slot);
+                b.local_get(r_slot);
+                b.i64_sub();
+                b.local_set(dst);
+            } else {
+                b.local_get(l_slot);
+                b.local_get(r_slot);
+                if op == 0 {
+                    b.i64_add();
+                } else {
+                    b.i64_mul();
+                }
+                b.local_tee(ctx.tmp_i64);
+                b.i64_const(max_v);
+                b.i64_gt_u();
+                b.if_(BlockType::Empty);
+                b.i32_const(AbiStatus::Overflow as i32);
+                b.call(rt.trap);
+                b.end();
+                b.local_get(ctx.tmp_i64);
+                b.local_set(dst);
+            }
+        }
+        IrType::U64 => match op {
+            0 => {
+                b.local_get(l_slot);
+                b.local_get(r_slot);
+                b.i64_add();
+                b.local_tee(ctx.tmp_i64);
+                b.local_get(l_slot);
+                b.i64_lt_u();
+                b.if_(BlockType::Empty);
+                b.i32_const(AbiStatus::Overflow as i32);
+                b.call(rt.trap);
+                b.end();
+                b.local_get(ctx.tmp_i64);
+                b.local_set(dst);
+            }
+            1 => {
+                b.local_get(l_slot);
+                b.local_get(r_slot);
+                b.i64_lt_u();
+                b.if_(BlockType::Empty);
+                b.i32_const(AbiStatus::Overflow as i32);
+                b.call(rt.trap);
+                b.end();
+                b.local_get(l_slot);
+                b.local_get(r_slot);
+                b.i64_sub();
+                b.local_set(dst);
+            }
+            _ => {
+                b.local_get(l_slot);
+                b.local_get(r_slot);
+                b.i64_mul();
+                b.local_set(ctx.tmp_i64);
+                b.local_get(l_slot);
+                b.i64_const(0);
+                b.i64_ne();
+                b.if_(BlockType::Empty);
+                b.local_get(ctx.tmp_i64);
+                b.local_get(l_slot);
+                b.i64_div_u();
+                b.local_get(r_slot);
+                b.i64_ne();
+                b.if_(BlockType::Empty);
+                b.i32_const(AbiStatus::Overflow as i32);
+                b.call(rt.trap);
+                b.end();
+                b.end();
+                b.local_get(ctx.tmp_i64);
+                b.local_set(dst);
+            }
+        },
+        _ => {
+            // I64 checked signed overflow
+            match op {
+                0 => {
+                    b.local_get(l_slot);
+                    b.local_get(r_slot);
+                    b.i64_add();
+                    b.local_set(ctx.tmp_i64);
+                    // overflow iff ((l ^ res) & (r ^ res)) < 0
+                    b.local_get(l_slot);
+                    b.local_get(ctx.tmp_i64);
+                    b.i64_xor();
+                    b.local_get(r_slot);
+                    b.local_get(ctx.tmp_i64);
+                    b.i64_xor();
+                    b.i64_and();
+                    b.i64_const(0);
+                    b.i64_lt_s();
+                    b.if_(BlockType::Empty);
+                    b.i32_const(AbiStatus::Overflow as i32);
+                    b.call(rt.trap);
+                    b.end();
+                    b.local_get(ctx.tmp_i64);
+                    b.local_set(dst);
+                }
+                1 => {
+                    b.local_get(l_slot);
+                    b.local_get(r_slot);
+                    b.i64_sub();
+                    b.local_set(ctx.tmp_i64);
+                    // overflow iff ((l ^ r) & (l ^ res)) < 0
+                    b.local_get(l_slot);
+                    b.local_get(r_slot);
+                    b.i64_xor();
+                    b.local_get(l_slot);
+                    b.local_get(ctx.tmp_i64);
+                    b.i64_xor();
+                    b.i64_and();
+                    b.i64_const(0);
+                    b.i64_lt_s();
+                    b.if_(BlockType::Empty);
+                    b.i32_const(AbiStatus::Overflow as i32);
+                    b.call(rt.trap);
+                    b.end();
+                    b.local_get(ctx.tmp_i64);
+                    b.local_set(dst);
+                }
+                _ => {
+                    b.local_get(l_slot);
+                    b.local_get(r_slot);
+                    b.i64_mul();
+                    b.local_set(ctx.tmp_i64);
+                    // Guard MIN * -1 before dividing
+                    b.local_get(l_slot);
+                    b.i64_const(i64::MIN);
+                    b.i64_eq();
+                    b.local_get(r_slot);
+                    b.i64_const(-1);
+                    b.i64_eq();
+                    b.i32_and();
+                    b.if_(BlockType::Empty);
+                    b.i32_const(AbiStatus::Overflow as i32);
+                    b.call(rt.trap);
+                    b.end();
+                    b.local_get(l_slot);
+                    b.i64_const(0);
+                    b.i64_ne();
+                    b.if_(BlockType::Empty);
+                    b.local_get(ctx.tmp_i64);
+                    b.local_get(l_slot);
+                    b.i64_div_s();
+                    b.local_get(r_slot);
+                    b.i64_ne();
+                    b.if_(BlockType::Empty);
+                    b.i32_const(AbiStatus::Overflow as i32);
+                    b.call(rt.trap);
+                    b.end();
+                    b.end();
+                    b.local_get(ctx.tmp_i64);
+                    b.local_set(dst);
+                }
+            }
+        }
+    }
 }
 
 fn emit_inst(
@@ -569,7 +883,7 @@ fn emit_inst(
             b.local_set(dst);
         }
         InstKind::ConstInt(v) => {
-            b.i64_const(*v);
+            b.i64_const(canon_const_int(*v, &inst.ty));
             b.local_set(dst);
         }
         InstKind::ConstDecimal(d) => {
@@ -642,12 +956,7 @@ fn emit_inst(
                     b.i32_add();
                 }
             } else {
-                match ir_to_valtype(&leaf_ty) {
-                    ValType::I32 => b.i32_load(2, off),
-                    ValType::I64 => b.i64_load(3, off),
-                    ValType::F64 => b.f64_load(3, off),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_load(b, &leaf_ty, off);
             }
             b.local_set(dst);
         }
@@ -677,12 +986,7 @@ fn emit_inst(
                 } else {
                     b.local_get(ctx.tmp_ptr);
                     b.local_get(get(*fv));
-                    match ir_to_valtype(&fty) {
-                        ValType::I32 => b.i32_store(2, off),
-                        ValType::I64 => b.i64_store(3, off),
-                        ValType::F64 => b.f64_store(3, off),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                    }
+                    emit_wasm_store(b, &fty, off);
                 }
             }
             b.local_get(ctx.tmp_ptr);
@@ -702,12 +1006,7 @@ fn emit_inst(
                 b.call(rt.mem_clone);
             } else {
                 b.local_get(*base_slot);
-                match ir_to_valtype(&fty) {
-                    ValType::I32 => b.i32_load(2, off),
-                    ValType::I64 => b.i64_load(3, off),
-                    ValType::F64 => b.f64_load(3, off),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_load(b, &fty, off);
             }
             b.local_set(dst);
         }
@@ -727,36 +1026,16 @@ fn emit_inst(
             } else {
                 b.local_get(local_slots[local.0 as usize]);
                 b.local_get(get(*value));
-                match ir_to_valtype(&leaf_ty) {
-                    ValType::I32 => b.i32_store(2, off),
-                    ValType::I64 => b.i64_store(3, off),
-                    ValType::F64 => b.f64_store(3, off),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_store(b, &leaf_ty, off);
             }
             b.i32_const(0);
             b.local_set(dst);
         }
 
-        // Integer ops
-        InstKind::IntAdd(l, r) => {
-            b.local_get(get(*l));
-            b.local_get(get(*r));
-            b.i64_add();
-            b.local_set(dst);
-        }
-        InstKind::IntSub(l, r) => {
-            b.local_get(get(*l));
-            b.local_get(get(*r));
-            b.i64_sub();
-            b.local_set(dst);
-        }
-        InstKind::IntMul(l, r) => {
-            b.local_get(get(*l));
-            b.local_get(get(*r));
-            b.i64_mul();
-            b.local_set(dst);
-        }
+        // Fixed-width integer ops (`Int8..Int64`, `UInt8..UInt64`, checked overflow + bitwise)
+        InstKind::IntAdd(l, r) => emit_wasm_int_checked_bin(b, &inst.ty, 0, get(*l), get(*r), dst, ctx),
+        InstKind::IntSub(l, r) => emit_wasm_int_checked_bin(b, &inst.ty, 1, get(*l), get(*r), dst, ctx),
+        InstKind::IntMul(l, r) => emit_wasm_int_checked_bin(b, &inst.ty, 2, get(*l), get(*r), dst, ctx),
         InstKind::IntDiv(l, r) => {
             if !nonzero_ints.contains(r) {
                 b.local_get(get(*r));
@@ -766,9 +1045,27 @@ fn emit_inst(
                 b.call(rt.trap);
                 b.end();
             }
-            b.local_get(get(*l));
-            b.local_get(get(*r));
-            b.i64_div_s();
+            if inst.ty.is_signed_int() {
+                let min_v = inst.ty.int_type().unwrap().min_i128() as i64;
+                b.local_get(get(*l));
+                b.i64_const(min_v);
+                b.i64_eq();
+                b.local_get(get(*r));
+                b.i64_const(-1);
+                b.i64_eq();
+                b.i32_and();
+                b.if_(BlockType::Empty);
+                b.i32_const(AbiStatus::Overflow as i32);
+                b.call(rt.trap);
+                b.end();
+                b.local_get(get(*l));
+                b.local_get(get(*r));
+                b.i64_div_s();
+            } else {
+                b.local_get(get(*l));
+                b.local_get(get(*r));
+                b.i64_div_u();
+            }
             b.local_set(dst);
         }
         InstKind::IntRem(l, r) => {
@@ -780,29 +1077,271 @@ fn emit_inst(
                 b.call(rt.trap);
                 b.end();
             }
-            b.local_get(get(*l));
-            b.local_get(get(*r));
-            b.i64_rem_s();
+            if inst.ty.is_signed_int() {
+                let min_v = inst.ty.int_type().unwrap().min_i128() as i64;
+                b.local_get(get(*l));
+                b.i64_const(min_v);
+                b.i64_eq();
+                b.local_get(get(*r));
+                b.i64_const(-1);
+                b.i64_eq();
+                b.i32_and();
+                b.if_(BlockType::Empty);
+                b.i32_const(AbiStatus::Overflow as i32);
+                b.call(rt.trap);
+                b.end();
+                b.local_get(get(*l));
+                b.local_get(get(*r));
+                b.i64_rem_s();
+            } else {
+                b.local_get(get(*l));
+                b.local_get(get(*r));
+                b.i64_rem_u();
+            }
             b.local_set(dst);
         }
         InstKind::IntNeg(v) => {
+            let min_v = inst.ty.int_type().map(|it| it.min_i128() as i64).unwrap_or(i64::MIN);
+            b.local_get(get(*v));
+            b.i64_const(min_v);
+            b.i64_eq();
+            b.if_(BlockType::Empty);
+            b.i32_const(AbiStatus::Overflow as i32);
+            b.call(rt.trap);
+            b.end();
             b.i64_const(0);
             b.local_get(get(*v));
             b.i64_sub();
             b.local_set(dst);
         }
         InstKind::IntCmp(op, l, r) => {
+            let signed = val_slots[l].1.is_signed_int();
             b.local_get(get(*l));
             b.local_get(get(*r));
-            match op {
-                CmpOp::Eq => b.i64_eq(),
-                CmpOp::Ne => b.i64_ne(),
-                CmpOp::Lt => b.i64_lt_s(),
-                CmpOp::Le => b.i64_le_s(),
-                CmpOp::Gt => b.i64_gt_s(),
-                CmpOp::Ge => b.i64_ge_s(),
+            match (op, signed) {
+                (CmpOp::Eq, _) => b.i64_eq(),
+                (CmpOp::Ne, _) => b.i64_ne(),
+                (CmpOp::Lt, true) => b.i64_lt_s(),
+                (CmpOp::Lt, false) => b.i64_lt_u(),
+                (CmpOp::Le, true) => b.i64_le_s(),
+                (CmpOp::Le, false) => b.i64_le_u(),
+                (CmpOp::Gt, true) => b.i64_gt_s(),
+                (CmpOp::Gt, false) => b.i64_gt_u(),
+                (CmpOp::Ge, true) => b.i64_ge_s(),
+                (CmpOp::Ge, false) => b.i64_ge_u(),
             }
             b.local_set(dst);
+        }
+        InstKind::IntBitAnd(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_and();
+            b.local_set(dst);
+        }
+        InstKind::IntBitOr(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_or();
+            b.local_set(dst);
+        }
+        InstKind::IntBitXor(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_xor();
+            b.local_set(dst);
+        }
+        InstKind::IntBitNot(v) => {
+            b.local_get(get(*v));
+            b.i64_const(-1);
+            b.i64_xor();
+            emit_wasm_canon(b, &inst.ty);
+            b.local_set(dst);
+        }
+        InstKind::IntShl(l, r) => {
+            let bits = inst.ty.int_bits().unwrap_or(64) as i64;
+            b.local_get(get(*r));
+            b.i64_const(bits);
+            b.i64_ge_u();
+            b.if_(BlockType::Empty);
+            b.i32_const(AbiStatus::Overflow as i32);
+            b.call(rt.trap);
+            b.end();
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_shl();
+            emit_wasm_canon(b, &inst.ty);
+            b.local_set(dst);
+        }
+        InstKind::IntShr(l, r) => {
+            let bits = inst.ty.int_bits().unwrap_or(64) as i64;
+            b.local_get(get(*r));
+            b.i64_const(bits);
+            b.i64_ge_u();
+            b.if_(BlockType::Empty);
+            b.i32_const(AbiStatus::Overflow as i32);
+            b.call(rt.trap);
+            b.end();
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            if inst.ty.is_signed_int() {
+                b.i64_shr_s();
+            } else {
+                b.i64_shr_u();
+            }
+            b.local_set(dst);
+        }
+        InstKind::IntWrapAdd(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_add();
+            emit_wasm_canon(b, &inst.ty);
+            b.local_set(dst);
+        }
+        InstKind::IntWrapSub(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_sub();
+            emit_wasm_canon(b, &inst.ty);
+            b.local_set(dst);
+        }
+        InstKind::IntWrapMul(l, r) => {
+            b.local_get(get(*l));
+            b.local_get(get(*r));
+            b.i64_mul();
+            emit_wasm_canon(b, &inst.ty);
+            b.local_set(dst);
+        }
+        InstKind::IntRotL(v, n) | InstKind::IntRotR(v, n) => {
+            let is_left = matches!(inst.kind, InstKind::IntRotL(_, _));
+            let bits = inst.ty.int_bits().unwrap_or(64);
+            match bits {
+                64 => {
+                    b.local_get(get(*v));
+                    b.local_get(get(*n));
+                    if is_left {
+                        b.i64_rotl();
+                    } else {
+                        b.i64_rotr();
+                    }
+                    b.local_set(dst);
+                }
+                32 => {
+                    b.local_get(get(*v));
+                    b.i32_wrap_i64();
+                    b.local_get(get(*n));
+                    b.i32_wrap_i64();
+                    if is_left {
+                        b.i32_rotl();
+                    } else {
+                        b.i32_rotr();
+                    }
+                    if inst.ty.is_signed_int() {
+                        b.i64_extend_i32_s();
+                    } else {
+                        b.i64_extend_i32_u();
+                    }
+                    b.local_set(dst);
+                }
+                _ => {
+                    // 8-bit or 16-bit rotate: u = v & mask; k = n & (W-1); k2 = (W - k) & (W-1)
+                    let mask = inst.ty.int_type().unwrap().mask_u64() as i64;
+                    let w = bits as i64;
+                    let w_mask = w - 1;
+                    b.local_get(get(*v));
+                    b.i64_const(mask);
+                    b.i64_and();
+                    b.local_set(ctx.tmp_i64); // u
+                    b.local_get(get(*n));
+                    b.i64_const(w_mask);
+                    b.i64_and();
+                    b.local_set(ctx.tmp_i64_2); // k
+                    if is_left {
+                        // (u << k) | (u >> ((W - k) & (W - 1)))
+                        b.local_get(ctx.tmp_i64);
+                        b.local_get(ctx.tmp_i64_2);
+                        b.i64_shl();
+                        b.local_get(ctx.tmp_i64);
+                        b.i64_const(w);
+                        b.local_get(ctx.tmp_i64_2);
+                        b.i64_sub();
+                        b.i64_const(w_mask);
+                        b.i64_and();
+                        b.i64_shr_u();
+                    } else {
+                        // (u >> k) | (u << ((W - k) & (W - 1)))
+                        b.local_get(ctx.tmp_i64);
+                        b.local_get(ctx.tmp_i64_2);
+                        b.i64_shr_u();
+                        b.local_get(ctx.tmp_i64);
+                        b.i64_const(w);
+                        b.local_get(ctx.tmp_i64_2);
+                        b.i64_sub();
+                        b.i64_const(w_mask);
+                        b.i64_and();
+                        b.i64_shl();
+                    }
+                    b.i64_or();
+                    emit_wasm_canon(b, &inst.ty);
+                    b.local_set(dst);
+                }
+            }
+        }
+        InstKind::IntCast { src, dst_ty, .. } => {
+            b.local_get(get(*src));
+            emit_wasm_canon(b, dst_ty);
+            b.local_set(dst);
+        }
+        InstKind::IntTryCast {
+            src,
+            src_ty,
+            dst_ty,
+        } => {
+            let src_it = src_ty.int_type().unwrap();
+            let dst_it = dst_ty.int_type().unwrap();
+            if dst_it.can_widen_losslessly_from(src_it) {
+                b.local_get(get(*src));
+                emit_wasm_canon(b, dst_ty);
+                b.call(rt.res_ok);
+                b.local_set(dst);
+            } else {
+                // Evaluate in_range: i32 (1 = ok, 0 = overflow)
+                if !src_it.is_signed() {
+                    // src >= 0 always; check src <= dst_max (unsigned)
+                    b.local_get(get(*src));
+                    b.i64_const(dst_it.max_i128() as u64 as i64);
+                    b.i64_le_u();
+                } else if !dst_it.is_signed() {
+                    // src is signed, dst is unsigned (min == 0)
+                    b.local_get(get(*src));
+                    b.i64_const(0);
+                    b.i64_ge_s();
+                    if dst_it.max_i128() < src_it.max_i128() {
+                        b.local_get(get(*src));
+                        b.i64_const(dst_it.max_i128() as i64);
+                        b.i64_le_s();
+                        b.i32_and();
+                    }
+                } else {
+                    // both signed, narrowing: dst_min <= src && src <= dst_max
+                    b.local_get(get(*src));
+                    b.i64_const(dst_it.min_i128() as i64);
+                    b.i64_ge_s();
+                    b.local_get(get(*src));
+                    b.i64_const(dst_it.max_i128() as i64);
+                    b.i64_le_s();
+                    b.i32_and();
+                }
+                b.if_(BlockType::Empty);
+                b.local_get(get(*src));
+                emit_wasm_canon(b, dst_ty);
+                b.call(rt.res_ok);
+                b.local_set(dst);
+                b.else_();
+                b.i32_const(AbiStatus::Overflow as i32);
+                b.call(rt.res_err);
+                b.local_set(dst);
+                b.end();
+            }
         }
 
         // Exact Decimal128 ops (ZERO floats!)
@@ -999,6 +1538,22 @@ fn emit_inst(
             b.call(rt.str_split);
             b.local_set(dst);
         }
+        InstKind::StrAsBytes(s) => {
+            b.local_get(get(*s));
+            b.call(rt.str_as_bytes);
+            b.local_set(dst);
+        }
+        InstKind::StrFromUtf8(bytes_v) => {
+            b.local_get(get(*bytes_v));
+            b.call(rt.str_from_utf8);
+            b.local_set(dst);
+        }
+        InstKind::StrByteAt { str_val, index } => {
+            b.local_get(get(*str_val));
+            b.local_get(get(*index));
+            b.call(rt.str_byte_at);
+            b.local_set(dst);
+        }
         InstKind::DecParse(s) => {
             b.local_get(get(*s));
             b.call(rt.dec_parse);
@@ -1048,12 +1603,7 @@ fn emit_inst(
             } else {
                 b.local_get(ctx.tmp_ptr);
                 b.local_get(*v_slot);
-                match ir_to_valtype(v_ty) {
-                    ValType::I32 => b.i32_store(2, 0),
-                    ValType::I64 => b.i64_store(3, 0),
-                    ValType::F64 => b.f64_store(3, 0),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_store(b, v_ty, 0);
             }
             b.i32_const(0);
             b.local_set(dst);
@@ -1205,12 +1755,7 @@ fn emit_inst(
                         b.local_get(ctx.tmp_ptr);
                         b.i32_load(2, 0);
                         b.local_get(get(*ev));
-                        match ir_to_valtype(&elem_ty) {
-                            ValType::I32 => b.i32_store(2, off),
-                            ValType::I64 => b.i64_store(3, off),
-                            ValType::F64 => b.f64_store(3, off),
-                            ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                        }
+                        emit_wasm_store(b, &elem_ty, off);
                     }
                 }
             }
@@ -1260,12 +1805,7 @@ fn emit_inst(
             } else {
                 b.local_get(ctx.tmp_ptr);
                 b.local_get(get(*value));
-                match ir_to_valtype(&elem_ty) {
-                    ValType::I32 => b.i32_store(2, 0),
-                    ValType::I64 => b.i64_store(3, 0),
-                    ValType::F64 => b.f64_store(3, 0),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_store(b, &elem_ty, 0);
             }
             // len += 1
             b.local_get(get(*vec));
@@ -1286,12 +1826,7 @@ fn emit_inst(
                 b.i32_const(esz as i32);
                 b.call(rt.mem_clone);
             } else {
-                match ir_to_valtype(&inst.ty) {
-                    ValType::I32 => b.i32_load(2, 0),
-                    ValType::I64 => b.i64_load(3, 0),
-                    ValType::F64 => b.f64_load(3, 0),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_load(b, &inst.ty, 0);
             }
             b.local_set(dst);
         }
@@ -1307,12 +1842,7 @@ fn emit_inst(
                 b.call(rt.mem_copy);
             } else {
                 b.local_get(get(*value));
-                match ir_to_valtype(&elem_ty) {
-                    ValType::I32 => b.i32_store(2, 0),
-                    ValType::I64 => b.i64_store(3, 0),
-                    ValType::F64 => b.f64_store(3, 0),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_store(b, &elem_ty, 0);
             }
             b.i32_const(0);
             b.local_set(dst);
@@ -1373,21 +1903,8 @@ fn emit_inst(
                 b.i32_const(elem_sz as i32);
                 b.i32_mul();
                 b.i32_add();
-                match ir_to_valtype(&inner) {
-                    ValType::I32 => {
-                        b.i32_load(2, 0);
-                        b.i32_store(2, payload_off);
-                    }
-                    ValType::I64 => {
-                        b.i64_load(3, 0);
-                        b.i64_store(3, payload_off);
-                    }
-                    ValType::F64 => {
-                        b.f64_load(3, 0);
-                        b.f64_store(3, payload_off);
-                    }
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_load(b, &inner, 0);
+                emit_wasm_store(b, &inner, payload_off);
             }
             b.end();
             b.local_get(ctx.tmp_ptr);
@@ -1479,12 +1996,7 @@ fn emit_inst(
                 b.i32_const(elem_sz as i32);
                 b.call(rt.mem_clone);
             } else {
-                match ir_to_valtype(&inst.ty) {
-                    ValType::I32 => b.i32_load(2, 0),
-                    ValType::I64 => b.i64_load(3, 0),
-                    ValType::F64 => b.f64_load(3, 0),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_load(b, &inst.ty, 0);
             }
             b.local_set(dst);
         }
@@ -1511,12 +2023,7 @@ fn emit_inst(
                 } else {
                     b.local_get(ctx.tmp_ptr);
                     b.local_get(get(*fv));
-                    match ir_to_valtype(&fty) {
-                        ValType::I32 => b.i32_store(2, off),
-                        ValType::I64 => b.i64_store(3, off),
-                        ValType::F64 => b.f64_store(3, off),
-                        ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                    }
+                    emit_wasm_store(b, &fty, off);
                 }
             }
             b.local_get(ctx.tmp_ptr);
@@ -1540,12 +2047,7 @@ fn emit_inst(
                 b.call(rt.mem_clone);
             } else {
                 b.local_get(get(*env));
-                match ir_to_valtype(&fty) {
-                    ValType::I32 => b.i32_load(2, off),
-                    ValType::I64 => b.i64_load(3, off),
-                    ValType::F64 => b.f64_load(3, off),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_load(b, &fty, off);
             }
             b.local_set(dst);
         }
@@ -1648,12 +2150,7 @@ fn emit_inst(
             } else {
                 b.local_get(ctx.tmp_ptr);
                 b.local_get(get(*val));
-                match ir_to_valtype(&inner) {
-                    ValType::I32 => b.i32_store(2, off),
-                    ValType::I64 => b.i64_store(3, off),
-                    ValType::F64 => b.f64_store(3, off),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_store(b, &inner, off);
             }
             b.local_get(ctx.tmp_ptr);
             b.local_set(dst);
@@ -1692,12 +2189,7 @@ fn emit_inst(
                 b.call(rt.mem_clone);
             } else {
                 b.local_get(*opt_slot);
-                match ir_to_valtype(&inner) {
-                    ValType::I32 => b.i32_load(2, off),
-                    ValType::I64 => b.i64_load(3, off),
-                    ValType::F64 => b.f64_load(3, off),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_load(b, &inner, off);
             }
             b.local_set(dst);
         }
@@ -1718,20 +2210,17 @@ fn emit_inst(
                 if fty.is_aggregate() {
                     let (fsz, _) = wasm_type_layout(ctx.module, &fty);
                     b.local_get(ctx.tmp_ptr);
-                    b.i32_const(off as i32);
-                    b.i32_add();
+                    if off > 0 {
+                        b.i32_const(off as i32);
+                        b.i32_add();
+                    }
                     b.local_get(get(*fv));
                     b.i32_const(fsz as i32);
                     b.call(rt.mem_copy);
                 } else {
                     b.local_get(ctx.tmp_ptr);
                     b.local_get(get(*fv));
-                    match ir_to_valtype(&fty) {
-                        ValType::I32 => b.i32_store(2, off),
-                        ValType::I64 => b.i64_store(3, off),
-                        ValType::F64 => b.f64_store(3, off),
-                        ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                    }
+                    emit_wasm_store(b, &fty, off);
                 }
             }
             b.local_get(ctx.tmp_ptr);
@@ -1759,12 +2248,7 @@ fn emit_inst(
                 b.call(rt.mem_clone);
             } else {
                 b.local_get(*base_slot);
-                match ir_to_valtype(&fty) {
-                    ValType::I32 => b.i32_load(2, off),
-                    ValType::I64 => b.i64_load(3, off),
-                    ValType::F64 => b.f64_load(3, off),
-                    ValType::F32 => unreachable!("VELO IR lowers floats to F64"),
-                }
+                emit_wasm_load(b, &fty, off);
             }
             b.local_set(dst);
         }
@@ -1872,8 +2356,13 @@ fn emit_inst(
             b.local_set(dst);
         }
         InstKind::PrintInt(v) => {
-            b.local_get(get(*v));
-            b.call(rt.print_i64);
+            let (vslot, vty) = &val_slots[v];
+            b.local_get(*vslot);
+            if vty.is_signed_int() {
+                b.call(rt.print_i64);
+            } else {
+                b.call(rt.print_u64);
+            }
             b.i32_const(0);
             b.local_set(dst);
         }
