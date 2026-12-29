@@ -203,6 +203,7 @@ fn primitive_effect(kind: &InstKind) -> Option<&'static str> {
         InstKind::EnvArgs | InstKind::EnvVar(_) => Some("env.read"),
         InstKind::ProcessExit(_) => Some("process.exit"),
         InstKind::CryptoRandomBytes(_) => Some("crypto.random"),
+        InstKind::UnsafeEffectBarrier => Some("sys.unsafe"),
         InstKind::ExternCall { .. } => Some("ffi.unsafe"),
         InstKind::CancelTokenNew | InstKind::CancelTokenCancel(_) | InstKind::TaskEffectBarrier => {
             Some("concurrency.task")

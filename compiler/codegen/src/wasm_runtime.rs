@@ -115,6 +115,8 @@ pub struct RuntimeFuncs {
 
     // Modular M19 WASI OS I/O & CSPRNG helpers
     pub m19: crate::wasm_m19_runtime::M19RuntimeFuncs,
+    // M20 Systems Arena & Cryptographic Constant-Time / Zeroize helpers
+    pub m20: crate::wasm_m20_runtime::M20RuntimeFuncs,
 }
 
 /// Static data pool starting at `0x0400`.
@@ -300,6 +302,7 @@ pub fn emit_runtime(
             crate::wasm_m19_runtime::reserve_m19_funcs(module, wasi_needs, &mut m19);
             m19
         },
+        m20: crate::wasm_m20_runtime::reserve_m20_funcs(module),
     };
 
     build_alloc(module, &rt);
@@ -344,6 +347,7 @@ pub fn emit_runtime(
     crate::wasm_m14_runtime::emit_m14_runtime(module, &rt);
     crate::wasm_m17_runtime::emit_m17_runtime(module, &rt);
     crate::wasm_m19_runtime::emit_m19_runtime(module, &rt, data, wasi_needs);
+    crate::wasm_m20_runtime::emit_m20_runtime(module, &rt);
 
     rt
 }

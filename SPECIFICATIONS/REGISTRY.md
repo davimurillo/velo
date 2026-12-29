@@ -58,6 +58,7 @@
 | `VELO-SPEC-020` | 0.4.0 | Enteros de Ancho Fijo (`Int8..UInt64`), Operadores Bit a Bit, `Bytes` y `std::hash` (SHA-256) (Hito M17) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-020-fixed-ints-bitwise-bytes.md` |
 | `VELO-SPEC-021` | 0.4.0 | Heap Controlado (`Box<T>`), ADTs Recursivos, Slices Mutables (`&mut [T]`) y `HashSet<T>` Determinista (Hito M18) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-021-box-mut-slices-hashset.md` |
 | `VELO-SPEC-022` | 0.4.0 | E/S Real de Sistema (`std::fs`, `std::io`, `std::env`, `std::process`) y CSPRNG (`std::crypto`) bajo *Default Deny* (Hito M19) | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-022-os-wasi-io-and-csprng.md` |
+| `VELO-SPEC-023` | 0.4.0 | Perfil `VELO SYSTEMS` (`unsafe`, `*const T`/`*mut T`, `Arena`) y Primitivas Criptográficas (`zeroize`, `ct_*`) (Hito M20) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-023-systems-unsafe-pointers-arena-ct.md` |
 
 ---
 
@@ -109,7 +110,7 @@
 
 ---
 
-## 6. Matriz de Funcionalidades (`VELO v0.4.0-dev` — En progreso: M17–M19 Completados)
+## 6. Matriz de Funcionalidades (`VELO v0.4.0-dev` — En progreso: M17–M20 Completados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
@@ -117,3 +118,4 @@
 | Enteros de ancho fijo (`Int8..UInt64`), operadores bit a bit (`& \| ^ ~ << >>`), `wrapping_*`/`rotate_*`, conversiones seguras (`from_*`/`try_from_*`/`wrapping_to_*`), `Bytes`/UTF-8 y `std::hash` (SHA-256 en VELO puro) | `VELO-SPEC-020` | `VERIFIED` | `AT-24a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, 3 vectores oficiales NIST FIPS 180-4 SHA-256, validación UTF-8 RFC 3629 `InvalidUtf8 (17)`, 5 traps `Overflow`/`DivisionByZero`, `E0301`/`E0302`/`E0308`/`W0101`, `velo fmt --check`) + `standard_library/core/hash.velo` + `examples/bytes_and_sha256.velo` |
 | Heap controlado (`Box<T>`), ADTs recursivos (`enum`/`struct`), slices mutables (`&mut [T]`, `.swap`, `ms[i] = x`) y `HashSet<T>` determinista | `VELO-SPEC-021` | `VERIFIED` | `AT-25a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, evaluador AST `enum Expr` + lista enlazada `struct Node`, ordenamiento in-place `&mut [T]` con liberación NLL, `HashSet<String/UInt32/Decimal>` canónico, 5 traps `IndexOutOfBounds (9)`, `E0311`/`E0312`/`E0313`/`E0401`–`E0404`, `velo fmt --check`) + `examples/box_slices_and_hashset.velo` |
 | E/S real de sistema (`std::fs`, `std::io`, `std::env`, `std::process`), CSPRNG (`std::crypto::random_bytes`) y sandbox *Default Deny* (`--allow-fs`, `--allow-env`, `--env`, `--allow-random`, `--`) | `VELO-SPEC-022` | `VERIFIED` | `AT-26a..d` (paridad bit-a-bit `stdout`/`stderr`/exit code WASM vs LLVM `O0`/`O1`, `NotFound (13)`/`PermissionDenied (14)`/`InvalidUtf8 (17)`/`InvalidFormat (5)`, bloqueo *Default Deny* + anti-*path-traversal* `../`, ocultamiento `__VELO_*`, CSPRNG `random_get`/`arc4random_buf` + SHA-256, `E0501`/`W0101`, `velo fmt --check`) + `standard_library/core/{fs,io,env,process,crypto}.velo` + `examples/os_io_and_csprng.velo` |
+| Perfil `VELO SYSTEMS` (`unsafe { ... }`, `*const T`/`*mut T`, `Arena` determinista con NLL y `.reset_zeroize()`) y primitivas criptográficas (`std::crypto::{zeroize, ct_eq, ct_select_u8/i16/u32}`) | `VELO-SPEC-023` | `VERIFIED` | `AT-27a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, `unsafe` bajo `--profile systems` + `effects [sys.unsafe]`, punteros crudos sobre `Int64`/`UInt8`/`Decimal`/`struct`, `Arena` con alineaciones 1/4/8/16 y `OutOfMemory (15)`/`InvalidFormat (5)`, `zeroize` volátil + `ct_eq`/`ct_select_*`, `E0501`/`E0502`/`E0503`/`E0401`–`E0404`/`E0312`, `velo fmt --check`) + `standard_library/core/crypto.velo` + `examples/systems_arena_and_crypto.velo` |

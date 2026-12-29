@@ -9,6 +9,7 @@ pub mod wasm_bin;
 mod wasm_m14_runtime;
 mod wasm_m17_runtime;
 mod wasm_m19_runtime;
+mod wasm_m20_runtime;
 mod wasm_runtime;
 
 pub use bindings::{emit_c_header, emit_web_bindings};
@@ -209,6 +210,8 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::Option(_)
         | IrType::Vec(_)
         | IrType::Box(_)
+        | IrType::RawPtr { .. }
+        | IrType::Arena
         | IrType::HashMap(_, _)
         | IrType::CancelToken
         | IrType::OpaquePtr
@@ -255,6 +258,8 @@ pub(crate) fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
         | IrType::Result(_, _)
         | IrType::Vec(_)
         | IrType::Box(_)
+        | IrType::RawPtr { .. }
+        | IrType::Arena
         | IrType::HashMap(_, _)
         | IrType::CancelToken
         | IrType::OpaquePtr => (4, 4),
@@ -2606,6 +2611,141 @@ fn emit_inst(
         InstKind::CryptoRandomBytes(len) => {
             b.local_get(get(*len));
             b.call(rt.m19.crypto_random_bytes.unwrap());
+            b.local_set(dst);
+        }
+        InstKind::UnsafeEffectBarrier => {
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::PtrNull => {
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::PtrOf(src) => {
+            let deref = match &val_slots[src].1 {
+                IrType::Ref { inner, .. } => inner.as_ref(),
+                other => other,
+            };
+            b.local_get(get(*src));
+            match deref {
+                IrType::Vec(_) => b.i32_load(2, 0),
+                IrType::Slice(_) | IrType::MutSlice(_) => b.i32_wrap_i64(),
+                _ => {} // Box<T> already is the raw data pointer
+            }
+            b.local_set(dst);
+        }
+        InstKind::PtrIsNull(p) => {
+            b.local_get(get(*p));
+            b.i32_eqz();
+            b.local_set(dst);
+        }
+        InstKind::PtrCastConst(p) => {
+            b.local_get(get(*p));
+            b.local_set(dst);
+        }
+        InstKind::PtrOffset { ptr, delta } => {
+            let elem_ty = match &inst.ty {
+                IrType::RawPtr { inner, .. } => inner.as_ref(),
+                other => other,
+            };
+            let (sz, al) = wasm_type_layout(ctx.module, elem_ty);
+            let stride = align_up(sz, al) as i32;
+            b.local_get(get(*ptr));
+            b.local_get(get(*delta));
+            b.i32_wrap_i64();
+            b.i32_const(stride);
+            b.i32_mul();
+            b.i32_add();
+            b.local_set(dst);
+        }
+        InstKind::PtrRead(ptr) => {
+            if inst.ty.is_aggregate() {
+                let (sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+                b.local_get(get(*ptr));
+                b.i32_const(sz as i32);
+                b.call(rt.mem_clone);
+            } else {
+                b.local_get(get(*ptr));
+                emit_wasm_load(b, &inst.ty, 0);
+            }
+            b.local_set(dst);
+        }
+        InstKind::PtrWrite { ptr, value } => {
+            let val_ty = val_slots[value].1.clone();
+            if val_ty.is_aggregate() {
+                let (sz, _) = wasm_type_layout(ctx.module, &val_ty);
+                b.local_get(get(*ptr));
+                b.local_get(get(*value));
+                b.i32_const(sz as i32);
+                b.call(rt.mem_copy);
+            } else {
+                b.local_get(get(*ptr));
+                b.local_get(get(*value));
+                emit_wasm_store(b, &val_ty, 0);
+            }
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::ArenaNew(cap) => {
+            b.local_get(get(*cap));
+            b.call(rt.m20.arena_new);
+            b.local_set(dst);
+        }
+        InstKind::ArenaCap(a) => {
+            b.local_get(get(*a));
+            b.i32_load(2, 4);
+            b.i64_extend_i32_u();
+            b.local_set(dst);
+        }
+        InstKind::ArenaUsed(a) => {
+            b.local_get(get(*a));
+            b.i32_load(2, 8);
+            b.i64_extend_i32_u();
+            b.local_set(dst);
+        }
+        InstKind::ArenaReset { arena, zeroize } => {
+            b.local_get(get(*arena));
+            b.i32_const(if *zeroize { 1 } else { 0 });
+            b.call(rt.m20.arena_reset);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::ArenaAllocBytes { arena, size, align } => {
+            b.local_get(get(*arena));
+            b.local_get(get(*size));
+            b.local_get(get(*align));
+            b.call(rt.m20.arena_alloc_bytes);
+            b.local_set(dst);
+        }
+        InstKind::ArenaAllocRaw { arena, size, align } => {
+            b.local_get(get(*arena));
+            b.local_get(get(*size));
+            b.local_get(get(*align));
+            b.call(rt.m20.arena_alloc_raw);
+            b.local_set(dst);
+        }
+        InstKind::CryptoZeroize(buf) => {
+            b.local_get(get(*buf));
+            b.i32_wrap_i64();
+            b.local_get(get(*buf));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.i32_wrap_i64();
+            b.call(rt.m20.crypto_zeroize);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::CryptoCtEq { a, b: rhs } => {
+            b.local_get(get(*a));
+            b.local_get(get(*rhs));
+            b.call(rt.m20.crypto_ct_eq);
+            b.local_set(dst);
+        }
+        InstKind::CryptoCtSelect { choice, a, b: rhs } => {
+            b.local_get(get(*choice));
+            b.local_get(get(*a));
+            b.local_get(get(*rhs));
+            b.call(rt.m20.crypto_ct_select);
             b.local_set(dst);
         }
         InstKind::PrintInt(v) => {

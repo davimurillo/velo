@@ -241,6 +241,10 @@ pub enum TypeExprKind {
     },
     Slice(Box<TypeExpr>),
     MutSlice(Box<TypeExpr>),
+    RawPtr {
+        mutable: bool,
+        inner: Box<TypeExpr>,
+    },
     Fn {
         params: Vec<TypeExpr>,
         return_type: Box<TypeExpr>,
@@ -539,5 +543,6 @@ pub enum ExprKind {
         arms: Vec<MatchArm>,
     },
     Block(Block),
+    UnsafeBlock(Block),
     Error,
 }

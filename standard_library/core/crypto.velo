@@ -1,11 +1,37 @@
-/// VELO Standard Library — `std::crypto` (`VELO-SPEC-022`, M19)
+/// VELO Standard Library — `std::crypto` (`VELO-SPEC-022`, `VELO-SPEC-023`, M19–M20)
 ///
-/// Operating-system and WASI cryptographically secure random byte generation (CSPRNG)
-/// under Default-Deny effect `crypto.random` and `--allow-random` capability flag.
-/// Foundation for post-quantum cryptography (`std::crypto::pqc`: ML-KEM / ML-DSA).
+/// Operating-system and WASI cryptographically secure random byte generation (CSPRNG),
+/// volatile secret-buffer zeroization, and branchless constant-time comparison/selection.
+/// Direct security foundation for post-quantum cryptography (`std::crypto::pqc`: ML-KEM / ML-DSA).
 
 /// Generates `len` cryptographically secure random bytes from the host OS / WASI CSPRNG.
 /// Returns `Err(InvalidFormat = 5)` if `len < 0` or `Err(PermissionDenied = 14)` if denied.
 pub fn random_bytes(len: Int64) -> Result<Bytes, Error> effects [crypto.random] {
     return __velo_crypto_random_bytes(len)
+}
+
+/// Overwrites every byte of `buf` with `0x00` using a volatile memory barrier resistant to
+/// dead-store elimination under optimizing compilers.
+pub fn zeroize(buf: &mut [UInt8]) -> Unit {
+    __velo_crypto_zeroize(buf)
+}
+
+/// Constant-time equality over byte slices (never exits early on differing bytes; returns `false` if lengths differ).
+pub fn ct_eq(a: &[UInt8], b: &[UInt8]) -> Bool {
+    return __velo_crypto_ct_eq(a, b)
+}
+
+/// Branchless constant-time selection on `UInt8`: returns `a` if `choice` is `true`, else `b`.
+pub fn ct_select_u8(choice: Bool, a: UInt8, b: UInt8) -> UInt8 {
+    return __velo_crypto_ct_select_u8(choice, a, b)
+}
+
+/// Branchless constant-time selection on `Int16` (ML-KEM polynomial coefficients): returns `a` if `choice`, else `b`.
+pub fn ct_select_i16(choice: Bool, a: Int16, b: Int16) -> Int16 {
+    return __velo_crypto_ct_select_i16(choice, a, b)
+}
+
+/// Branchless constant-time selection on `UInt32` (ML-DSA / SHA words): returns `a` if `choice`, else `b`.
+pub fn ct_select_u32(choice: Bool, a: UInt32, b: UInt32) -> UInt32 {
+    return __velo_crypto_ct_select_u32(choice, a, b)
 }

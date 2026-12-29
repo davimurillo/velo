@@ -68,6 +68,11 @@ pub enum IrType {
     CancelToken,
     Slice(Box<IrType>),
     MutSlice(Box<IrType>),
+    RawPtr {
+        mutable: bool,
+        inner: Box<IrType>,
+    },
+    Arena,
     Fn {
         params: Vec<IrType>,
         return_type: Box<IrType>,
@@ -214,6 +219,11 @@ impl IrType {
             Type::MutSlice(elem) => {
                 Self::MutSlice(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
             }
+            Type::RawPtr { mutable, inner } => Self::RawPtr {
+                mutable: *mutable,
+                inner: Box::new(Self::from_velo_type(inner, struct_ids, enum_ids)),
+            },
+            Type::Arena => Self::Arena,
             Type::Fn {
                 params,
                 return_type,
@@ -318,6 +328,7 @@ impl IrType {
             | Self::Error
             | Self::CancelToken
             | Self::Slice(_)
+            | Self::RawPtr { .. }
             | Self::Fn { .. }
             | Self::OpaquePtr => true,
             Self::Ref { mutable, .. } => !mutable,
@@ -327,6 +338,7 @@ impl IrType {
             | Self::Box(_)
             | Self::MutSlice(_)
             | Self::HashMap(_, _)
+            | Self::Arena
             | Self::Struct(_)
             | Self::Enum(_) => false,
             Self::Option(inner) => inner.is_copy(),
@@ -367,6 +379,15 @@ impl fmt::Display for IrType {
             Self::CancelToken => f.write_str("cancel_token"),
             Self::Slice(elem) => write!(f, "slice<{elem}>"),
             Self::MutSlice(elem) => write!(f, "mut_slice<{elem}>"),
+            Self::RawPtr {
+                mutable: false,
+                inner,
+            } => write!(f, "*const {inner}"),
+            Self::RawPtr {
+                mutable: true,
+                inner,
+            } => write!(f, "*mut {inner}"),
+            Self::Arena => f.write_str("arena"),
             Self::Fn {
                 params,
                 return_type,
@@ -467,6 +488,7 @@ impl IrModule {
             | IrType::Error
             | IrType::CancelToken
             | IrType::Slice(_)
+            | IrType::RawPtr { .. }
             | IrType::Fn { .. }
             | IrType::OpaquePtr => true,
             IrType::Ref { mutable, .. } => !mutable,
@@ -475,7 +497,8 @@ impl IrModule {
             | IrType::Vec(_)
             | IrType::Box(_)
             | IrType::MutSlice(_)
-            | IrType::HashMap(_, _) => false,
+            | IrType::HashMap(_, _)
+            | IrType::Arena => false,
             IrType::Option(inner) => self.is_type_copy(inner),
             IrType::Tuple(elems) => elems.iter().all(|e| self.is_type_copy(e)),
             IrType::Struct(sid) => self
@@ -853,6 +876,47 @@ pub enum InstKind {
     EnvVar(ValueId),
     ProcessExit(ValueId),
     CryptoRandomBytes(ValueId),
+    UnsafeEffectBarrier,
+    PtrNull,
+    PtrOf(ValueId),
+    PtrIsNull(ValueId),
+    PtrCastConst(ValueId),
+    PtrOffset {
+        ptr: ValueId,
+        delta: ValueId,
+    },
+    PtrRead(ValueId),
+    PtrWrite {
+        ptr: ValueId,
+        value: ValueId,
+    },
+    ArenaNew(ValueId),
+    ArenaCap(ValueId),
+    ArenaUsed(ValueId),
+    ArenaReset {
+        arena: ValueId,
+        zeroize: bool,
+    },
+    ArenaAllocBytes {
+        arena: ValueId,
+        size: ValueId,
+        align: ValueId,
+    },
+    ArenaAllocRaw {
+        arena: ValueId,
+        size: ValueId,
+        align: ValueId,
+    },
+    CryptoZeroize(ValueId),
+    CryptoCtEq {
+        a: ValueId,
+        b: ValueId,
+    },
+    CryptoCtSelect {
+        choice: ValueId,
+        a: ValueId,
+        b: ValueId,
+    },
     Assert {
         cond: ValueId,
         msg: Option<StringId>,
@@ -2185,6 +2249,36 @@ impl<'a> FnLowerer<'a> {
                                     expr.span,
                                 );
                             }
+                            "__velo_crypto_zeroize" => {
+                                return self.emit(
+                                    IrType::Unit,
+                                    InstKind::CryptoZeroize(arg_vals[0]),
+                                    expr.span,
+                                );
+                            }
+                            "__velo_crypto_ct_eq" => {
+                                return self.emit(
+                                    IrType::Bool,
+                                    InstKind::CryptoCtEq {
+                                        a: arg_vals[0],
+                                        b: arg_vals[1],
+                                    },
+                                    expr.span,
+                                );
+                            }
+                            "__velo_crypto_ct_select_u8"
+                            | "__velo_crypto_ct_select_i16"
+                            | "__velo_crypto_ct_select_u32" => {
+                                return self.emit(
+                                    ir_ty,
+                                    InstKind::CryptoCtSelect {
+                                        choice: arg_vals[0],
+                                        a: arg_vals[1],
+                                        b: arg_vals[2],
+                                    },
+                                    expr.span,
+                                );
+                            }
                             "Ok" => {
                                 return self.emit(ir_ty, InstKind::MakeOk(arg_vals[0]), expr.span);
                             }
@@ -2234,6 +2328,12 @@ impl<'a> FnLowerer<'a> {
                             }
                             ("Box", "new") => {
                                 return self.emit(ir_ty, InstKind::BoxNew(arg_vals[0]), expr.span);
+                            }
+                            ("Arena", "new") => {
+                                return self.emit(ir_ty, InstKind::ArenaNew(arg_vals[0]), expr.span);
+                            }
+                            ("Ptr", "null") | ("Ptr", "null_mut") => {
+                                return self.emit(ir_ty, InstKind::PtrNull, expr.span);
                             }
                             ("HashSet", "new") => {
                                 return self.emit(ir_ty, InstKind::MapNew, expr.span);
@@ -2539,7 +2639,7 @@ impl<'a> FnLowerer<'a> {
                         let is_slice = is_immut_slice || is_mut_slice;
                         let needs_mut = matches!(
                             method.name.as_str(),
-                            "push" | "pop" | "as_mut_slice" | "slice_mut" | "swap"
+                            "push" | "pop" | "as_mut_slice" | "slice_mut" | "swap" | "as_mut_ptr"
                         );
                         let col_val = if is_immut_slice {
                             self.lower_expr(receiver)
@@ -2756,6 +2856,9 @@ impl<'a> FnLowerer<'a> {
                                 ir_ty,
                                 expr.span,
                             ),
+                            "as_ptr" | "as_mut_ptr" => {
+                                self.emit(ir_ty, InstKind::PtrOf(col_val), expr.span)
+                            }
                             _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                         };
                     }
@@ -2785,6 +2888,129 @@ impl<'a> FnLowerer<'a> {
                                 let b_val = self.lower_expr(receiver);
                                 self.emit(ir_ty, InstKind::BoxGet(b_val), expr.span)
                             }
+                            "as_ptr" => {
+                                let b_ref = self.lower_borrowed_base(receiver);
+                                self.emit(ir_ty, InstKind::PtrOf(b_ref), expr.span)
+                            }
+                            "as_mut_ptr" => {
+                                let b_ref = self.lower_mut_borrowed_base(receiver);
+                                self.emit(ir_ty, InstKind::PtrOf(b_ref), expr.span)
+                            }
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::RawPtr { .. }) => {
+                        let ptr_val = self.lower_expr(receiver);
+                        let arg_vals: Vec<ValueId> =
+                            args.iter().map(|a| self.lower_expr(a)).collect();
+                        return match method.name.as_str() {
+                            "is_null" => {
+                                self.emit(IrType::Bool, InstKind::PtrIsNull(ptr_val), expr.span)
+                            }
+                            "as_const" => {
+                                self.emit(ir_ty, InstKind::PtrCastConst(ptr_val), expr.span)
+                            }
+                            "read" => self.emit(ir_ty, InstKind::PtrRead(ptr_val), expr.span),
+                            "write" => self.emit(
+                                IrType::Unit,
+                                InstKind::PtrWrite {
+                                    ptr: ptr_val,
+                                    value: arg_vals[0],
+                                },
+                                expr.span,
+                            ),
+                            "offset" | "add" => self.emit(
+                                ir_ty,
+                                InstKind::PtrOffset {
+                                    ptr: ptr_val,
+                                    delta: arg_vals[0],
+                                },
+                                expr.span,
+                            ),
+                            "sub" => {
+                                let neg = self.emit(
+                                    IrType::I64,
+                                    InstKind::IntNeg(arg_vals[0]),
+                                    expr.span,
+                                );
+                                self.emit(
+                                    ir_ty,
+                                    InstKind::PtrOffset {
+                                        ptr: ptr_val,
+                                        delta: neg,
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::Arena) => {
+                        let needs_mut = matches!(
+                            method.name.as_str(),
+                            "reset" | "reset_zeroize" | "alloc_bytes" | "alloc_raw"
+                        );
+                        let arena_val = if needs_mut {
+                            self.lower_mut_borrowed_base(receiver)
+                        } else {
+                            self.lower_borrowed_base(receiver)
+                        };
+                        let arg_vals: Vec<ValueId> =
+                            args.iter().map(|a| self.lower_expr(a)).collect();
+                        return match method.name.as_str() {
+                            "capacity" => {
+                                self.emit(IrType::I64, InstKind::ArenaCap(arena_val), expr.span)
+                            }
+                            "used" => {
+                                self.emit(IrType::I64, InstKind::ArenaUsed(arena_val), expr.span)
+                            }
+                            "remaining" => {
+                                let cap = self.emit(
+                                    IrType::I64,
+                                    InstKind::ArenaCap(arena_val),
+                                    expr.span,
+                                );
+                                let used = self.emit(
+                                    IrType::I64,
+                                    InstKind::ArenaUsed(arena_val),
+                                    expr.span,
+                                );
+                                self.emit(IrType::I64, InstKind::IntSub(cap, used), expr.span)
+                            }
+                            "reset" => self.emit(
+                                IrType::Unit,
+                                InstKind::ArenaReset {
+                                    arena: arena_val,
+                                    zeroize: false,
+                                },
+                                expr.span,
+                            ),
+                            "reset_zeroize" => self.emit(
+                                IrType::Unit,
+                                InstKind::ArenaReset {
+                                    arena: arena_val,
+                                    zeroize: true,
+                                },
+                                expr.span,
+                            ),
+                            "alloc_bytes" => self.emit(
+                                ir_ty,
+                                InstKind::ArenaAllocBytes {
+                                    arena: arena_val,
+                                    size: arg_vals[0],
+                                    align: arg_vals[1],
+                                },
+                                expr.span,
+                            ),
+                            "alloc_raw" => self.emit(
+                                ir_ty,
+                                InstKind::ArenaAllocRaw {
+                                    arena: arena_val,
+                                    size: arg_vals[0],
+                                    align: arg_vals[1],
+                                },
+                                expr.span,
+                            ),
                             _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                         };
                     }
@@ -3766,6 +3992,10 @@ impl<'a> FnLowerer<'a> {
                 self.lower_match(scrutinee, arms, ir_ty, expr.span)
             }
             ast::ExprKind::Block(b) => self.lower_block(b),
+            ast::ExprKind::UnsafeBlock(b) => {
+                self.emit(IrType::Unit, InstKind::UnsafeEffectBarrier, expr.span);
+                self.lower_block(b)
+            }
             ast::ExprKind::StructLiteral { name, fields, .. } => {
                 let sname = self
                     .checked
@@ -6619,6 +6849,154 @@ fn verify_inst(
                 errors.push(IrVerifyError {
                     function: func.name.clone(),
                     message: format!("crypto_random_bytes len must be `i64`, found `{lt}`"),
+                });
+            }
+        }
+        InstKind::PtrIsNull(p) | InstKind::PtrCastConst(p) | InstKind::PtrRead(p) => {
+            if let Some(pt) = require_val(func, *p, val_types, errors)
+                && !matches!(pt, IrType::RawPtr { .. })
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("raw pointer op expected `*const/*mut`, found `{pt}`"),
+                });
+            }
+        }
+        InstKind::PtrOffset { ptr, delta } => {
+            if let Some(pt) = require_val(func, *ptr, val_types, errors)
+                && !matches!(pt, IrType::RawPtr { .. })
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("ptr_offset expected raw pointer, found `{pt}`"),
+                });
+            }
+            if let Some(dt) = require_val(func, *delta, val_types, errors)
+                && *dt != IrType::I64
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("ptr_offset delta must be `i64`, found `{dt}`"),
+                });
+            }
+        }
+        InstKind::PtrWrite { ptr, value } => {
+            if let Some(pt) = require_val(func, *ptr, val_types, errors) {
+                match pt {
+                    IrType::RawPtr {
+                        mutable: true,
+                        inner,
+                    } => {
+                        if let Some(vt) = require_val(func, *value, val_types, errors)
+                            && vt != inner.as_ref()
+                        {
+                            errors.push(IrVerifyError {
+                                function: func.name.clone(),
+                                message: format!("ptr_write mismatch: expected `{inner}`, found `{vt}`"),
+                            });
+                        }
+                    }
+                    other => errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("ptr_write expected `*mut _`, found `{other}`"),
+                    }),
+                }
+            }
+        }
+        InstKind::ArenaNew(cap) => {
+            if let Some(ct) = require_val(func, *cap, val_types, errors)
+                && *ct != IrType::I64
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("arena_new cap must be `i64`, found `{ct}`"),
+                });
+            }
+        }
+        InstKind::ArenaCap(a) | InstKind::ArenaUsed(a) | InstKind::ArenaReset { arena: a, .. } => {
+            if let Some(at) = require_val(func, *a, val_types, errors) {
+                let deref = match at {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if !matches!(deref, IrType::Arena) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("arena op expected `arena`, found `{at}`"),
+                    });
+                }
+            }
+        }
+        InstKind::ArenaAllocBytes { arena, size, align }
+        | InstKind::ArenaAllocRaw { arena, size, align } => {
+            if let Some(at) = require_val(func, *arena, val_types, errors) {
+                let deref = match at {
+                    IrType::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if !matches!(deref, IrType::Arena) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("arena alloc expected `arena`, found `{at}`"),
+                    });
+                }
+            }
+            for (lbl, v) in [("size", size), ("align", align)] {
+                if let Some(t) = require_val(func, *v, val_types, errors)
+                    && *t != IrType::I64
+                {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("arena alloc {lbl} must be `i64`, found `{t}`"),
+                    });
+                }
+            }
+        }
+        InstKind::CryptoZeroize(buf) => {
+            if let Some(bt) = require_val(func, *buf, val_types, errors)
+                && *bt != IrType::MutSlice(Box::new(IrType::U8))
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("crypto_zeroize expected `mut_slice<u8>`, found `{bt}`"),
+                });
+            }
+        }
+        InstKind::CryptoCtEq { a, b } => {
+            for (lbl, v) in [("a", a), ("b", b)] {
+                if let Some(t) = require_val(func, *v, val_types, errors)
+                    && *t != IrType::Slice(Box::new(IrType::U8))
+                {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("crypto_ct_eq {lbl} must be `slice<u8>`, found `{t}`"),
+                    });
+                }
+            }
+        }
+        InstKind::CryptoCtSelect { choice, a, b } => {
+            if let Some(ct) = require_val(func, *choice, val_types, errors)
+                && *ct != IrType::Bool
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("crypto_ct_select choice must be `bool`, found `{ct}`"),
+                });
+            }
+            if let Some(at) = require_val(func, *a, val_types, errors)
+                && *at != inst.ty
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("crypto_ct_select a mismatch: expected `{}`, found `{at}`", inst.ty),
+                });
+            }
+            if let Some(bt) = require_val(func, *b, val_types, errors)
+                && *bt != inst.ty
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("crypto_ct_select b mismatch: expected `{}`, found `{bt}`", inst.ty),
                 });
             }
         }

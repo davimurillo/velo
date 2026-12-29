@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use velo_acceptance_tests::assert_wasm_and_native_parity;
-use velo_driver::CompileOptions;
+use velo_driver::{CompileOptions, Profile};
 use velo_optimizer::OptLevel;
 use velo_rt_abi::AbiStatus;
 
@@ -46,6 +46,22 @@ fn parity_all_reference_examples_wasm_vs_llvm_native() {
             );
             assert!(out.status.success(), "{rel} failed at {opt_level:?}");
         }
+    }
+
+    // Systems-profile reference example (M20: unsafe, raw pointers, Arena, zeroize, ct_*)
+    let sys_rel = "examples/systems_arena_and_crypto.velo";
+    let sys_src = fs::read_to_string(root.join(sys_rel)).expect("read systems example");
+    for opt_level in [OptLevel::O0, OptLevel::O1] {
+        let out = assert_wasm_and_native_parity(
+            sys_rel,
+            &sys_src,
+            CompileOptions {
+                profile: Profile::Systems,
+                opt_level,
+                ..CompileOptions::default()
+            },
+        );
+        assert!(out.status.success(), "{sys_rel} failed at {opt_level:?}");
     }
 }
 

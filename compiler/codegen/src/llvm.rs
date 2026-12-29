@@ -140,6 +140,14 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare i32 @velo_abi_v0_4_env_var(ptr, i64, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_4_process_exit(i32)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_4_crypto_random_bytes(i64, ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_4_crypto_zeroize(ptr, i64)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_4_crypto_ct_eq(ptr, i64, ptr, i64)").unwrap();
+    writeln!(out, "declare i64 @velo_abi_v0_4_crypto_ct_select_u64(i32, i64, i64)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_4_arena_new(i64, ptr)").unwrap();
+    writeln!(out, "declare i64 @velo_abi_v0_4_arena_cap(ptr)").unwrap();
+    writeln!(out, "declare i64 @velo_abi_v0_4_arena_used(ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_4_arena_reset(ptr, i32)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_4_arena_alloc(ptr, i64, i64, ptr)").unwrap();
     for w in ["i8", "i16", "i32", "i64"] {
         for op in ["sadd", "ssub", "smul", "uadd", "usub", "umul"] {
             writeln!(
@@ -284,6 +292,8 @@ fn llvm_type(ty: &IrType) -> String {
         IrType::DynamicMoney => "%VeloDynMoney".to_string(),
         IrType::Vec(_)
         | IrType::Box(_)
+        | IrType::RawPtr { .. }
+        | IrType::Arena
         | IrType::HashMap(_, _)
         | IrType::CancelToken
         | IrType::OpaquePtr => "ptr".to_string(),
@@ -343,6 +353,8 @@ fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
         | IrType::F64
         | IrType::Vec(_)
         | IrType::Box(_)
+        | IrType::RawPtr { .. }
+        | IrType::Arena
         | IrType::HashMap(_, _)
         | IrType::CancelToken
         | IrType::OpaquePtr => (8, 8),
@@ -2591,6 +2603,262 @@ fn emit_function(
                     writeln!(out, "  %t{r2} = insertvalue {dst_ty} %t{r1}, i32 %t{st}, 1").unwrap();
                     writeln!(out, "  %t{r3} = insertvalue {dst_ty} %t{r2}, ptr %t{vp}, 2").unwrap();
                     writeln!(out, "  store {dst_ty} %t{r3}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::UnsafeEffectBarrier => {
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::PtrNull => {
+                    writeln!(out, "  store ptr null, ptr %val_{dst}").unwrap();
+                }
+                InstKind::PtrOf(src) => {
+                    let deref = match &val_types[src] {
+                        IrType::Ref { inner, .. } => inner.as_ref(),
+                        other => other,
+                    };
+                    match deref {
+                        IrType::Vec(_) => {
+                            let vp = next_tmp();
+                            let dp = next_tmp();
+                            writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", src.0).unwrap();
+                            writeln!(
+                                out,
+                                "  %t{dp} = call ptr @velo_abi_v0_3_vec_data_ptr(ptr %t{vp})"
+                            )
+                            .unwrap();
+                            writeln!(out, "  store ptr %t{dp}, ptr %val_{dst}").unwrap();
+                        }
+                        IrType::Slice(_) | IrType::MutSlice(_) => {
+                            let sl = next_tmp();
+                            let dp = next_tmp();
+                            writeln!(out, "  %t{sl} = load %VeloSlice, ptr %val_{}", src.0)
+                                .unwrap();
+                            writeln!(out, "  %t{dp} = extractvalue %VeloSlice %t{sl}, 0").unwrap();
+                            writeln!(out, "  store ptr %t{dp}, ptr %val_{dst}").unwrap();
+                        }
+                        _ => {
+                            let bp = next_tmp();
+                            writeln!(out, "  %t{bp} = load ptr, ptr %val_{}", src.0).unwrap();
+                            writeln!(out, "  store ptr %t{bp}, ptr %val_{dst}").unwrap();
+                        }
+                    }
+                }
+                InstKind::PtrIsNull(p) => {
+                    let pv = next_tmp();
+                    let eq = next_tmp();
+                    let b32 = next_tmp();
+                    writeln!(out, "  %t{pv} = load ptr, ptr %val_{}", p.0).unwrap();
+                    writeln!(out, "  %t{eq} = icmp eq ptr %t{pv}, null").unwrap();
+                    writeln!(out, "  %t{b32} = zext i1 %t{eq} to i32").unwrap();
+                    writeln!(out, "  store i32 %t{b32}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::PtrCastConst(p) => {
+                    let pv = next_tmp();
+                    writeln!(out, "  %t{pv} = load ptr, ptr %val_{}", p.0).unwrap();
+                    writeln!(out, "  store ptr %t{pv}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::PtrOffset { ptr, delta } => {
+                    let elem_ty = match &inst.ty {
+                        IrType::RawPtr { inner, .. } => llvm_type(inner),
+                        other => llvm_type(other),
+                    };
+                    let pv = next_tmp();
+                    let dv = next_tmp();
+                    let np = next_tmp();
+                    writeln!(out, "  %t{pv} = load ptr, ptr %val_{}", ptr.0).unwrap();
+                    writeln!(out, "  %t{dv} = load i64, ptr %val_{}", delta.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{np} = getelementptr {elem_ty}, ptr %t{pv}, i64 %t{dv}"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store ptr %t{np}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::PtrRead(ptr) => {
+                    let pv = next_tmp();
+                    let v = next_tmp();
+                    writeln!(out, "  %t{pv} = load ptr, ptr %val_{}", ptr.0).unwrap();
+                    writeln!(out, "  %t{v} = load {dst_ty}, ptr %t{pv}").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{v}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::PtrWrite { ptr, value } => {
+                    let vty = llvm_type(&val_types[value]);
+                    let pv = next_tmp();
+                    let v = next_tmp();
+                    writeln!(out, "  %t{pv} = load ptr, ptr %val_{}", ptr.0).unwrap();
+                    writeln!(out, "  %t{v} = load {vty}, ptr %val_{}", value.0).unwrap();
+                    writeln!(out, "  store {vty} %t{v}, ptr %t{pv}").unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ArenaNew(cap) => {
+                    let cv = next_tmp();
+                    let out_a = next_tmp();
+                    let st = next_tmp();
+                    let is_err = next_tmp();
+                    let tag = next_tmp();
+                    let ap = next_tmp();
+                    let r1 = next_tmp();
+                    let r2 = next_tmp();
+                    let r3 = next_tmp();
+                    writeln!(out, "  %t{cv} = load i64, ptr %val_{}", cap.0).unwrap();
+                    writeln!(out, "  %t{out_a} = alloca ptr").unwrap();
+                    writeln!(out, "  store ptr null, ptr %t{out_a}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{st} = call i32 @velo_abi_v0_4_arena_new(i64 %t{cv}, ptr %t{out_a})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{is_err} = icmp ne i32 %t{st}, 0").unwrap();
+                    writeln!(out, "  %t{tag} = zext i1 %t{is_err} to i32").unwrap();
+                    writeln!(out, "  %t{ap} = load ptr, ptr %t{out_a}").unwrap();
+                    writeln!(out, "  %t{r1} = insertvalue {dst_ty} zeroinitializer, i32 %t{tag}, 0").unwrap();
+                    writeln!(out, "  %t{r2} = insertvalue {dst_ty} %t{r1}, i32 %t{st}, 1").unwrap();
+                    writeln!(out, "  %t{r3} = insertvalue {dst_ty} %t{r2}, ptr %t{ap}, 2").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{r3}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ArenaCap(a) => {
+                    let ap = next_tmp();
+                    let r = next_tmp();
+                    writeln!(out, "  %t{ap} = load ptr, ptr %val_{}", a.0).unwrap();
+                    writeln!(out, "  %t{r} = call i64 @velo_abi_v0_4_arena_cap(ptr %t{ap})").unwrap();
+                    writeln!(out, "  store i64 %t{r}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ArenaUsed(a) => {
+                    let ap = next_tmp();
+                    let r = next_tmp();
+                    writeln!(out, "  %t{ap} = load ptr, ptr %val_{}", a.0).unwrap();
+                    writeln!(out, "  %t{r} = call i64 @velo_abi_v0_4_arena_used(ptr %t{ap})").unwrap();
+                    writeln!(out, "  store i64 %t{r}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ArenaReset { arena, zeroize } => {
+                    let ap = next_tmp();
+                    let z = if *zeroize { 1 } else { 0 };
+                    writeln!(out, "  %t{ap} = load ptr, ptr %val_{}", arena.0).unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_4_arena_reset(ptr %t{ap}, i32 {z})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ArenaAllocBytes { arena, size, align } => {
+                    let ap = next_tmp();
+                    let sv = next_tmp();
+                    let av = next_tmp();
+                    let out_p = next_tmp();
+                    let st = next_tmp();
+                    let is_err = next_tmp();
+                    let tag = next_tmp();
+                    let dp = next_tmp();
+                    let sl1 = next_tmp();
+                    let sl2 = next_tmp();
+                    let r1 = next_tmp();
+                    let r2 = next_tmp();
+                    let r3 = next_tmp();
+                    writeln!(out, "  %t{ap} = load ptr, ptr %val_{}", arena.0).unwrap();
+                    writeln!(out, "  %t{sv} = load i64, ptr %val_{}", size.0).unwrap();
+                    writeln!(out, "  %t{av} = load i64, ptr %val_{}", align.0).unwrap();
+                    writeln!(out, "  %t{out_p} = alloca ptr").unwrap();
+                    writeln!(out, "  store ptr null, ptr %t{out_p}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{st} = call i32 @velo_abi_v0_4_arena_alloc(ptr %t{ap}, i64 %t{sv}, i64 %t{av}, ptr %t{out_p})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{is_err} = icmp ne i32 %t{st}, 0").unwrap();
+                    writeln!(out, "  %t{tag} = zext i1 %t{is_err} to i32").unwrap();
+                    writeln!(out, "  %t{dp} = load ptr, ptr %t{out_p}").unwrap();
+                    writeln!(out, "  %t{sl1} = insertvalue %VeloSlice zeroinitializer, ptr %t{dp}, 0").unwrap();
+                    writeln!(out, "  %t{sl2} = insertvalue %VeloSlice %t{sl1}, i64 %t{sv}, 1").unwrap();
+                    writeln!(out, "  %t{r1} = insertvalue {dst_ty} zeroinitializer, i32 %t{tag}, 0").unwrap();
+                    writeln!(out, "  %t{r2} = insertvalue {dst_ty} %t{r1}, i32 %t{st}, 1").unwrap();
+                    writeln!(out, "  %t{r3} = insertvalue {dst_ty} %t{r2}, %VeloSlice %t{sl2}, 2").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{r3}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ArenaAllocRaw { arena, size, align } => {
+                    let ap = next_tmp();
+                    let sv = next_tmp();
+                    let av = next_tmp();
+                    let out_p = next_tmp();
+                    let st = next_tmp();
+                    let is_err = next_tmp();
+                    let tag = next_tmp();
+                    let dp = next_tmp();
+                    let r1 = next_tmp();
+                    let r2 = next_tmp();
+                    let r3 = next_tmp();
+                    writeln!(out, "  %t{ap} = load ptr, ptr %val_{}", arena.0).unwrap();
+                    writeln!(out, "  %t{sv} = load i64, ptr %val_{}", size.0).unwrap();
+                    writeln!(out, "  %t{av} = load i64, ptr %val_{}", align.0).unwrap();
+                    writeln!(out, "  %t{out_p} = alloca ptr").unwrap();
+                    writeln!(out, "  store ptr null, ptr %t{out_p}").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{st} = call i32 @velo_abi_v0_4_arena_alloc(ptr %t{ap}, i64 %t{sv}, i64 %t{av}, ptr %t{out_p})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{is_err} = icmp ne i32 %t{st}, 0").unwrap();
+                    writeln!(out, "  %t{tag} = zext i1 %t{is_err} to i32").unwrap();
+                    writeln!(out, "  %t{dp} = load ptr, ptr %t{out_p}").unwrap();
+                    writeln!(out, "  %t{r1} = insertvalue {dst_ty} zeroinitializer, i32 %t{tag}, 0").unwrap();
+                    writeln!(out, "  %t{r2} = insertvalue {dst_ty} %t{r1}, i32 %t{st}, 1").unwrap();
+                    writeln!(out, "  %t{r3} = insertvalue {dst_ty} %t{r2}, ptr %t{dp}, 2").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{r3}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::CryptoZeroize(buf) => {
+                    let sl = next_tmp();
+                    let dp = next_tmp();
+                    let dl = next_tmp();
+                    writeln!(out, "  %t{sl} = load %VeloSlice, ptr %val_{}", buf.0).unwrap();
+                    writeln!(out, "  %t{dp} = extractvalue %VeloSlice %t{sl}, 0").unwrap();
+                    writeln!(out, "  %t{dl} = extractvalue %VeloSlice %t{sl}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  call void @velo_abi_v0_4_crypto_zeroize(ptr %t{dp}, i64 %t{dl})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::CryptoCtEq { a, b } => {
+                    let sa = next_tmp();
+                    let ap = next_tmp();
+                    let al = next_tmp();
+                    let sb = next_tmp();
+                    let bp = next_tmp();
+                    let bl = next_tmp();
+                    let eq = next_tmp();
+                    writeln!(out, "  %t{sa} = load %VeloSlice, ptr %val_{}", a.0).unwrap();
+                    writeln!(out, "  %t{ap} = extractvalue %VeloSlice %t{sa}, 0").unwrap();
+                    writeln!(out, "  %t{al} = extractvalue %VeloSlice %t{sa}, 1").unwrap();
+                    writeln!(out, "  %t{sb} = load %VeloSlice, ptr %val_{}", b.0).unwrap();
+                    writeln!(out, "  %t{bp} = extractvalue %VeloSlice %t{sb}, 0").unwrap();
+                    writeln!(out, "  %t{bl} = extractvalue %VeloSlice %t{sb}, 1").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{eq} = call i32 @velo_abi_v0_4_crypto_ct_eq(ptr %t{ap}, i64 %t{al}, ptr %t{bp}, i64 %t{bl})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store i32 %t{eq}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::CryptoCtSelect { choice, a, b } => {
+                    let ch = next_tmp();
+                    let av = next_tmp();
+                    let bv = next_tmp();
+                    let a64 = next_tmp();
+                    let b64 = next_tmp();
+                    let sel = next_tmp();
+                    let trunc = next_tmp();
+                    writeln!(out, "  %t{ch} = load i32, ptr %val_{}", choice.0).unwrap();
+                    writeln!(out, "  %t{av} = load {dst_ty}, ptr %val_{}", a.0).unwrap();
+                    writeln!(out, "  %t{bv} = load {dst_ty}, ptr %val_{}", b.0).unwrap();
+                    writeln!(out, "  %t{a64} = zext {dst_ty} %t{av} to i64").unwrap();
+                    writeln!(out, "  %t{b64} = zext {dst_ty} %t{bv} to i64").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{sel} = call i64 @velo_abi_v0_4_crypto_ct_select_u64(i32 %t{ch}, i64 %t{a64}, i64 %t{b64})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{trunc} = trunc i64 %t{sel} to {dst_ty}").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{trunc}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::PrintInt(v) => {
                     let vty = &val_types[v];

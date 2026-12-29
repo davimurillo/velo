@@ -6,13 +6,13 @@
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
-> **Status:** `v0.3.0` Verified · `v0.4.0-dev` in progress (`M17–M19` `VERIFIED` · `M20–M21` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Status:** `v0.3.0` Verified · `v0.4.0-dev` in progress (`M17–M20` `VERIFIED` · `M21` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** is an independent, general-purpose, memory-safe, deterministic programming language with a **native 128-bit base-10 financial decimal engine** built directly into its compiler, Intermediate Representation (`VELO IR`), and modular runtime (`VELO_ABI_V0_4`).
 
 ---
 
-## Verified Capabilities (`v0.3.0` → `v0.4.0-dev` M19)
+## Verified Capabilities (`v0.3.0` → `v0.4.0-dev` M20)
 
 - **Native Financial Decimal Engine (`#![no_std]`, zero `Float64`):**
   - Exact base-10 literals by default (`0.1 + 0.2 == 0.3` at compile time and runtime).
@@ -61,11 +61,15 @@
 - **Real OS/WASI I/O & Cryptographic Entropy under Default Deny (`M19`, `VELO-SPEC-022`):**
   - [`std::fs`](standard_library/core/fs.velo) (`read_bytes`, `read_to_string`, `write_bytes`, `write_string`, `exists`), [`std::io`](standard_library/core/io.velo) (`eprint`, `read_line`), [`std::env`](standard_library/core/env.velo) (`args`, `var`), [`std::process`](standard_library/core/process.velo) (`exit`), and [`std::crypto`](standard_library/core/crypto.velo) (`random_bytes` backed by WASI `random_get` / OS `arc4random_buf` & `/dev/urandom`, foundation for post-quantum `std::crypto::pqc`).
   - Enforced by compile-time Default-Deny effects (`fs.read`, `fs.write`, `io.stderr`, `io.stdin`, `env.read`, `process.exit`, `crypto.random` → `E0501`) AND runtime Default-Deny capability flags in `velo run` (`--allow-fs <dir>`, `--allow-env[=<KEY>]`, `--env <KEY=VAL>`, `--allow-random`, `-- <args>`) with strict anti-traversal checks (`PermissionDenied = 14`), modular WASI imports, and bit-for-bit WASM vs LLVM Native parity.
+- **`VELO SYSTEMS` Profile Foundations & Cryptographic Security Primitives (`M20`, `VELO-SPEC-023`):**
+  - Explicit auditable `unsafe { ... }` blocks (statement & expression) gated strictly to `effects [sys.unsafe]` (`E0501`) and `--profile systems` (`E0502`), plus raw pointers `*const T` / `*mut T` (`Ptr::null`, `as_ptr`, `as_mut_ptr`, `is_null`, `as_const`, and `unsafe`-only `read`/`write`/`offset`/`add`/`sub` → `E0503` outside `unsafe`).
+  - Explicit deterministic **`Arena`** bump allocator (`Arena::new`, `.capacity()`, `.used()`, `.remaining()`, `.alloc_bytes(size, align) -> Result<&mut [UInt8], Error>`, `.alloc_raw(size, align)`, O(1) `.reset()` & `.reset_zeroize()`) protected by CFG/NLL borrow provenance (`E0403` on reset while live, `E0404` on dangling return, `AbiStatus::OutOfMemory = 15`).
+  - Cryptographic memory & constant-time primitives in [`std::crypto`](standard_library/core/crypto.velo): volatile `zeroize(&mut [UInt8])` (resistant to LLVM `-O1`/`-O2` DSE), branchless `ct_eq(&[UInt8], &[UInt8])`, and `ct_select_u8` / `ct_select_i16` / `ct_select_u32` preparing the post-quantum `std::crypto::pqc` engine.
 - **Integrated Toolchain (`velo`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [path] [-o <out.md>]`** (extracts `///` doc comments, `#[repr(C)]`, generics/bounds, variants, `extern "C"`, `impl` methods, and `effects`), `lock [--check]`, and `doctor`.
 - **Dual Official Backends with Bit-for-Bit Parity:**
   - `wasm32-wasi` *(default)*: standalone ~9 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` / `pub extern "C" fn` exports and `"env"` host imports ready for browser HTML/JS and Node.js (see [`examples/web/`](examples/web/index.html) and [`examples/interop/`](examples/interop/level2_exports.velo)).
   - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_4` `0x0000_0400` over `#![no_std]` `velo-rt-decimal`).
-- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **123/123** workspace tests passing, 0 Clippy warnings).
+- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **127/127** workspace tests passing, 0 Clippy warnings).
 
 ---
 
@@ -103,6 +107,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run examples/box_slices_and_hashset.velo
 ./target/debug/velo run --allow-fs /tmp --env VELO_APP=vault --allow-random \
   examples/os_io_and_csprng.velo -- /tmp/velo_m19_demo.txt
+./target/debug/velo run --profile systems examples/systems_arena_and_crypto.velo
 
 # Run the exact same programs natively via LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
@@ -117,6 +122,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native examples/box_slices_and_hashset.velo
 ./target/debug/velo run --target native --allow-fs /tmp --env VELO_APP=vault --allow-random \
   examples/os_io_and_csprng.velo -- /tmp/velo_m19_demo.txt
+./target/debug/velo run --target native --profile systems examples/systems_arena_and_crypto.velo
 
 # Level-1 & Level-2 C-ABI & WebAssembly Interoperability (`M11`, `M16`)
 ./target/debug/velo run --target native --profile systems \

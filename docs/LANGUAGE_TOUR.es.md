@@ -333,7 +333,40 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs, env.read, cr
 
 ---
 
-## 14. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
+## 14. Perfil `VELO SYSTEMS` (`unsafe`, Punteros Crudos, `Arena`) y Primitivas Criptográficas (`VELO-SPEC-023`)
+
+- **Bloques auditables `unsafe { ... }`:** Exigen tanto `effects [sys.unsafe]` (`E0501`) como `--profile systems` (`E0502`). Leer, escribir o desplazar punteros crudos (`.read()`, `.write()`, `.offset()`, `.add()`, `.sub()`) fuera de `unsafe` se rechaza estáticamente con `E0503`.
+- **Allocator `Arena` determinista:** Usable en cualquier perfil con `.reset()` / `.reset_zeroize()` en O(1) y procedencia CFG/NLL (`E0403`/`E0404`, `AbiStatus::OutOfMemory = 15`).
+- **Primitivas criptográficas (`std::crypto`):** `zeroize(&mut [UInt8])` volátil, `ct_eq(&[UInt8], &[UInt8])` en tiempo constante y `ct_select_u8` / `ct_select_i16` / `ct_select_u32` sin ramas.
+
+```velo
+import std::crypto { zeroize, ct_eq, ct_select_i16 }
+
+fn systems_demo() -> Result<Unit, Error> effects [sys.unsafe] {
+    let mut arena = Arena::new(64)?
+    let mut buf = arena.alloc_bytes(16, 8)?
+    buf[0] = 0xAAu8
+    arena.reset_zeroize()
+
+    let mut xs: Vec<Int64> = [10, 20]
+    let p: *mut Int64 = xs.as_mut_ptr()
+    let v = unsafe {
+        p.add(1).write(42)
+        p.add(1).read()
+    }
+    assert(v == 42)
+
+    let mut secret: Bytes = [1u8, 2u8, 3u8]
+    assert(ct_eq(secret.as_slice(), secret.as_slice()))
+    assert(ct_select_i16(true, 71i16, 3400i16) == 71i16)
+    zeroize(secret.as_mut_slice())
+    return Ok(())
+}
+```
+
+---
+
+## 15. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
 
 - **Inmutabilidad por defecto:** `let` es inmutable (`E0401`); usa `let mut` para mutar.
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).

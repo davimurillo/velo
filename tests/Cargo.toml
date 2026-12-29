@@ -92,6 +92,10 @@ path = "integration/box_mut_slices_hashset_acceptance.rs"
 name = "os_io_csprng_acceptance"
 path = "integration/os_io_csprng_acceptance.rs"
 
+[[test]]
+name = "systems_arena_crypto_acceptance"
+path = "integration/systems_arena_crypto_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

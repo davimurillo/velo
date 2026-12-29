@@ -174,6 +174,11 @@ pub enum Type {
     TaskReport(Box<Type>),
     Slice(Box<Type>),
     MutSlice(Box<Type>),
+    RawPtr {
+        mutable: bool,
+        inner: Box<Type>,
+    },
+    Arena,
     Fn {
         params: Vec<Type>,
         return_type: Box<Type>,
@@ -248,6 +253,15 @@ impl fmt::Display for Type {
             Self::TaskReport(t) => write!(f, "TaskReport<{t}>"),
             Self::Slice(elem) => write!(f, "&[{elem}]"),
             Self::MutSlice(elem) => write!(f, "&mut [{elem}]"),
+            Self::RawPtr {
+                mutable: false,
+                inner,
+            } => write!(f, "*const {inner}"),
+            Self::RawPtr {
+                mutable: true,
+                inner,
+            } => write!(f, "*mut {inner}"),
+            Self::Arena => f.write_str("Arena"),
             Self::Fn {
                 params,
                 return_type,

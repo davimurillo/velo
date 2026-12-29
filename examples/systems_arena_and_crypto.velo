@@ -1,0 +1,80 @@
+// VELO M20 Reference Example (`VELO-SPEC-023`):
+// - `VELO SYSTEMS` profile: explicit `unsafe { ... }` under `effects [sys.unsafe]`
+// - Raw pointers `*const T` / `*mut T` (`.as_ptr()`, `.as_mut_ptr()`, `.offset()`, `.read()`, `.write()`)
+// - Deterministic `Arena` bump allocator (`.alloc_bytes()`, `.reset()`, `.reset_zeroize()`)
+// - Cryptographic primitives in `std::crypto` (`zeroize`, `ct_eq`, `ct_select_u8/i16/u32`)
+//
+// Run with:
+//   velo run --profile systems examples/systems_arena_and_crypto.velo
+//   velo run --target native --profile systems examples/systems_arena_and_crypto.velo
+
+import std::crypto { zeroize, ct_eq, ct_select_u8, ct_select_i16, ct_select_u32 }
+
+struct Pair {
+    a: Int64,
+    b: Int64,
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, sys.unsafe] {
+    // 1. Raw pointers (`*const T` / `*mut T`) with `unsafe { ... }`
+    let null_p = Ptr::null::<Int64>()
+    assert(null_p.is_null())
+
+    let mut nums: Vec<Int64> = [10, 20, 30]
+    let p: *mut Int64 = nums.as_mut_ptr()
+    assert(!p.is_null())
+
+    let sum = unsafe {
+        let p1 = p.add(1)
+        p1.write(25)
+        let p2 = p.offset(2)
+        let cp: *const Int64 = p.as_const()
+        cp.read() + p1.read() + p2.read()
+    }
+    assert(sum == 65)
+    assert(nums[1] == 25)
+    print(sum)
+
+    let mut boxed_pair = Box::new(Pair { a: 3, b: 4 })
+    let pp: *mut Pair = boxed_pair.as_mut_ptr()
+    unsafe {
+        pp.write(Pair { a: 7, b: 8 })
+    }
+    assert(boxed_pair.as_ref().a == 7)
+    assert(boxed_pair.as_ref().b == 8)
+    print(boxed_pair.as_ref().a + boxed_pair.as_ref().b)
+
+    // 2. Deterministic `Arena` bump allocator with NLL borrow safety and `reset_zeroize`
+    let mut arena = Arena::new(64)?
+    assert(arena.capacity() == 64)
+    let mut slot = arena.alloc_bytes(16, 8)?
+    slot[0] = 0xAAu8
+    slot[15] = 0x55u8
+    assert(arena.used() == 16)
+    assert(arena.remaining() == 48)
+    // After last use of `slot` (NLL), `arena.reset_zeroize()` wipes all used bytes and resets to 0
+    arena.reset_zeroize()
+    assert(arena.used() == 0)
+    print(arena.remaining())
+
+    // 3. Constant-time primitives (`ct_eq`, `ct_select_*`) and volatile `zeroize`
+    let mut secret: Bytes = [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
+    let expected: Bytes = [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
+    assert(ct_eq(secret.as_slice(), expected.as_slice()))
+
+    // ML-KEM style branchless modular conditional subtraction on Int16 (q = 3329)
+    let coeff: Int16 = 3400
+    let reduced: Int16 = coeff - 3329i16
+    let final_coeff = ct_select_i16(coeff >= 3329i16, reduced, coeff)
+    assert(final_coeff == 71i16)
+    assert(ct_select_u8(false, 0x11u8, 0x22u8) == 0x22u8)
+    assert(ct_select_u32(true, 0xCAFEu32, 0x0000u32) == 0xCAFEu32)
+
+    zeroize(secret.as_mut_slice())
+    assert(!ct_eq(secret.as_slice(), expected.as_slice()))
+    assert(secret[0] == 0u8)
+    assert(secret[3] == 0u8)
+    print(final_coeff)
+
+    return Ok(())
+}

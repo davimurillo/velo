@@ -755,6 +755,10 @@ impl<'a> ModuleRewriter<'a> {
             ast::TypeExprKind::MutSlice(elem) => {
                 ast::TypeExprKind::MutSlice(Box::new(self.rewrite_type_expr(*elem)))
             }
+            ast::TypeExprKind::RawPtr { mutable, inner } => ast::TypeExprKind::RawPtr {
+                mutable,
+                inner: Box::new(self.rewrite_type_expr(*inner)),
+            },
             ast::TypeExprKind::Fn {
                 params,
                 return_type,
@@ -1070,6 +1074,7 @@ impl<'a> ModuleRewriter<'a> {
                 ast::ExprKind::Match { scrutinee, arms }
             }
             ast::ExprKind::Block(b) => ast::ExprKind::Block(self.rewrite_block(b)),
+            ast::ExprKind::UnsafeBlock(b) => ast::ExprKind::UnsafeBlock(self.rewrite_block(b)),
         };
         expr
     }

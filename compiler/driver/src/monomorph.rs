@@ -348,6 +348,10 @@ impl<'a> Monomorphizer<'a> {
             ast::TypeExprKind::MutSlice(elem) => {
                 ast::TypeExprKind::MutSlice(Box::new(self.rewrite_type_expr(*elem, depth)))
             }
+            ast::TypeExprKind::RawPtr { mutable, inner } => ast::TypeExprKind::RawPtr {
+                mutable,
+                inner: Box::new(self.rewrite_type_expr(*inner, depth)),
+            },
             ast::TypeExprKind::Fn {
                 params,
                 return_type,
@@ -951,6 +955,13 @@ impl<'a> Monomorphizer<'a> {
             ast::ExprKind::Block(b) => {
                 ast::ExprKind::Block(self.rewrite_block(b, expected, env, self_type_name, depth))
             }
+            ast::ExprKind::UnsafeBlock(b) => ast::ExprKind::UnsafeBlock(self.rewrite_block(
+                b,
+                expected,
+                env,
+                self_type_name,
+                depth,
+            )),
             ast::ExprKind::If {
                 cond,
                 then_branch,
@@ -2003,6 +2014,14 @@ fn mangle_type_expr(te: &ast::TypeExpr) -> String {
         }
         ast::TypeExprKind::Slice(elem) => format!("Slice_{}", mangle_type_expr(elem)),
         ast::TypeExprKind::MutSlice(elem) => format!("MutSlice_{}", mangle_type_expr(elem)),
+        ast::TypeExprKind::RawPtr {
+            mutable: false,
+            inner,
+        } => format!("PtrConst_{}", mangle_type_expr(inner)),
+        ast::TypeExprKind::RawPtr {
+            mutable: true,
+            inner,
+        } => format!("PtrMut_{}", mangle_type_expr(inner)),
         ast::TypeExprKind::Fn {
             params,
             return_type,
@@ -2047,6 +2066,14 @@ fn display_type_expr(te: &ast::TypeExpr) -> String {
         }
         ast::TypeExprKind::Slice(elem) => format!("&[{}]", display_type_expr(elem)),
         ast::TypeExprKind::MutSlice(elem) => format!("&mut [{}]", display_type_expr(elem)),
+        ast::TypeExprKind::RawPtr {
+            mutable: false,
+            inner,
+        } => format!("*const {}", display_type_expr(inner)),
+        ast::TypeExprKind::RawPtr {
+            mutable: true,
+            inner,
+        } => format!("*mut {}", display_type_expr(inner)),
         ast::TypeExprKind::Fn {
             params,
             return_type,
@@ -2189,6 +2216,10 @@ fn replace_self_in_type_expr(te: &ast::TypeExpr, target_name: &str) -> ast::Type
         ast::TypeExprKind::MutSlice(elem) => {
             ast::TypeExprKind::MutSlice(Box::new(replace_self_in_type_expr(elem, target_name)))
         }
+        ast::TypeExprKind::RawPtr { mutable, inner } => ast::TypeExprKind::RawPtr {
+            mutable: *mutable,
+            inner: Box::new(replace_self_in_type_expr(inner, target_name)),
+        },
         ast::TypeExprKind::Fn {
             params,
             return_type,
@@ -2281,6 +2312,14 @@ fn substitute_type_expr(
             kind: ast::TypeExprKind::MutSlice(Box::new(substitute_type_expr(*elem, subst, alloc))),
             span,
         },
+        ast::TypeExprKind::RawPtr { mutable, inner } => ast::TypeExpr {
+            id: alloc(),
+            kind: ast::TypeExprKind::RawPtr {
+                mutable,
+                inner: Box::new(substitute_type_expr(*inner, subst, alloc)),
+            },
+            span,
+        },
         ast::TypeExprKind::Fn {
             params,
             return_type,
@@ -2301,7 +2340,9 @@ fn substitute_type_expr(
 fn reassign_type_expr_ids(te: &mut ast::TypeExpr, alloc: &mut impl FnMut() -> ast::NodeId) {
     te.id = alloc();
     match &mut te.kind {
-        ast::TypeExprKind::Reference { inner, .. } => reassign_type_expr_ids(inner, alloc),
+        ast::TypeExprKind::Reference { inner, .. } | ast::TypeExprKind::RawPtr { inner, .. } => {
+            reassign_type_expr_ids(inner, alloc)
+        }
         ast::TypeExprKind::Tuple(elems) => {
             for e in elems {
                 reassign_type_expr_ids(e, alloc);
@@ -2775,6 +2816,13 @@ fn substitute_expr(
         ast::ExprKind::Block(b) => {
             ast::ExprKind::Block(substitute_block(b, subst, owner_base, owner_mangled, alloc))
         }
+        ast::ExprKind::UnsafeBlock(b) => ast::ExprKind::UnsafeBlock(substitute_block(
+            b,
+            subst,
+            owner_base,
+            owner_mangled,
+            alloc,
+        )),
         other @ (ast::ExprKind::Literal(_) | ast::ExprKind::Error) => other,
     };
     e

@@ -98,16 +98,36 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
                         }
                     }
                     InstKind::MakeOk(v)
-                    | InstKind::MakeErr(v)
                     | InstKind::MakeSome(v)
                     | InstKind::ResultUnwrap(v)
-                    | InstKind::ResultUnwrapErr(v)
                     | InstKind::OptionUnwrap(v)
                     | InstKind::BoxAsRef(v)
                     | InstKind::SliceAsImmut(v)
                     | InstKind::SliceFromVec { vec: v, .. }
-                    | InstKind::SliceSub { slice: v, .. } => {
+                    | InstKind::SliceSub { slice: v, .. }
+                    | InstKind::ArenaAllocBytes { arena: v, .. } => {
                         if let Some(src) = val_borrows.get(v).cloned() {
+                            let dst = val_borrows.entry(inst.result).or_default();
+                            let before = dst.len();
+                            dst.extend(src);
+                            if dst.len() != before {
+                                changed = true;
+                            }
+                        }
+                    }
+                    InstKind::MakeErr(v) | InstKind::ResultUnwrapErr(v) => {
+                        // Error payloads (e.g. `Error`, `DecimalError`) carry no borrows when returning
+                        // early via `?` on `Result<&mut [UInt8], Error>`; only propagate if the Err
+                        // value itself is a reference/slice type.
+                        let carries_borrow = match &inst.ty {
+                            IrType::Ref { .. } | IrType::Slice(_) | IrType::MutSlice(_) => true,
+                            IrType::Result(_, err_ty) => matches!(
+                                err_ty.as_ref(),
+                                IrType::Ref { .. } | IrType::Slice(_) | IrType::MutSlice(_)
+                            ),
+                            _ => false,
+                        };
+                        if carries_borrow && let Some(src) = val_borrows.get(v).cloned() {
                             let dst = val_borrows.entry(inst.result).or_default();
                             let before = dst.len();
                             dst.extend(src);
@@ -632,6 +652,8 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::MapNew
         | InstKind::CancelTokenNew
         | InstKind::TaskEffectBarrier
+        | InstKind::UnsafeEffectBarrier
+        | InstKind::PtrNull
         | InstKind::IoReadLineBytes
         | InstKind::EnvArgs => Vec::new(),
 
@@ -689,6 +711,15 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::EnvVar(v)
         | InstKind::ProcessExit(v)
         | InstKind::CryptoRandomBytes(v)
+        | InstKind::PtrOf(v)
+        | InstKind::PtrIsNull(v)
+        | InstKind::PtrCastConst(v)
+        | InstKind::PtrRead(v)
+        | InstKind::ArenaNew(v)
+        | InstKind::ArenaCap(v)
+        | InstKind::ArenaUsed(v)
+        | InstKind::ArenaReset { arena: v, .. }
+        | InstKind::CryptoZeroize(v)
         | InstKind::Deref(v)
         | InstKind::BoxNew(v)
         | InstKind::BoxGet(v)
@@ -737,6 +768,9 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
             index: b,
         }
         | InstKind::FsWriteBytes { path: a, data: b }
+        | InstKind::PtrOffset { ptr: a, delta: b }
+        | InstKind::PtrWrite { ptr: a, value: b }
+        | InstKind::CryptoCtEq { a, b }
         | InstKind::VecPush { vec: a, value: b }
         | InstKind::BoxSet { boxed: a, value: b }
         | InstKind::VecGet { vec: a, index: b }
@@ -755,7 +789,10 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         InstKind::SliceSwap { slice, i, j } => vec![*slice, *i, *j],
         InstKind::MapInsert { map, key, value } => vec![*map, *key, *value],
         InstKind::SliceFromVec { vec: a, start: b, end: c }
-        | InstKind::SliceSub { slice: a, start: b, end: c } => vec![*a, *b, *c],
+        | InstKind::SliceSub { slice: a, start: b, end: c }
+        | InstKind::ArenaAllocBytes { arena: a, size: b, align: c }
+        | InstKind::ArenaAllocRaw { arena: a, size: b, align: c }
+        | InstKind::CryptoCtSelect { choice: a, a: b, b: c } => vec![*a, *b, *c],
 
         InstKind::MakeClosure { env, .. } => env.iter().copied().collect(),
         InstKind::CallIndirect { callee, args } => {

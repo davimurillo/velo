@@ -58,6 +58,7 @@ pub fn check_program(
         current_return: Type::Unit,
         current_self: None,
         loop_depth: 0,
+        unsafe_depth: 0,
     };
     checker.check(program);
     checker.out
@@ -70,6 +71,7 @@ struct Checker<'a> {
     current_return: Type,
     current_self: Option<String>,
     loop_depth: usize,
+    unsafe_depth: usize,
 }
 
 impl<'a> Checker<'a> {
@@ -812,6 +814,20 @@ impl<'a> Checker<'a> {
             }
             TypeExprKind::Slice(elem) => Type::Slice(Box::new(self.resolve_type_expr(elem))),
             TypeExprKind::MutSlice(elem) => Type::MutSlice(Box::new(self.resolve_type_expr(elem))),
+            TypeExprKind::RawPtr { mutable, inner } => {
+                let inner_ty = self.resolve_type_expr(inner);
+                if contains_ref_type(&inner_ty) {
+                    self.diags.push(Diagnostic::error(
+                        "E0312",
+                        format!("raw pointer cannot point to reference or slice type `{inner_ty}`"),
+                        te.span,
+                    ));
+                }
+                Type::RawPtr {
+                    mutable: *mutable,
+                    inner: Box::new(inner_ty),
+                }
+            }
             TypeExprKind::Fn {
                 params,
                 return_type,
@@ -843,6 +859,7 @@ impl<'a> Checker<'a> {
                     "RoundingMode" => Type::RoundingMode,
                     "DecimalError" => Type::DecimalError,
                     "Error" => Type::Error,
+                    "Arena" => Type::Arena,
                     "CancelToken" => Type::CancelToken,
                     "TaskGroup" => {
                         if args.len() == 1 {
@@ -1805,6 +1822,12 @@ impl<'a> Checker<'a> {
                 self.check_match(scrutinee, arms, expected, expr.span)
             }
             ExprKind::Block(b) => self.check_block(b, expected),
+            ExprKind::UnsafeBlock(b) => {
+                self.unsafe_depth += 1;
+                let ty = self.check_block(b, expected);
+                self.unsafe_depth -= 1;
+                ty
+            }
         }
     }
 
@@ -2363,6 +2386,66 @@ impl<'a> Checker<'a> {
                             Box::new(Type::Error),
                         );
                     }
+                    "__velo_crypto_zeroize" => {
+                        let expected_slice = Type::MutSlice(Box::new(Type::Int(IntType::U8)));
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let bt = self.check_expr(&args[0], Some(&expected_slice));
+                            self.require_same_type(
+                                &expected_slice,
+                                &bt,
+                                args[0].span,
+                                "`__velo_crypto_zeroize` buffer",
+                            );
+                        }
+                        return Type::Unit;
+                    }
+                    "__velo_crypto_ct_eq" => {
+                        let expected_slice = Type::Slice(Box::new(Type::Int(IntType::U8)));
+                        if args.len() != 2 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 2 arguments, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let at = self.check_expr(&args[0], Some(&expected_slice));
+                            let bt = self.check_expr(&args[1], Some(&expected_slice));
+                            self.require_same_type(&expected_slice, &at, args[0].span, "ct_eq lhs");
+                            self.require_same_type(&expected_slice, &bt, args[1].span, "ct_eq rhs");
+                        }
+                        return Type::Bool;
+                    }
+                    "__velo_crypto_ct_select_u8"
+                    | "__velo_crypto_ct_select_i16"
+                    | "__velo_crypto_ct_select_u32" => {
+                        let it = match name {
+                            "__velo_crypto_ct_select_u8" => IntType::U8,
+                            "__velo_crypto_ct_select_i16" => IntType::I16,
+                            _ => IntType::U32,
+                        };
+                        let val_ty = Type::Int(it);
+                        if args.len() != 3 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 3 arguments, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let ct = self.check_expr(&args[0], Some(&Type::Bool));
+                            let at = self.check_expr(&args[1], Some(&val_ty));
+                            let bt = self.check_expr(&args[2], Some(&val_ty));
+                            self.require_same_type(&Type::Bool, &ct, args[0].span, "ct_select choice");
+                            self.require_same_type(&val_ty, &at, args[1].span, "ct_select a");
+                            self.require_same_type(&val_ty, &bt, args[2].span, "ct_select b");
+                        }
+                        return val_ty;
+                    }
                     "Ok" => {
                         if args.len() != 1 {
                             self.diags.push(Diagnostic::error(
@@ -2512,6 +2595,53 @@ impl<'a> Checker<'a> {
                             ));
                         }
                         return Type::Vec(Box::new(Type::Int(IntType::U8)));
+                    }
+                    ("Arena", "new") => {
+                        let i64_ty = Type::Int(IntType::I64);
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Arena::new(capacity_bytes)` expects 1 `Int64` argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let cap_ty = self.check_expr(&args[0], Some(&i64_ty));
+                        self.require_same_type(&i64_ty, &cap_ty, args[0].span, "Arena::new capacity");
+                        return Type::Result(Box::new(Type::Arena), Box::new(Type::Error));
+                    }
+                    ("Ptr", "null") | ("Ptr", "null_mut") => {
+                        let mutable = segments[1].name == "null_mut";
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`Ptr::{}()` takes 0 arguments", segments[1].name),
+                                span,
+                            ));
+                        }
+                        let inner_ty = if type_args.len() == 1 {
+                            self.type_arg_as_type(&type_args[0], span)
+                        } else if let Some(Type::RawPtr { inner, .. }) = expected {
+                            inner.as_ref().clone()
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                format!("cannot infer pointee type for `Ptr::{}()` — specify `Ptr::{}::<T>()`", segments[1].name, segments[1].name),
+                                span,
+                            ));
+                            return Type::Poison;
+                        };
+                        if contains_ref_type(&inner_ty) {
+                            self.diags.push(Diagnostic::error(
+                                "E0312",
+                                format!("raw pointer cannot point to reference or slice type `{inner_ty}`"),
+                                span,
+                            ));
+                        }
+                        return Type::RawPtr {
+                            mutable,
+                            inner: Box::new(inner_ty),
+                        };
                     }
                     ("String", "from_utf8") => {
                         if args.len() != 1 {
@@ -3410,6 +3540,55 @@ impl<'a> Checker<'a> {
                     self.require_same_type(&Type::Int(IntType::I64), &idx_ty, args[0].span, "collection `.get` index");
                     return Type::Option(Box::new(elem_ty));
                 }
+                "as_ptr" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.as_ptr()` takes 0 arguments", span));
+                    }
+                    return Type::RawPtr {
+                        mutable: false,
+                        inner: Box::new(elem_ty),
+                    };
+                }
+                "as_mut_ptr" => {
+                    if !is_vec && !is_mut_slice {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                "cannot call `as_mut_ptr` on immutable slice `&[T]`",
+                                receiver.span,
+                            )
+                            .with_help("use a mutable slice `&mut [T]` or `let mut` vector"),
+                        );
+                    } else if is_vec {
+                        let is_mut = match recv_mut_ref {
+                            Some(true) => true,
+                            Some(false) => false,
+                            None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                                let sym = self.res.symbol(sym_id);
+                                let root_ty = self.out.symbol_types.get(&sym_id);
+                                matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                    || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                            }),
+                        };
+                        if !is_mut {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0401",
+                                    "cannot call `as_mut_ptr` on immutable `Vec`",
+                                    receiver.span,
+                                )
+                                .with_help("declare the vector as `let mut` or pass `&mut Vec<T>`"),
+                            );
+                        }
+                    }
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.as_mut_ptr()` takes 0 arguments", span));
+                    }
+                    return Type::RawPtr {
+                        mutable: true,
+                        inner: Box::new(elem_ty),
+                    };
+                }
                 "map" => {
                     if args.len() != 1 {
                         self.diags.push(Diagnostic::error("E0303", "`.map(f)` expects 1 argument", span));
@@ -3573,6 +3752,226 @@ impl<'a> Checker<'a> {
                         self.diags.push(Diagnostic::error("E0303", "`.into_inner()` takes 0 arguments", span));
                     }
                     return inner_ty;
+                }
+                "as_ptr" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.as_ptr()` takes 0 arguments", span));
+                    }
+                    return Type::RawPtr {
+                        mutable: false,
+                        inner: Box::new(inner_ty),
+                    };
+                }
+                "as_mut_ptr" => {
+                    let is_mut = match recv_mut_ref {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                            let sym = self.res.symbol(sym_id);
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                        }),
+                    };
+                    if !is_mut {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                "cannot call `as_mut_ptr` on immutable `Box`",
+                                receiver.span,
+                            )
+                            .with_help("declare the box as `let mut` or pass `&mut Box<T>`"),
+                        );
+                    }
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.as_mut_ptr()` takes 0 arguments", span));
+                    }
+                    return Type::RawPtr {
+                        mutable: true,
+                        inner: Box::new(inner_ty),
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        // Raw pointer methods (`*const T` / `*mut T`, VELO-SPEC-023)
+        if let Type::RawPtr { mutable, inner } = deref_recv {
+            let ptr_mut = *mutable;
+            let inner_ty = inner.as_ref().clone();
+            match method.name.as_str() {
+                "is_null" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.is_null()` takes 0 arguments", span));
+                    }
+                    return Type::Bool;
+                }
+                "as_const" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.as_const()` takes 0 arguments", span));
+                    }
+                    return Type::RawPtr {
+                        mutable: false,
+                        inner: Box::new(inner_ty),
+                    };
+                }
+                "read" => {
+                    if self.unsafe_depth == 0 {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0503",
+                                "raw pointer `.read()` requires an `unsafe { ... }` block",
+                                span,
+                            )
+                            .with_help("wrap raw pointer dereference in `unsafe { ... }` under `--profile systems` and `effects [sys.unsafe]`"),
+                        );
+                    }
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.read()` takes 0 arguments", span));
+                    }
+                    if !inner_ty.is_poison() && !self.is_type_copy_semantic(&inner_ty) {
+                        self.diags.push(Diagnostic::error(
+                            "E0402",
+                            format!("cannot `.read()` non-Copy type `{inner_ty}` through a raw pointer"),
+                            span,
+                        ));
+                    }
+                    return inner_ty;
+                }
+                "write" => {
+                    if self.unsafe_depth == 0 {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0503",
+                                "raw pointer `.write(val)` requires an `unsafe { ... }` block",
+                                span,
+                            )
+                            .with_help("wrap raw pointer write in `unsafe { ... }` under `--profile systems` and `effects [sys.unsafe]`"),
+                        );
+                    }
+                    if !ptr_mut {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                format!("cannot call `.write()` on immutable raw pointer `*const {inner_ty}`"),
+                                receiver.span,
+                            )
+                            .with_help("use a mutable raw pointer `*mut T`"),
+                        );
+                    }
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error("E0303", "`.write(val)` expects 1 argument", span));
+                        return Type::Poison;
+                    }
+                    let vt = self.check_expr(&args[0], Some(&inner_ty));
+                    self.require_same_type(&inner_ty, &vt, args[0].span, "raw pointer write value");
+                    return Type::Unit;
+                }
+                "offset" | "add" | "sub" => {
+                    if self.unsafe_depth == 0 {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0503",
+                                format!("raw pointer `.{}()` requires an `unsafe {{ ... }}` block", method.name),
+                                span,
+                            )
+                            .with_help("wrap raw pointer arithmetic in `unsafe { ... }` under `--profile systems` and `effects [sys.unsafe]`"),
+                        );
+                    }
+                    let i64_ty = Type::Int(IntType::I64);
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!("`.{}(n)` expects 1 `Int64` argument", method.name),
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    let dt = self.check_expr(&args[0], Some(&i64_ty));
+                    self.require_same_type(&i64_ty, &dt, args[0].span, "raw pointer offset");
+                    return Type::RawPtr {
+                        mutable: ptr_mut,
+                        inner: Box::new(inner_ty),
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        // Explicit deterministic `Arena` allocator methods (VELO-SPEC-023)
+        if matches!(deref_recv, Type::Arena) {
+            let check_arena_mut = |this: &mut Self, mname: &str| {
+                let is_mut = match recv_mut_ref {
+                    Some(true) => true,
+                    Some(false) => false,
+                    None => this.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                        let sym = this.res.symbol(sym_id);
+                        let root_ty = this.out.symbol_types.get(&sym_id);
+                        matches!(sym.kind, SymbolKind::Local { mutable: true })
+                            || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                    }),
+                };
+                if !is_mut {
+                    this.diags.push(
+                        Diagnostic::error(
+                            "E0401",
+                            format!("cannot call mutable method `{mname}` on immutable `Arena`"),
+                            receiver.span,
+                        )
+                        .with_help("declare the arena as `let mut` or pass `&mut Arena`"),
+                    );
+                }
+            };
+            match method.name.as_str() {
+                "capacity" | "used" | "remaining" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!("`.{}()` takes 0 arguments", method.name),
+                            span,
+                        ));
+                    }
+                    return Type::Int(IntType::I64);
+                }
+                "reset" | "reset_zeroize" => {
+                    check_arena_mut(self, &method.name);
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!("`.{}()` takes 0 arguments", method.name),
+                            span,
+                        ));
+                    }
+                    return Type::Unit;
+                }
+                "alloc_bytes" | "alloc_raw" => {
+                    check_arena_mut(self, &method.name);
+                    let i64_ty = Type::Int(IntType::I64);
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!("`.{}(size, align)` expects 2 `Int64` arguments", method.name),
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    let st = self.check_expr(&args[0], Some(&i64_ty));
+                    let at = self.check_expr(&args[1], Some(&i64_ty));
+                    self.require_same_type(&i64_ty, &st, args[0].span, "Arena alloc size");
+                    self.require_same_type(&i64_ty, &at, args[1].span, "Arena alloc align");
+                    if method.name == "alloc_bytes" {
+                        return Type::Result(
+                            Box::new(Type::MutSlice(Box::new(Type::Int(IntType::U8)))),
+                            Box::new(Type::Error),
+                        );
+                    }
+                    return Type::Result(
+                        Box::new(Type::RawPtr {
+                            mutable: true,
+                            inner: Box::new(Type::Int(IntType::U8)),
+                        }),
+                        Box::new(Type::Error),
+                    );
                 }
                 _ => {}
             }
@@ -4970,6 +5369,7 @@ impl<'a> Checker<'a> {
             | Type::Error
             | Type::CancelToken
             | Type::Slice(_)
+            | Type::RawPtr { .. }
             | Type::Fn { .. }
             | Type::Poison => true,
             Type::Ref { mutable, .. } => !mutable,
@@ -4980,6 +5380,7 @@ impl<'a> Checker<'a> {
             | Type::MutSlice(_)
             | Type::HashMap(_, _)
             | Type::HashSet(_)
+            | Type::Arena
             | Type::TaskGroup(_)
             | Type::TaskReport(_)
             | Type::Named(_) => false,
@@ -5077,6 +5478,7 @@ fn contains_ref_type(ty: &Type) -> bool {
         Type::Tuple(elems) => elems.iter().any(contains_ref_type),
         Type::Vec(elem)
         | Type::Box(elem)
+        | Type::RawPtr { inner: elem, .. }
         | Type::HashSet(elem)
         | Type::Option(elem)
         | Type::TaskGroup(elem)

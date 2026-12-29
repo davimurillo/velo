@@ -333,7 +333,40 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs, env.read, cr
 
 ---
 
-## 14. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 14. `VELO SYSTEMS` (`unsafe`, Raw Pointers, `Arena`) & Cryptographic Primitives (`VELO-SPEC-023`)
+
+- **Auditable `unsafe { ... }` blocks:** Require both `effects [sys.unsafe]` (`E0501`) and `--profile systems` (`E0502`). Raw pointer dereference/arithmetic (`.read()`, `.write()`, `.offset()`, `.add()`, `.sub()`) outside `unsafe` is rejected statically with `E0503`.
+- **Deterministic `Arena` allocator:** Usable in any profile with O(1) `.reset()` / `.reset_zeroize()` and CFG/NLL borrow provenance (`E0403`/`E0404`, `AbiStatus::OutOfMemory = 15`).
+- **Cryptographic primitives (`std::crypto`):** Volatile `zeroize(&mut [UInt8])`, branchless `ct_eq(&[UInt8], &[UInt8])`, and `ct_select_u8` / `ct_select_i16` / `ct_select_u32`.
+
+```velo
+import std::crypto { zeroize, ct_eq, ct_select_i16 }
+
+fn systems_demo() -> Result<Unit, Error> effects [sys.unsafe] {
+    let mut arena = Arena::new(64)?
+    let mut buf = arena.alloc_bytes(16, 8)?
+    buf[0] = 0xAAu8
+    arena.reset_zeroize()
+
+    let mut xs: Vec<Int64> = [10, 20]
+    let p: *mut Int64 = xs.as_mut_ptr()
+    let v = unsafe {
+        p.add(1).write(42)
+        p.add(1).read()
+    }
+    assert(v == 42)
+
+    let mut secret: Bytes = [1u8, 2u8, 3u8]
+    assert(ct_eq(secret.as_slice(), secret.as_slice()))
+    assert(ct_select_i16(true, 71i16, 3400i16) == 71i16)
+    zeroize(secret.as_mut_slice())
+    return Ok(())
+}
+```
+
+---
+
+## 15. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

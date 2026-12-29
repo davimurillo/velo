@@ -86,6 +86,13 @@ const PRELUDE_VALUES: &[&str] = &[
     "__velo_env_var",
     "__velo_process_exit",
     "__velo_crypto_random_bytes",
+    "__velo_crypto_zeroize",
+    "__velo_crypto_ct_eq",
+    "__velo_crypto_ct_select_u8",
+    "__velo_crypto_ct_select_i16",
+    "__velo_crypto_ct_select_u32",
+    "Ptr",
+    "Arena",
     "Ok",
     "Err",
     "Some",
@@ -542,7 +549,7 @@ impl<'a> Resolver<'a> {
                     self.pop_scope();
                 }
             }
-            ExprKind::Block(b) => self.resolve_block(b),
+            ExprKind::Block(b) | ExprKind::UnsafeBlock(b) => self.resolve_block(b),
         }
     }
 

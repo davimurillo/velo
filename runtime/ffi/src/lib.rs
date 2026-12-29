@@ -1570,3 +1570,154 @@ pub unsafe extern "C" fn velo_abi_v0_4_crypto_random_bytes(
     }
     AbiStatus::Ok as u32
 }
+
+// ============================================================================
+// VELO_ABI_V0_4: Deterministic Arena & Cryptographic Zeroize / Constant-Time (M20)
+// ============================================================================
+
+/// Volatile byte-by-byte zeroization with full compiler fence so LLVM `-O1`/`-O2`
+/// cannot dead-store-eliminate secret buffer erasure.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_crypto_zeroize(ptr: *mut u8, len: i64) {
+    if ptr.is_null() || len <= 0 {
+        return;
+    }
+    let n = len as usize;
+    for i in 0..n {
+        unsafe {
+            std::ptr::write_volatile(ptr.add(i), 0u8);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Constant-time byte-slice equality (accumulates XOR diff over every byte without early exit).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_crypto_ct_eq(
+    ap: *const u8,
+    al: i64,
+    bp: *const u8,
+    bl: i64,
+) -> i32 {
+    if al != bl || al < 0 {
+        return 0;
+    }
+    let n = al as usize;
+    if n == 0 {
+        return 1;
+    }
+    let mut diff: u8 = 0;
+    for i in 0..n {
+        let x = unsafe { *ap.add(i) };
+        let y = unsafe { *bp.add(i) };
+        diff |= std::hint::black_box(x ^ y);
+    }
+    let d = std::hint::black_box(diff as u32);
+    (((d | d.wrapping_neg()) >> 31) ^ 1) as i32
+}
+
+/// Branchless constant-time integer selection: returns `a` if `choice != 0`, else `b`.
+#[unsafe(no_mangle)]
+pub extern "C" fn velo_abi_v0_4_crypto_ct_select_u64(choice: i32, a: u64, b: u64) -> u64 {
+    let c = std::hint::black_box(u64::from(choice != 0));
+    let mask = 0u64.wrapping_sub(c);
+    (a & mask) | (b & !mask)
+}
+
+#[repr(C)]
+#[derive(Debug)]
+pub struct AbiArena {
+    pub data: *mut u8,
+    pub cap: i64,
+    pub used: i64,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_arena_new(
+    cap: i64,
+    out_arena: *mut *mut AbiArena,
+) -> u32 {
+    if cap < 0 || (cap as usize) > MAX_RANDOM_BYTES {
+        unsafe {
+            *out_arena = std::ptr::null_mut();
+        }
+        return AbiStatus::InvalidFormat as u32;
+    }
+    let alloc_len = (cap as usize).max(1);
+    let data = velo_abi_v0_3_alloc(alloc_len as u64, 16);
+    let arena = Box::into_raw(Box::new(AbiArena { data, cap, used: 0 }));
+    unsafe {
+        *out_arena = arena;
+    }
+    AbiStatus::Ok as u32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_arena_cap(a: *const AbiArena) -> i64 {
+    unsafe { (*a).cap }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_arena_used(a: *const AbiArena) -> i64 {
+    unsafe { (*a).used }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_arena_reset(a: *mut AbiArena, zeroize: i32) {
+    let arena = unsafe { &mut *a };
+    if zeroize != 0 && arena.used > 0 {
+        unsafe {
+            velo_abi_v0_4_crypto_zeroize(arena.data, arena.used);
+        }
+    }
+    arena.used = 0;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_arena_alloc(
+    a: *mut AbiArena,
+    size: i64,
+    align: i64,
+    out_ptr: *mut *mut u8,
+) -> u32 {
+    if size < 0 || align <= 0 || (align & (align - 1)) != 0 {
+        unsafe {
+            *out_ptr = std::ptr::null_mut();
+        }
+        return AbiStatus::InvalidFormat as u32;
+    }
+    let arena = unsafe { &mut *a };
+    let used = arena.used as u64;
+    let cap = arena.cap as u64;
+    let mask = (align as u64) - 1;
+    let Some(sum) = used.checked_add(mask) else {
+        unsafe {
+            *out_ptr = std::ptr::null_mut();
+        }
+        return AbiStatus::OutOfMemory as u32;
+    };
+    let aligned = sum & !mask;
+    let Some(end) = aligned.checked_add(size as u64) else {
+        unsafe {
+            *out_ptr = std::ptr::null_mut();
+        }
+        return AbiStatus::OutOfMemory as u32;
+    };
+    if end > cap {
+        unsafe {
+            *out_ptr = std::ptr::null_mut();
+        }
+        return AbiStatus::OutOfMemory as u32;
+    }
+    arena.used = end as i64;
+    let ptr = unsafe { arena.data.add(aligned as usize) };
+    if size > 0 {
+        unsafe {
+            velo_abi_v0_4_crypto_zeroize(ptr, size);
+        }
+    }
+    unsafe {
+        *out_ptr = ptr;
+    }
+    AbiStatus::Ok as u32
+}

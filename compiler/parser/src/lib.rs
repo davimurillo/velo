@@ -997,6 +997,38 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
+            TokenKind::Star => {
+                let start = self.bump().span;
+                let mutable = match self.peek_kind() {
+                    TokenKind::KwConst => {
+                        self.bump();
+                        false
+                    }
+                    TokenKind::KwMut => {
+                        self.bump();
+                        true
+                    }
+                    _ => {
+                        let sp = self.current().span;
+                        self.diags.push(Diagnostic::error(
+                            "E0101",
+                            "expected `const` or `mut` after `*` in raw pointer type (`*const T` or `*mut T`)",
+                            sp,
+                        ));
+                        return None;
+                    }
+                };
+                let inner = self.parse_type_expr()?;
+                let span = start.merge(inner.span);
+                Some(TypeExpr {
+                    id: self.alloc_id(),
+                    kind: TypeExprKind::RawPtr {
+                        mutable,
+                        inner: Box::new(inner),
+                    },
+                    span,
+                })
+            }
             TokenKind::KwFn => {
                 let start = self.bump().span;
                 self.expect(TokenKind::LParen, "`(` after `fn`")?;
@@ -1884,6 +1916,23 @@ impl<'a> Parser<'a> {
             }
             TokenKind::KwIf => self.parse_if_expr(),
             TokenKind::KwMatch => self.parse_match_expr(),
+            TokenKind::KwUnsafe => {
+                let start = self.bump().span;
+                if let Some(b) = self.parse_block() {
+                    let span = start.merge(b.span);
+                    Expr {
+                        id: self.alloc_id(),
+                        kind: ExprKind::UnsafeBlock(b),
+                        span,
+                    }
+                } else {
+                    Expr {
+                        id: self.alloc_id(),
+                        kind: ExprKind::Error,
+                        span: start,
+                    }
+                }
+            }
             TokenKind::LBrace => {
                 if let Some(b) = self.parse_block() {
                     let span = b.span;
