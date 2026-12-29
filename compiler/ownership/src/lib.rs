@@ -615,7 +615,9 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::Borrow { .. }
         | InstKind::BorrowField { .. }
         | InstKind::MakeNone
-        | InstKind::MapNew => Vec::new(),
+        | InstKind::MapNew
+        | InstKind::CancelTokenNew
+        | InstKind::TaskEffectBarrier => Vec::new(),
 
         InstKind::LocalSet(_, v)
         | InstKind::FieldGet { base: v, .. }
@@ -636,6 +638,10 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::MapLen(v)
         | InstKind::MapKeys(v)
         | InstKind::MapValues(v)
+        | InstKind::CancelTokenCancel(v)
+        | InstKind::CancelTokenIsCancelled(v)
+        | InstKind::ErrorFromCode(v)
+        | InstKind::ErrorCode(v)
         | InstKind::DynamicMoneyCurrency(v)
         | InstKind::DynamicMoneyAmount(v)
         | InstKind::IntNeg(v)

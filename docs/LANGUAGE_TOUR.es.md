@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Recorrido del Lenguaje VELO (`v0.3.0-dev` — Verificado hasta M14)
+# Recorrido del Lenguaje VELO (`v0.3.0-dev` — Verificado hasta M15)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 
@@ -230,7 +230,27 @@ assert(join(balances.keys().as_slice(), ", ") == "USD")
 
 ---
 
-## 10. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
+## 10. Concurrencia Estructurada: `TaskGroup<T>`, `CancelToken` y `TaskReport<T>` (`VELO-SPEC-018`)
+
+- **Política `fail_fast` por defecto:** `TaskGroup::<T>::new()` cancela tareas hermanas de inmediato ante el primer fallo no recuperado (`AbiStatus::TaskCancelled = 11`), espera obligatoriamente cada *hook* de limpieza (`spawn_with_cleanup`) y preserva todos los errores secundarios en `TaskReport<T>`.
+- **Efecto *Default Deny* (`E0501`):** Crear, agregar tareas, cancelar o ejecutar un `TaskGroup<T>` requiere `effects [concurrency.task]` (o `effects [concurrency]`), y `.run()` consume el Ownership del grupo (`E0402` si se reutiliza). La cancelación nunca revierte silenciosamente efectos externos ya ejecutados.
+
+```velo
+fn run_quotes() -> Result<Decimal, Error> effects [concurrency.task] {
+    let mut group = TaskGroup::<Decimal>::new()
+    group.spawn_with_cleanup(|tok| {
+        tok.check()?
+        return Ok(118.00)
+    }, || Ok(()))
+    let report = group.run()
+    let values = report.results()?
+    return Ok(values.fold(0.00, |acc, x| acc + x))
+}
+```
+
+---
+
+## 11. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
 
 - **Inmutabilidad por defecto:** `let` es inmutable (`E0401`); usa `let mut` para mutar.
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).

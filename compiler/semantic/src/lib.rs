@@ -774,6 +774,33 @@ impl<'a> Checker<'a> {
                     "RoundingMode" => Type::RoundingMode,
                     "DecimalError" => Type::DecimalError,
                     "Error" => Type::Error,
+                    "CancelToken" => Type::CancelToken,
+                    "TaskGroup" => {
+                        if args.len() == 1 {
+                            let inner = self.type_arg_as_type(&args[0], te.span);
+                            Type::TaskGroup(Box::new(inner))
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`TaskGroup` requires 1 type argument: `TaskGroup<T>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
+                    "TaskReport" => {
+                        if args.len() == 1 {
+                            let inner = self.type_arg_as_type(&args[0], te.span);
+                            Type::TaskReport(Box::new(inner))
+                        } else {
+                            self.diags.push(Diagnostic::error(
+                                "E0301",
+                                "`TaskReport` requires 1 type argument: `TaskReport<T>`",
+                                te.span,
+                            ));
+                            Type::Poison
+                        }
+                    }
                     "Decimal" => {
                         if args.is_empty() {
                             Type::Decimal
@@ -2120,6 +2147,58 @@ impl<'a> Checker<'a> {
                             Box::new(Type::Error),
                         );
                     }
+                    ("Error", "from_code") => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`Error::from_code` expects 1 `Int64` argument",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let c_ty = self.check_expr(&args[0], Some(&Type::Int(IntType::I64)));
+                        self.require_same_type(
+                            &Type::Int(IntType::I64),
+                            &c_ty,
+                            args[0].span,
+                            "Error::from_code status code",
+                        );
+                        return Type::Error;
+                    }
+                    ("Error", "task_cancelled" | "task_failed") => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`Error::{}` takes 0 arguments", segments[1].name),
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        return Type::Error;
+                    }
+                    ("TaskGroup", "new" | "collect_all") => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`TaskGroup::{}` takes 0 arguments", segments[1].name),
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        if let Some(arg0) = type_args.first() {
+                            let elem = self.type_arg_as_type(arg0, span);
+                            return Type::TaskGroup(Box::new(elem));
+                        }
+                        if let Some(Type::TaskGroup(elem)) = expected {
+                            return Type::TaskGroup(elem.clone());
+                        }
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            "cannot infer result type for `TaskGroup`; specify `TaskGroup::<Decimal>::new()` or annotate the variable type",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
                     ("HashMap", "new") => {
                         if !args.is_empty() {
                             self.diags.push(Diagnostic::error(
@@ -2861,6 +2940,226 @@ impl<'a> Checker<'a> {
                     let gk = self.check_expr(&args[0], Some(&k_ty));
                     self.require_same_type(&k_ty, &gk, args[0].span, "HashMap::remove key");
                     return Type::Option(Box::new(v_ty));
+                }
+                _ => {}
+            }
+        }
+
+        // Error methods (`VELO-SPEC-018`)
+        if *deref_recv == Type::Error && method.name == "code" {
+            if !args.is_empty() {
+                self.diags.push(Diagnostic::error("E0303", "`.code()` takes 0 arguments", span));
+            }
+            return Type::Int(IntType::I64);
+        }
+
+        // CancelToken methods (`VELO-SPEC-018`)
+        if *deref_recv == Type::CancelToken {
+            match method.name.as_str() {
+                "is_cancelled" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.is_cancelled()` takes 0 arguments",
+                            span,
+                        ));
+                    }
+                    return Type::Bool;
+                }
+                "check" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.check()` takes 0 arguments",
+                            span,
+                        ));
+                    }
+                    return Type::Result(Box::new(Type::Unit), Box::new(Type::Error));
+                }
+                _ => {}
+            }
+        }
+
+        // Structured Concurrency TaskGroup<T> methods (`VELO-SPEC-018`)
+        if let Type::TaskGroup(res_ty) = deref_recv {
+            let res_ty = res_ty.as_ref().clone();
+            let expected_work = Type::Fn {
+                params: vec![Type::CancelToken],
+                return_type: Box::new(Type::Result(
+                    Box::new(res_ty.clone()),
+                    Box::new(Type::Error),
+                )),
+            };
+            let expected_cleanup = Type::Fn {
+                params: vec![],
+                return_type: Box::new(Type::Result(
+                    Box::new(Type::Unit),
+                    Box::new(Type::Error),
+                )),
+            };
+            match method.name.as_str() {
+                "len" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.len()` takes 0 arguments", span));
+                    }
+                    return Type::Int(IntType::I64);
+                }
+                "spawn" | "spawn_with_cleanup" | "cancel" => {
+                    let is_mut = match recv_mut_ref {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
+                            let sym = self.res.symbol(sym_id);
+                            let root_ty = self.out.symbol_types.get(&sym_id);
+                            matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
+                        }),
+                    };
+                    if !is_mut {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0401",
+                                format!(
+                                    "cannot call mutable method `{}` on immutable `TaskGroup`",
+                                    method.name
+                                ),
+                                receiver.span,
+                            )
+                            .with_help("declare the task group as `let mut` or pass `&mut TaskGroup<T>`"),
+                        );
+                    }
+                    if method.name == "cancel" {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`.cancel()` takes 0 arguments",
+                                span,
+                            ));
+                        }
+                        return Type::Unit;
+                    }
+                    if method.name == "spawn" {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                "`.spawn(task)` expects 1 argument `fn(CancelToken) -> Result<T, Error>`",
+                                span,
+                            ));
+                            return Type::Poison;
+                        }
+                        let ft = self.check_expr(&args[0], Some(&expected_work));
+                        self.require_same_type(
+                            &expected_work,
+                            &ft,
+                            args[0].span,
+                            "TaskGroup::spawn task closure",
+                        );
+                        return Type::Unit;
+                    }
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.spawn_with_cleanup(task, cleanup)` expects 2 arguments",
+                            span,
+                        ));
+                        return Type::Poison;
+                    }
+                    let ft = self.check_expr(&args[0], Some(&expected_work));
+                    self.require_same_type(
+                        &expected_work,
+                        &ft,
+                        args[0].span,
+                        "TaskGroup::spawn_with_cleanup task closure",
+                    );
+                    let ct = self.check_expr(&args[1], Some(&expected_cleanup));
+                    self.require_same_type(
+                        &expected_cleanup,
+                        &ct,
+                        args[1].span,
+                        "TaskGroup::spawn_with_cleanup cleanup closure",
+                    );
+                    return Type::Unit;
+                }
+                "run" => {
+                    if recv_mut_ref.is_some() {
+                        self.diags.push(Diagnostic::error(
+                            "E0301",
+                            "cannot call `.run()` through a reference; `.run()` consumes ownership of the `TaskGroup`",
+                            receiver.span,
+                        ));
+                    }
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error("E0303", "`.run()` takes 0 arguments", span));
+                    }
+                    return Type::TaskReport(Box::new(res_ty));
+                }
+                _ => {}
+            }
+        }
+
+        // Structured Concurrency TaskReport<T> methods (`VELO-SPEC-018`)
+        if let Type::TaskReport(res_ty) = deref_recv {
+            let res_ty = res_ty.as_ref().clone();
+            match method.name.as_str() {
+                "is_ok" | "is_err" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!("`.{}()` takes 0 arguments", method.name),
+                            span,
+                        ));
+                    }
+                    return Type::Bool;
+                }
+                "results" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.results()` takes 0 arguments",
+                            span,
+                        ));
+                    }
+                    return Type::Result(Box::new(Type::Vec(Box::new(res_ty))), Box::new(Type::Error));
+                }
+                "primary_error" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.primary_error()` takes 0 arguments",
+                            span,
+                        ));
+                    }
+                    return Type::Option(Box::new(Type::Error));
+                }
+                "secondary_errors" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.secondary_errors()` takes 0 arguments",
+                            span,
+                        ));
+                    }
+                    return Type::Vec(Box::new(Type::Error));
+                }
+                "completed_count" | "cancelled_count" | "cleanup_count" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            format!("`.{}()` takes 0 arguments", method.name),
+                            span,
+                        ));
+                    }
+                    return Type::Int(IntType::I64);
+                }
+                "policy_name" => {
+                    if !args.is_empty() {
+                        self.diags.push(Diagnostic::error(
+                            "E0303",
+                            "`.policy_name()` takes 0 arguments",
+                            span,
+                        ));
+                    }
+                    return Type::String;
                 }
                 _ => {}
             }
@@ -3795,6 +4094,7 @@ impl<'a> Checker<'a> {
             | Type::RoundingMode
             | Type::DecimalError
             | Type::Error
+            | Type::CancelToken
             | Type::Slice(_)
             | Type::Fn { .. }
             | Type::Poison => true,
@@ -3803,6 +4103,8 @@ impl<'a> Checker<'a> {
             | Type::DynamicMoney
             | Type::Vec(_)
             | Type::HashMap(_, _)
+            | Type::TaskGroup(_)
+            | Type::TaskReport(_)
             | Type::Named(_) => false,
             Type::Option(inner) => self.is_type_copy_semantic(inner),
             Type::Result(ok, err) => {
@@ -3869,6 +4171,8 @@ fn substitute_self_type(ty: &Type, self_ty: &Type) -> Type {
             inner: Box::new(substitute_self_type(inner, self_ty)),
         },
         Type::Vec(e) => Type::Vec(Box::new(substitute_self_type(e, self_ty))),
+        Type::TaskGroup(e) => Type::TaskGroup(Box::new(substitute_self_type(e, self_ty))),
+        Type::TaskReport(e) => Type::TaskReport(Box::new(substitute_self_type(e, self_ty))),
         Type::HashMap(k, v) => Type::HashMap(
             Box::new(substitute_self_type(k, self_ty)),
             Box::new(substitute_self_type(v, self_ty)),
@@ -3889,7 +4193,10 @@ fn contains_ref_type(ty: &Type) -> bool {
     match ty {
         Type::Ref { .. } | Type::Slice(_) => true,
         Type::Tuple(elems) => elems.iter().any(contains_ref_type),
-        Type::Vec(elem) | Type::Option(elem) => contains_ref_type(elem),
+        Type::Vec(elem)
+        | Type::Option(elem)
+        | Type::TaskGroup(elem)
+        | Type::TaskReport(elem) => contains_ref_type(elem),
         Type::HashMap(k, v) => contains_ref_type(k) || contains_ref_type(v),
         Type::Result(ok, err) => contains_ref_type(ok) || contains_ref_type(err),
         _ => false,

@@ -1614,6 +1614,22 @@ impl<'a> Monomorphizer<'a> {
                                     span: expr.span,
                                 });
                             }
+                            ("TaskGroup", "new" | "collect_all") if type_args.len() == 1 => {
+                                return Some(ast::TypeExpr {
+                                    id: ast::NodeId(0),
+                                    kind: ast::TypeExprKind::Named {
+                                        path: vec![ast::Ident {
+                                            name: "TaskGroup".to_string(),
+                                            span: expr.span,
+                                        }],
+                                        args: type_args.clone(),
+                                    },
+                                    span: expr.span,
+                                });
+                            }
+                            ("Error", "from_code" | "task_cancelled" | "task_failed") => {
+                                return Some(simple_type_expr("Error", expr.span));
+                            }
                             _ => {
                                 if self.concrete_enum_variants.contains_key(lhs) {
                                     return Some(simple_type_expr(lhs, expr.span));
@@ -1641,12 +1657,30 @@ impl<'a> Monomorphizer<'a> {
                     return Some(replace_self_in_type_expr(mret, &base_name));
                 }
                 match (base_name.as_str(), method.name.as_str()) {
-                    (_, "len") => Some(simple_type_expr("Int64", expr.span)),
+                    (_, "len" | "code" | "completed_count" | "cancelled_count" | "cleanup_count") => {
+                        Some(simple_type_expr("Int64", expr.span))
+                    }
                     (
                         _,
                         "is_empty" | "contains" | "contains_key" | "starts_with" | "ends_with"
-                        | "is_some" | "is_none" | "is_ok" | "is_err",
+                        | "is_some" | "is_none" | "is_ok" | "is_err" | "is_cancelled",
                     ) => Some(simple_type_expr("Bool", expr.span)),
+                    ("TaskReport", "policy_name") => Some(simple_type_expr("String", expr.span)),
+                    ("TaskGroup", "run") => {
+                        extract_generic_single_arg(deref_type_expr(&rt), "TaskGroup").map(|t| {
+                            ast::TypeExpr {
+                                id: ast::NodeId(0),
+                                kind: ast::TypeExprKind::Named {
+                                    path: vec![ast::Ident {
+                                        name: "TaskReport".to_string(),
+                                        span: expr.span,
+                                    }],
+                                    args: vec![ast::TypeArg::Type(t)],
+                                },
+                                span: expr.span,
+                            }
+                        })
+                    }
                     ("String", "trim" | "to_upper" | "to_lower") => {
                         Some(simple_type_expr("String", expr.span))
                     }

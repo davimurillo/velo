@@ -10,6 +10,14 @@
 
 ## `v0.3.0-dev` (In Progress on `feature/VELO-03`)
 
+### M15 — Structured Concurrency (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>`, `fail_fast`) (`VELO-SPEC-018`)
+- Added modular `#![no_std]` zero-`unsafe` Task Runtime crate **`runtime/task`** (`velo-rt-task`) defining `TaskPolicy::{FailFast, CollectAll}`, `TaskState`, and `TaskGroupState` (25 workspace crates, 0 third-party dependencies).
+- Added built-in structured concurrency types `CancelToken` (`is_cancelled()`, `check() -> Result<Unit, Error>`), `TaskGroup<T>` (`new()` defaulting to `fail_fast`, `collect_all()`, `spawn`, `spawn_with_cleanup`, `cancel`, `len`, and ownership-consuming `run()`), and `TaskReport<T>` (`is_ok`, `is_err`, `results`, `primary_error`, `secondary_errors`, `completed_count`, `cancelled_count`, `cleanup_count`, `policy_name`).
+- Added explicit `Error` status constructors and comparison (`Error::from_code(i64)`, `Error::task_cancelled()`, `Error::task_failed()`, `.code() -> Int64`, `==` / `!=`).
+- Enforced Default-Deny **`concurrency.task`** effect directly and transitively in `compiler/effects` (`E0501`, covered by parent `effects [concurrency]`), plus mutability (`E0401`), move-after-`run` (`E0402`), ref-run rejection (`E0301`), and mandatory `Result` handling (`W0101`).
+- Lowered `TaskGroup<T>::run()` into a deterministic structured CFG across arbitrary payload types `T` with `CancelToken` primitives in both WASM/WASI and LLVM Native.
+- Verified with `velo-rt-task` unit tests, `AT-22a..d`, `examples/structured_concurrency.velo`, and bit-for-bit WASM vs LLVM Native parity at `O0` and `O1` (**107/107** workspace tests passing, 0 Clippy warnings).
+
 ### M14 — Deterministic `HashMap<K, V>`, `String` Primitives, Safe Parsing, and `std::text` (`VELO-SPEC-017`)
 - Added built-in deterministic insertion-ordered `HashMap<K, V>` (`HashMap::<K, V>::new()`, `HashMap::new()`, `.insert()`, `.get()`, `.contains_key()`, `.remove()`, `.len()`, `.is_empty()`, `.keys()`, `.values()`) across types, resolver, monomorphizer, semantic checker (`E0313` for unsupported key types), VELO IR + verifier, WASM runtime (`wasm_m14_runtime.rs`), and LLVM `VELO_ABI_V0_3` runtime (`runtime/ffi`).
 - Implemented identical 64-bit FNV-1a hashing and equality in both backends over `String`, `Int64`, `Bool`, and canonical normalized `Decimal` keys (so `1.0` and `1.00` address the exact same slot), with geometric compaction rehashing preserving strict insertion order.

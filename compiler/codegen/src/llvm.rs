@@ -237,7 +237,10 @@ fn llvm_type(ty: &IrType) -> String {
         IrType::Slice(_) => "%VeloSlice".to_string(),
         IrType::Fn { .. } => "%VeloFn".to_string(),
         IrType::DynamicMoney => "%VeloDynMoney".to_string(),
-        IrType::Vec(_) | IrType::HashMap(_, _) | IrType::OpaquePtr => "ptr".to_string(),
+        IrType::Vec(_)
+        | IrType::HashMap(_, _)
+        | IrType::CancelToken
+        | IrType::OpaquePtr => "ptr".to_string(),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
             "%VeloDec".to_string()
         }
@@ -285,9 +288,12 @@ fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
         | IrType::RoundingMode
         | IrType::DecimalError
         | IrType::Error => (4, 4),
-        IrType::I64 | IrType::F64 | IrType::Vec(_) | IrType::HashMap(_, _) | IrType::OpaquePtr => {
-            (8, 8)
-        }
+        IrType::I64
+        | IrType::F64
+        | IrType::Vec(_)
+        | IrType::HashMap(_, _)
+        | IrType::CancelToken
+        | IrType::OpaquePtr => (8, 8),
         IrType::String | IrType::Slice(_) | IrType::Fn { .. } => (16, 8),
         IrType::DynamicMoney => (40, 8),
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. } => {
@@ -1009,6 +1015,51 @@ fn emit_function(
                     writeln!(out, "  %t{mp} = load ptr, ptr %val_{}", m.0).unwrap();
                     writeln!(out, "  %t{vp} = call ptr @velo_abi_v0_3_map_values(ptr %t{mp})").unwrap();
                     writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
+                }
+
+                // Structured Concurrency (`VELO-SPEC-018`) & Error codes
+                InstKind::CancelTokenNew => {
+                    let tp = next_tmp();
+                    writeln!(
+                        out,
+                        "  %t{tp} = call ptr @velo_abi_v0_3_alloc(i64 4, i64 4)"
+                    )
+                    .unwrap();
+                    writeln!(out, "  store ptr %t{tp}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::CancelTokenCancel(tok) => {
+                    let tp = next_tmp();
+                    writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", tok.0).unwrap();
+                    writeln!(out, "  store i32 1, ptr %t{tp}").unwrap();
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::CancelTokenIsCancelled(tok) => {
+                    let tp = next_tmp();
+                    let tv = next_tmp();
+                    let tc = next_tmp();
+                    let tz = next_tmp();
+                    writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", tok.0).unwrap();
+                    writeln!(out, "  %t{tv} = load i32, ptr %t{tp}").unwrap();
+                    writeln!(out, "  %t{tc} = icmp ne i32 %t{tv}, 0").unwrap();
+                    writeln!(out, "  %t{tz} = zext i1 %t{tc} to i32").unwrap();
+                    writeln!(out, "  store i32 %t{tz}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::TaskEffectBarrier => {
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ErrorFromCode(v) => {
+                    let t1 = next_tmp();
+                    let t2 = next_tmp();
+                    writeln!(out, "  %t{t1} = load i64, ptr %val_{}", v.0).unwrap();
+                    writeln!(out, "  %t{t2} = trunc i64 %t{t1} to i32").unwrap();
+                    writeln!(out, "  store i32 %t{t2}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ErrorCode(v) => {
+                    let t1 = next_tmp();
+                    let t2 = next_tmp();
+                    writeln!(out, "  %t{t1} = load i32, ptr %val_{}", v.0).unwrap();
+                    writeln!(out, "  %t{t2} = sext i32 %t{t1} to i64").unwrap();
+                    writeln!(out, "  store i64 %t{t2}, ptr %val_{dst}").unwrap();
                 }
 
                 // Owned-Heap Vec<T> via VELO_ABI_V0_2 runtime bridge

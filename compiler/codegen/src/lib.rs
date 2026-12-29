@@ -205,6 +205,7 @@ fn ir_to_valtype(ty: &IrType) -> ValType {
         | IrType::Option(_)
         | IrType::Vec(_)
         | IrType::HashMap(_, _)
+        | IrType::CancelToken
         | IrType::OpaquePtr
         | IrType::Struct(_)
         | IrType::Enum(_)
@@ -238,6 +239,7 @@ fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
         | IrType::Result(_, _)
         | IrType::Vec(_)
         | IrType::HashMap(_, _)
+        | IrType::CancelToken
         | IrType::OpaquePtr => (4, 4),
         IrType::DynamicMoney => (16, 8),
         IrType::I64 | IrType::F64 | IrType::String | IrType::Slice(_) | IrType::Fn { .. } => (8, 8),
@@ -1128,6 +1130,45 @@ fn emit_inst(
         InstKind::MapValues(m) => {
             b.local_get(get(*m));
             b.call(rt.map_values);
+            b.local_set(dst);
+        }
+
+        // Structured Concurrency (`VELO-SPEC-018`) & Error codes
+        InstKind::CancelTokenNew => {
+            b.i32_const(4);
+            b.call(rt.alloc);
+            b.local_tee(ctx.tmp_ptr);
+            b.i32_const(0);
+            b.i32_store(2, 0);
+            b.local_get(ctx.tmp_ptr);
+            b.local_set(dst);
+        }
+        InstKind::CancelTokenCancel(tok) => {
+            b.local_get(get(*tok));
+            b.i32_const(1);
+            b.i32_store(2, 0);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::CancelTokenIsCancelled(tok) => {
+            b.local_get(get(*tok));
+            b.i32_load(2, 0);
+            b.i32_const(0);
+            b.i32_ne();
+            b.local_set(dst);
+        }
+        InstKind::TaskEffectBarrier => {
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::ErrorFromCode(v) => {
+            b.local_get(get(*v));
+            b.i32_wrap_i64();
+            b.local_set(dst);
+        }
+        InstKind::ErrorCode(v) => {
+            b.local_get(get(*v));
+            b.i64_extend_i32_s();
             b.local_set(dst);
         }
 

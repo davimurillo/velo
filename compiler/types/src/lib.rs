@@ -85,6 +85,9 @@ pub enum Type {
     Option(Box<Type>),
     Vec(Box<Type>),
     HashMap(Box<Type>, Box<Type>),
+    CancelToken,
+    TaskGroup(Box<Type>),
+    TaskReport(Box<Type>),
     Slice(Box<Type>),
     Fn {
         params: Vec<Type>,
@@ -153,6 +156,9 @@ impl fmt::Display for Type {
             Self::Option(inner) => write!(f, "Option<{inner}>"),
             Self::Vec(elem) => write!(f, "Vec<{elem}>"),
             Self::HashMap(k, v) => write!(f, "HashMap<{k}, {v}>"),
+            Self::CancelToken => f.write_str("CancelToken"),
+            Self::TaskGroup(t) => write!(f, "TaskGroup<{t}>"),
+            Self::TaskReport(t) => write!(f, "TaskReport<{t}>"),
             Self::Slice(elem) => write!(f, "&[{elem}]"),
             Self::Fn {
                 params,

@@ -20,6 +20,7 @@ members = [
     "runtime/core",
     "runtime/decimal",
     "runtime/memory",
+    "runtime/task",
     "runtime/io",
     "runtime/ffi",
     "vpm",

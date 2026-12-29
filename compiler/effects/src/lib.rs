@@ -197,6 +197,9 @@ fn primitive_effect(kind: &InstKind) -> Option<&'static str> {
         | InstKind::PrintDec(_)
         | InstKind::PrintBool(_) => Some("io.stdout"),
         InstKind::ExternCall { .. } => Some("ffi.unsafe"),
+        InstKind::CancelTokenNew | InstKind::CancelTokenCancel(_) | InstKind::TaskEffectBarrier => {
+            Some("concurrency.task")
+        }
         _ => None,
     }
 }

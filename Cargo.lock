@@ -190,6 +190,13 @@ name = "velo-rt-memory"
 version = "0.2.0"
 
 [[package]]
+name = "velo-rt-task"
+version = "0.2.0"
+dependencies = [
+ "velo-rt-abi",
+]
+
+[[package]]
 name = "velo-semantic"
 version = "0.2.0"
 dependencies = [

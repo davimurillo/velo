@@ -6,13 +6,13 @@
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
-> **Status:** `v0.2.0` Verified · `v0.3.0-dev` in progress (`M12–M14` `VERIFIED` · `M15–M16` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Status:** `v0.2.0` Verified · `v0.3.0-dev` in progress (`M12–M15` `VERIFIED` · `M16` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** is an independent, general-purpose, memory-safe, deterministic programming language with a **native 128-bit base-10 financial decimal engine** built directly into its compiler, Intermediate Representation (`VELO IR`), and modular runtime (`VELO_ABI_V0_3`).
 
 ---
 
-## Verified Capabilities (`v0.2.0` → `v0.3.0-dev` M14)
+## Verified Capabilities (`v0.2.0` → `v0.3.0-dev` M15)
 
 - **Native Financial Decimal Engine (`#![no_std]`, zero `Float64`):**
   - Exact base-10 literals by default (`0.1 + 0.2 == 0.3` at compile time and runtime).
@@ -44,6 +44,9 @@
 - **Deterministic `HashMap<K, V>`, Text Primitives, Safe Parsing & `std::text` (`M14`, `VELO-SPEC-017`):**
   - Insertion-ordered open-addressing `HashMap<K, V>` using FNV-1a 64-bit hashing across `String`, `Int64`, `Bool`, and canonical `Decimal` keys (`1.0 == 1.00`), storing arbitrary value types `V` with static key validation (`E0313`), Move ownership (`E0401`–`E0403`), and deterministic `.keys()` / `.values()` across WASM and LLVM Native.
   - Deterministic `String` primitives (`.trim()`, `.starts_with()`, `.ends_with()`, `.to_upper()`, `.to_lower()`, `.split()`), strict explicit parsing (`Decimal::parse` / `Int64::parse -> Result<T, Error>` with `AbiStatus::InvalidFormat (5)` and `Overflow (1)`), and pure-VELO [`std::text`](standard_library/core/text.velo) (`parse_decimal`, `parse_i64`, `is_blank`, `normalize_code`, `join`, `split_csv_line`, `parse_decimal_csv`).
+- **Structured Concurrency (`M15`, `VELO-SPEC-018`):**
+  - Scoped `TaskGroup<T>` with default **`fail_fast`** policy (`TaskGroup::<T>::new()`) and explicit `collect_all` mode, cooperative `CancelToken` (`is_cancelled()`, `check()?` → `AbiStatus::TaskCancelled (11)`), mandatory cleanup teardown wait (`spawn_with_cleanup`), secondary sibling/cleanup error preservation (`TaskReport<T>`), explicit `Error::from_code` / `.code()`, and `#![no_std]` zero-`unsafe` `velo-rt-task`.
+  - Default-Deny **`concurrency.task`** effect enforced directly and transitively (`E0501`) plus structured ownership safety (`g.run()` moves `g` → `E0402` on reuse).
 - **Level-1 Universal Interoperability (`M11`, `VELO-SPEC-014`):**
   - Bidirectional `extern "C"` imports (`extern "C" { ... }`) and unmangled exports (`pub extern "C" fn ...`) with strict FFI boundary type validation (`E0601`, `E0602`).
   - Default-Deny `ffi.unsafe` effect enforced across callers (`E0501`) and restricted exclusively to `--profile systems` (`E0502`).
@@ -51,7 +54,7 @@
 - **Dual Official Backends with Bit-for-Bit Parity:**
   - `wasm32-wasi` *(default)*: standalone ~5.5 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` / `pub extern "C" fn` exports and `"env"` host imports ready for browser HTML/JS and Node.js (see [`examples/web/`](examples/web/index.html) and [`examples/interop/`](examples/interop/velo_exports.velo)).
   - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_3` `0x0000_0300` over `#![no_std]` `velo-rt-decimal`).
-- **Zero Third-Party Rust Crates** across all 24 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **101/101** workspace tests passing, 0 Clippy warnings).
+- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **107/107** workspace tests passing, 0 Clippy warnings).
 
 ---
 
@@ -84,6 +87,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run examples/generics_and_traits.velo
 ./target/debug/velo run examples/closures_and_slices.velo
 ./target/debug/velo run examples/hashmap_and_text.velo
+./target/debug/velo run examples/structured_concurrency.velo
 
 # Run the exact same programs natively via LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
@@ -93,6 +97,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native examples/generics_and_traits.velo
 ./target/debug/velo run --target native examples/closures_and_slices.velo
 ./target/debug/velo run --target native examples/hashmap_and_text.velo
+./target/debug/velo run --target native examples/structured_concurrency.velo
 
 # Level-1 C-ABI & WebAssembly Interoperability (`M11`)
 ./target/debug/velo run --target native --profile systems \

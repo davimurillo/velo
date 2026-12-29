@@ -57,6 +57,7 @@ pub enum IrType {
     Option(Box<IrType>),
     Vec(Box<IrType>),
     HashMap(Box<IrType>, Box<IrType>),
+    CancelToken,
     Slice(Box<IrType>),
     Fn {
         params: Vec<IrType>,
@@ -136,6 +137,17 @@ impl IrType {
                 Box::new(Self::from_velo_type(k, struct_ids, enum_ids)),
                 Box::new(Self::from_velo_type(v, struct_ids, enum_ids)),
             ),
+            Type::CancelToken => Self::CancelToken,
+            Type::TaskGroup(t) => struct_ids
+                .get(&format!("__TaskGroup__{t}"))
+                .copied()
+                .map(Self::Struct)
+                .unwrap_or(Self::Unit),
+            Type::TaskReport(t) => struct_ids
+                .get(&format!("__TaskReport__{t}"))
+                .copied()
+                .map(Self::Struct)
+                .unwrap_or(Self::Unit),
             Type::Slice(elem) => {
                 Self::Slice(Box::new(Self::from_velo_type(elem, struct_ids, enum_ids)))
             }
@@ -227,6 +239,7 @@ impl IrType {
             | Self::RoundingMode
             | Self::DecimalError
             | Self::Error
+            | Self::CancelToken
             | Self::Slice(_)
             | Self::Fn { .. }
             | Self::OpaquePtr => true,
@@ -264,6 +277,7 @@ impl fmt::Display for IrType {
             Self::Option(inner) => write!(f, "option<{inner}>"),
             Self::Vec(elem) => write!(f, "vec<{elem}>"),
             Self::HashMap(k, v) => write!(f, "hashmap<{k}, {v}>"),
+            Self::CancelToken => f.write_str("cancel_token"),
             Self::Slice(elem) => write!(f, "slice<{elem}>"),
             Self::Fn {
                 params,
@@ -356,6 +370,7 @@ impl IrModule {
             | IrType::RoundingMode
             | IrType::DecimalError
             | IrType::Error
+            | IrType::CancelToken
             | IrType::Slice(_)
             | IrType::Fn { .. }
             | IrType::OpaquePtr => true,
@@ -572,6 +587,14 @@ pub enum InstKind {
     MapKeys(ValueId),
     MapValues(ValueId),
 
+    // Structured Concurrency (`VELO-SPEC-018`) & Error codes
+    CancelTokenNew,
+    CancelTokenCancel(ValueId),
+    CancelTokenIsCancelled(ValueId),
+    TaskEffectBarrier,
+    ErrorFromCode(ValueId),
+    ErrorCode(ValueId),
+
     SliceFromVec {
         vec: ValueId,
         start: ValueId,
@@ -742,6 +765,127 @@ pub fn lower_program(
             id: eid,
             name: name.clone(),
             variants,
+        });
+    }
+
+    // Pre-intern deterministic synthetic structs for every `TaskGroup<T>` / `TaskReport<T>` used
+    let mut task_payloads: Vec<(String, Type)> = Vec::new();
+    let mut seen_task_payloads: std::collections::HashSet<String> = std::collections::HashSet::new();
+    fn collect_task_payloads(
+        ty: &Type,
+        seen: &mut std::collections::HashSet<String>,
+        out: &mut Vec<(String, Type)>,
+    ) {
+        match ty {
+            Type::TaskGroup(inner) | Type::TaskReport(inner) => {
+                collect_task_payloads(inner, seen, out);
+                let key = format!("{inner}");
+                if seen.insert(key.clone()) {
+                    out.push((key, inner.as_ref().clone()));
+                }
+            }
+            Type::Ref { inner, .. }
+            | Type::Vec(inner)
+            | Type::Slice(inner)
+            | Type::Option(inner) => collect_task_payloads(inner, seen, out),
+            Type::HashMap(k, v) | Type::Result(k, v) => {
+                collect_task_payloads(k, seen, out);
+                collect_task_payloads(v, seen, out);
+            }
+            Type::Tuple(elems) => {
+                for e in elems {
+                    collect_task_payloads(e, seen, out);
+                }
+            }
+            Type::Fn {
+                params,
+                return_type,
+            } => {
+                for p in params {
+                    collect_task_payloads(p, seen, out);
+                }
+                collect_task_payloads(return_type, seen, out);
+            }
+            _ => {}
+        }
+    }
+    let mut all_tys: Vec<&Type> = Vec::new();
+    let mut expr_keys: Vec<_> = checked.expr_types.keys().copied().collect();
+    expr_keys.sort_by_key(|id| id.0);
+    for k in expr_keys {
+        all_tys.push(&checked.expr_types[&k]);
+    }
+    let mut sym_keys: Vec<_> = checked.symbol_types.keys().copied().collect();
+    sym_keys.sort_by_key(|id| id.0);
+    for k in sym_keys {
+        all_tys.push(&checked.symbol_types[&k]);
+    }
+    let mut sig_keys: Vec<_> = checked.fn_signatures.keys().cloned().collect();
+    sig_keys.sort();
+    for k in sig_keys {
+        let sig = &checked.fn_signatures[&k];
+        for p in &sig.params {
+            all_tys.push(p);
+        }
+        all_tys.push(&sig.return_type);
+    }
+    for ty in all_tys {
+        collect_task_payloads(ty, &mut seen_task_payloads, &mut task_payloads);
+    }
+    for (t_key, t_velo) in task_payloads {
+        let ir_t = IrType::from_velo_type(&t_velo, &struct_ids, &enum_ids);
+        let work_fn_ty = IrType::Fn {
+            params: vec![IrType::CancelToken],
+            return_type: Box::new(IrType::Result(
+                Box::new(ir_t.clone()),
+                Box::new(IrType::Error),
+            )),
+        };
+        let cleanup_fn_ty = IrType::Fn {
+            params: vec![],
+            return_type: Box::new(IrType::Result(
+                Box::new(IrType::Unit),
+                Box::new(IrType::Error),
+            )),
+        };
+        let g_name = format!("__TaskGroup__{t_key}");
+        let g_sid = StructId(structs.len() as u32);
+        struct_ids.insert(g_name.clone(), g_sid);
+        structs.push(IrStructDef {
+            id: g_sid,
+            name: g_name,
+            fields: vec![
+                ("policy".to_string(), IrType::I64),
+                ("token".to_string(), IrType::CancelToken),
+                ("works".to_string(), IrType::Vec(Box::new(work_fn_ty))),
+                (
+                    "cleanups".to_string(),
+                    IrType::Vec(Box::new(IrType::Option(Box::new(cleanup_fn_ty)))),
+                ),
+            ],
+        });
+
+        let r_name = format!("__TaskReport__{t_key}");
+        let r_sid = StructId(structs.len() as u32);
+        struct_ids.insert(r_name.clone(), r_sid);
+        structs.push(IrStructDef {
+            id: r_sid,
+            name: r_name,
+            fields: vec![
+                ("policy".to_string(), IrType::I64),
+                ("values".to_string(), IrType::Vec(Box::new(ir_t))),
+                (
+                    "primary_err".to_string(),
+                    IrType::Option(Box::new(IrType::Error)),
+                ),
+                (
+                    "secondary_errs".to_string(),
+                    IrType::Vec(Box::new(IrType::Error)),
+                ),
+                ("completed".to_string(), IrType::I64),
+                ("cancelled".to_string(), IrType::I64),
+                ("cleanups_ran".to_string(), IrType::I64),
+            ],
         });
     }
 
@@ -1690,6 +1834,13 @@ impl<'a> FnLowerer<'a> {
                     };
                 }
 
+                if op_ty == IrType::Error {
+                    let lc = self.emit(IrType::I64, InstKind::ErrorCode(lv), expr.span);
+                    let rc = self.emit(IrType::I64, InstKind::ErrorCode(rv), expr.span);
+                    let cmp = map_cmp(*op).unwrap_or(CmpOp::Eq);
+                    return self.emit(IrType::Bool, InstKind::IntCmp(cmp, lc, rc), expr.span);
+                }
+
                 // Integers
                 match op {
                     ast::BinaryOp::Add => self.emit(IrType::I64, InstKind::IntAdd(lv, rv), expr.span),
@@ -1810,6 +1961,57 @@ impl<'a> FnLowerer<'a> {
                             }
                             ("HashMap", "new") => {
                                 return self.emit(ir_ty, InstKind::MapNew, expr.span);
+                            }
+                            ("Error", "from_code") => {
+                                return self.emit(
+                                    IrType::Error,
+                                    InstKind::ErrorFromCode(arg_vals[0]),
+                                    expr.span,
+                                );
+                            }
+                            ("Error", "task_cancelled") => {
+                                return self.emit(
+                                    IrType::Error,
+                                    InstKind::ConstError(AbiStatus::TaskCancelled as i32),
+                                    expr.span,
+                                );
+                            }
+                            ("Error", "task_failed") => {
+                                return self.emit(
+                                    IrType::Error,
+                                    InstKind::ConstError(AbiStatus::TaskFailed as i32),
+                                    expr.span,
+                                );
+                            }
+                            ("TaskGroup", "new") | ("TaskGroup", "collect_all") => {
+                                let policy_val = if segments[1].name == "collect_all" { 1 } else { 0 };
+                                let IrType::Struct(sid) = ir_ty else {
+                                    return self.emit(IrType::Unit, InstKind::ConstUnit, expr.span);
+                                };
+                                let works_ty = self.module.structs[sid.0 as usize].fields[2].1.clone();
+                                let cleanups_ty =
+                                    self.module.structs[sid.0 as usize].fields[3].1.clone();
+                                let pol = self.emit(
+                                    IrType::I64,
+                                    InstKind::ConstInt(policy_val),
+                                    expr.span,
+                                );
+                                let tok = self.emit(
+                                    IrType::CancelToken,
+                                    InstKind::CancelTokenNew,
+                                    expr.span,
+                                );
+                                let works = self.emit(works_ty, InstKind::VecNew(Vec::new()), expr.span);
+                                let cleanups =
+                                    self.emit(cleanups_ty, InstKind::VecNew(Vec::new()), expr.span);
+                                return self.emit(
+                                    ir_ty,
+                                    InstKind::StructNew {
+                                        struct_id: sid,
+                                        fields: vec![pol, tok, works, cleanups],
+                                    },
+                                    expr.span,
+                                );
                             }
                             ("Percentage", "new") => {
                                 return arg_vals[0];
@@ -2212,6 +2414,371 @@ impl<'a> FnLowerer<'a> {
                             }
                             "keys" => self.emit(ir_ty, InstKind::MapKeys(map_val), expr.span),
                             "values" => self.emit(ir_ty, InstKind::MapValues(map_val), expr.span),
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::Error) => {
+                        let ev = self.lower_expr(receiver);
+                        return match method.name.as_str() {
+                            "code" => self.emit(IrType::I64, InstKind::ErrorCode(ev), expr.span),
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::CancelToken) => {
+                        let tv = self.lower_expr(receiver);
+                        return match method.name.as_str() {
+                            "is_cancelled" => self.emit(
+                                IrType::Bool,
+                                InstKind::CancelTokenIsCancelled(tv),
+                                expr.span,
+                            ),
+                            "check" => {
+                                let res_loc = self.alloc_local(
+                                    "__tok_chk".to_string(),
+                                    ir_ty.clone(),
+                                    true,
+                                    false,
+                                    expr.span,
+                                );
+                                let is_c = self.emit(
+                                    IrType::Bool,
+                                    InstKind::CancelTokenIsCancelled(tv),
+                                    expr.span,
+                                );
+                                let cancel_bb = self.new_block();
+                                let ok_bb = self.new_block();
+                                let merge_bb = self.new_block();
+                                self.terminate(Terminator::Branch {
+                                    cond: is_c,
+                                    then_bb: cancel_bb,
+                                    else_bb: ok_bb,
+                                });
+                                self.switch_to(cancel_bb);
+                                let ce = self.emit(
+                                    IrType::Error,
+                                    InstKind::ConstError(AbiStatus::TaskCancelled as i32),
+                                    expr.span,
+                                );
+                                let err_v = self.emit(ir_ty.clone(), InstKind::MakeErr(ce), expr.span);
+                                self.emit(IrType::Unit, InstKind::LocalSet(res_loc, err_v), expr.span);
+                                self.terminate(Terminator::Jump(merge_bb));
+
+                                self.switch_to(ok_bb);
+                                let u = self.emit(IrType::Unit, InstKind::ConstUnit, expr.span);
+                                let ok_v = self.emit(ir_ty.clone(), InstKind::MakeOk(u), expr.span);
+                                self.emit(IrType::Unit, InstKind::LocalSet(res_loc, ok_v), expr.span);
+                                self.terminate(Terminator::Jump(merge_bb));
+
+                                self.switch_to(merge_bb);
+                                self.emit(ir_ty, InstKind::LocalGet(res_loc), expr.span)
+                            }
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::TaskGroup(ref t_velo)) => {
+                        let t_velo = t_velo.as_ref().clone();
+                        let g_ir_ty = IrType::from_velo_type(
+                            &Type::TaskGroup(Box::new(t_velo.clone())),
+                            self.struct_ids,
+                            self.enum_ids,
+                        );
+                        let IrType::Struct(g_sid) = g_ir_ty else {
+                            return self.emit(IrType::Unit, InstKind::ConstUnit, expr.span);
+                        };
+                        let works_ty = self.module.structs[g_sid.0 as usize].fields[2].1.clone();
+                        let cleanups_ty =
+                            self.module.structs[g_sid.0 as usize].fields[3].1.clone();
+                        let opt_cleanup_ty = match &cleanups_ty {
+                            IrType::Vec(elem) => elem.as_ref().clone(),
+                            _ => IrType::Unit,
+                        };
+                        return match method.name.as_str() {
+                            "len" => {
+                                let g_ref = self.lower_borrowed_base(receiver);
+                                let works = self.emit(
+                                    works_ty,
+                                    InstKind::FieldGet {
+                                        base: g_ref,
+                                        field_index: 2,
+                                    },
+                                    expr.span,
+                                );
+                                self.emit(IrType::I64, InstKind::VecLen(works), expr.span)
+                            }
+                            "cancel" => {
+                                let g_ref = self.lower_mut_borrowed_base(receiver);
+                                let tok = self.emit(
+                                    IrType::CancelToken,
+                                    InstKind::FieldGet {
+                                        base: g_ref,
+                                        field_index: 1,
+                                    },
+                                    expr.span,
+                                );
+                                self.emit(IrType::Unit, InstKind::CancelTokenCancel(tok), expr.span)
+                            }
+                            "spawn" => {
+                                let g_ref = self.lower_mut_borrowed_base(receiver);
+                                let work_v = self.lower_expr(&args[0]);
+                                self.emit(IrType::Unit, InstKind::TaskEffectBarrier, expr.span);
+                                let works = self.emit(
+                                    works_ty,
+                                    InstKind::FieldGet {
+                                        base: g_ref,
+                                        field_index: 2,
+                                    },
+                                    expr.span,
+                                );
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::VecPush {
+                                        vec: works,
+                                        value: work_v,
+                                    },
+                                    expr.span,
+                                );
+                                let cleanups = self.emit(
+                                    cleanups_ty,
+                                    InstKind::FieldGet {
+                                        base: g_ref,
+                                        field_index: 3,
+                                    },
+                                    expr.span,
+                                );
+                                let none_c =
+                                    self.emit(opt_cleanup_ty, InstKind::MakeNone, expr.span);
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::VecPush {
+                                        vec: cleanups,
+                                        value: none_c,
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            "spawn_with_cleanup" => {
+                                let g_ref = self.lower_mut_borrowed_base(receiver);
+                                let work_v = self.lower_expr(&args[0]);
+                                let cleanup_v = self.lower_expr(&args[1]);
+                                self.emit(IrType::Unit, InstKind::TaskEffectBarrier, expr.span);
+                                let works = self.emit(
+                                    works_ty,
+                                    InstKind::FieldGet {
+                                        base: g_ref,
+                                        field_index: 2,
+                                    },
+                                    expr.span,
+                                );
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::VecPush {
+                                        vec: works,
+                                        value: work_v,
+                                    },
+                                    expr.span,
+                                );
+                                let cleanups = self.emit(
+                                    cleanups_ty,
+                                    InstKind::FieldGet {
+                                        base: g_ref,
+                                        field_index: 3,
+                                    },
+                                    expr.span,
+                                );
+                                let some_c = self.emit(
+                                    opt_cleanup_ty,
+                                    InstKind::MakeSome(cleanup_v),
+                                    expr.span,
+                                );
+                                self.emit(
+                                    IrType::Unit,
+                                    InstKind::VecPush {
+                                        vec: cleanups,
+                                        value: some_c,
+                                    },
+                                    expr.span,
+                                )
+                            }
+                            "run" => {
+                                // Consumes (moves) the TaskGroup<T> -> prevents reuse (E0402)!
+                                let g_val = self.lower_expr(receiver);
+                                self.emit(IrType::Unit, InstKind::TaskEffectBarrier, expr.span);
+                                self.lower_task_group_run(g_val, g_sid, ir_ty, expr.span)
+                            }
+                            _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
+                        };
+                    }
+                    Some(Type::TaskReport(ref t_velo)) => {
+                        let r_ref = self.lower_borrowed_base(receiver);
+                        let ir_t = IrType::from_velo_type(t_velo, self.struct_ids, self.enum_ids);
+                        let opt_err_ty = IrType::Option(Box::new(IrType::Error));
+                        let vec_t_ty = IrType::Vec(Box::new(ir_t));
+                        let vec_err_ty = IrType::Vec(Box::new(IrType::Error));
+                        return match method.name.as_str() {
+                            "is_ok" => {
+                                let pe = self.emit(
+                                    opt_err_ty,
+                                    InstKind::FieldGet {
+                                        base: r_ref,
+                                        field_index: 2,
+                                    },
+                                    expr.span,
+                                );
+                                let has = self.emit(IrType::Bool, InstKind::OptionIsSome(pe), expr.span);
+                                self.emit(IrType::Bool, InstKind::BoolNot(has), expr.span)
+                            }
+                            "is_err" => {
+                                let pe = self.emit(
+                                    opt_err_ty,
+                                    InstKind::FieldGet {
+                                        base: r_ref,
+                                        field_index: 2,
+                                    },
+                                    expr.span,
+                                );
+                                self.emit(IrType::Bool, InstKind::OptionIsSome(pe), expr.span)
+                            }
+                            "primary_error" => self.emit(
+                                opt_err_ty,
+                                InstKind::FieldGet {
+                                    base: r_ref,
+                                    field_index: 2,
+                                },
+                                expr.span,
+                            ),
+                            "secondary_errors" => self.emit(
+                                vec_err_ty,
+                                InstKind::FieldGet {
+                                    base: r_ref,
+                                    field_index: 3,
+                                },
+                                expr.span,
+                            ),
+                            "completed_count" => self.emit(
+                                IrType::I64,
+                                InstKind::FieldGet {
+                                    base: r_ref,
+                                    field_index: 4,
+                                },
+                                expr.span,
+                            ),
+                            "cancelled_count" => self.emit(
+                                IrType::I64,
+                                InstKind::FieldGet {
+                                    base: r_ref,
+                                    field_index: 5,
+                                },
+                                expr.span,
+                            ),
+                            "cleanup_count" => self.emit(
+                                IrType::I64,
+                                InstKind::FieldGet {
+                                    base: r_ref,
+                                    field_index: 6,
+                                },
+                                expr.span,
+                            ),
+                            "policy_name" => {
+                                let pol = self.emit(
+                                    IrType::I64,
+                                    InstKind::FieldGet {
+                                        base: r_ref,
+                                        field_index: 0,
+                                    },
+                                    expr.span,
+                                );
+                                let zero = self.emit(IrType::I64, InstKind::ConstInt(0), expr.span);
+                                let is_ff = self.emit(
+                                    IrType::Bool,
+                                    InstKind::IntCmp(CmpOp::Eq, pol, zero),
+                                    expr.span,
+                                );
+                                let out_loc = self.alloc_local(
+                                    "__pol_name".to_string(),
+                                    IrType::String,
+                                    true,
+                                    false,
+                                    expr.span,
+                                );
+                                let ff_bb = self.new_block();
+                                let ca_bb = self.new_block();
+                                let merge_bb = self.new_block();
+                                self.terminate(Terminator::Branch {
+                                    cond: is_ff,
+                                    then_bb: ff_bb,
+                                    else_bb: ca_bb,
+                                });
+                                self.switch_to(ff_bb);
+                                let s_ff = self.module.intern_string("fail_fast".to_string());
+                                let v_ff = self.emit(
+                                    IrType::String,
+                                    InstKind::ConstString(s_ff),
+                                    expr.span,
+                                );
+                                self.emit(IrType::Unit, InstKind::LocalSet(out_loc, v_ff), expr.span);
+                                self.terminate(Terminator::Jump(merge_bb));
+
+                                self.switch_to(ca_bb);
+                                let s_ca = self.module.intern_string("collect_all".to_string());
+                                let v_ca = self.emit(
+                                    IrType::String,
+                                    InstKind::ConstString(s_ca),
+                                    expr.span,
+                                );
+                                self.emit(IrType::Unit, InstKind::LocalSet(out_loc, v_ca), expr.span);
+                                self.terminate(Terminator::Jump(merge_bb));
+
+                                self.switch_to(merge_bb);
+                                self.emit(IrType::String, InstKind::LocalGet(out_loc), expr.span)
+                            }
+                            "results" => {
+                                let res_loc = self.alloc_local(
+                                    "__rep_res".to_string(),
+                                    ir_ty.clone(),
+                                    true,
+                                    false,
+                                    expr.span,
+                                );
+                                let pe = self.emit(
+                                    opt_err_ty,
+                                    InstKind::FieldGet {
+                                        base: r_ref,
+                                        field_index: 2,
+                                    },
+                                    expr.span,
+                                );
+                                let has_err =
+                                    self.emit(IrType::Bool, InstKind::OptionIsSome(pe), expr.span);
+                                let err_bb = self.new_block();
+                                let ok_bb = self.new_block();
+                                let merge_bb = self.new_block();
+                                self.terminate(Terminator::Branch {
+                                    cond: has_err,
+                                    then_bb: err_bb,
+                                    else_bb: ok_bb,
+                                });
+                                self.switch_to(err_bb);
+                                let e = self.emit(IrType::Error, InstKind::OptionUnwrap(pe), expr.span);
+                                let rv = self.emit(ir_ty.clone(), InstKind::MakeErr(e), expr.span);
+                                self.emit(IrType::Unit, InstKind::LocalSet(res_loc, rv), expr.span);
+                                self.terminate(Terminator::Jump(merge_bb));
+
+                                self.switch_to(ok_bb);
+                                let vals = self.emit(
+                                    vec_t_ty,
+                                    InstKind::FieldGet {
+                                        base: r_ref,
+                                        field_index: 1,
+                                    },
+                                    expr.span,
+                                );
+                                let ov = self.emit(ir_ty.clone(), InstKind::MakeOk(vals), expr.span);
+                                self.emit(IrType::Unit, InstKind::LocalSet(res_loc, ov), expr.span);
+                                self.terminate(Terminator::Jump(merge_bb));
+
+                                self.switch_to(merge_bb);
+                                self.emit(ir_ty, InstKind::LocalGet(res_loc), expr.span)
+                            }
                             _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                         };
                     }
@@ -3267,6 +3834,489 @@ impl<'a> FnLowerer<'a> {
 
         self.switch_to(exit_bb);
         self.emit(acc_ty, InstKind::LocalGet(acc_local), span)
+    }
+
+    /// Lowers `TaskGroup<T>::run()` into a deterministic structured-concurrency CFG
+    /// enforcing default `fail_fast` sibling cancellation, mandatory cleanup teardown wait,
+    /// and preservation of all secondary sibling/cleanup errors (`VELO-SPEC-018`).
+    fn lower_task_group_run(
+        &mut self,
+        g_val: ValueId,
+        g_sid: StructId,
+        report_ir_ty: IrType,
+        span: Span,
+    ) -> ValueId {
+        let IrType::Struct(r_sid) = report_ir_ty else {
+            return self.emit(IrType::Unit, InstKind::ConstUnit, span);
+        };
+        let works_ty = self.module.structs[g_sid.0 as usize].fields[2].1.clone();
+        let cleanups_ty = self.module.structs[g_sid.0 as usize].fields[3].1.clone();
+        let work_fn_ty = match &works_ty {
+            IrType::Vec(e) => e.as_ref().clone(),
+            _ => IrType::Unit,
+        };
+        let work_ret_ty = match &work_fn_ty {
+            IrType::Fn { return_type, .. } => return_type.as_ref().clone(),
+            _ => IrType::Unit,
+        };
+        let elem_t_ty = match &work_ret_ty {
+            IrType::Result(ok, _) => ok.as_ref().clone(),
+            _ => IrType::Unit,
+        };
+        let opt_cleanup_ty = match &cleanups_ty {
+            IrType::Vec(e) => e.as_ref().clone(),
+            _ => IrType::Unit,
+        };
+        let cleanup_fn_ty = match &opt_cleanup_ty {
+            IrType::Option(e) => e.as_ref().clone(),
+            _ => IrType::Unit,
+        };
+        let cleanup_ret_ty = IrType::Result(Box::new(IrType::Unit), Box::new(IrType::Error));
+        let vec_t_ty = IrType::Vec(Box::new(elem_t_ty.clone()));
+        let opt_err_ty = IrType::Option(Box::new(IrType::Error));
+        let vec_err_ty = IrType::Vec(Box::new(IrType::Error));
+
+        // Extract TaskGroup fields into locals
+        let policy_v = self.emit(
+            IrType::I64,
+            InstKind::FieldGet {
+                base: g_val,
+                field_index: 0,
+            },
+            span,
+        );
+        let token_v = self.emit(
+            IrType::CancelToken,
+            InstKind::FieldGet {
+                base: g_val,
+                field_index: 1,
+            },
+            span,
+        );
+        let works_v = self.emit(
+            works_ty.clone(),
+            InstKind::FieldGet {
+                base: g_val,
+                field_index: 2,
+            },
+            span,
+        );
+        let cleanups_v = self.emit(
+            cleanups_ty.clone(),
+            InstKind::FieldGet {
+                base: g_val,
+                field_index: 3,
+            },
+            span,
+        );
+
+        let policy_loc = self.alloc_local("__tg_pol".to_string(), IrType::I64, false, false, span);
+        let token_loc =
+            self.alloc_local("__tg_tok".to_string(), IrType::CancelToken, false, false, span);
+        let works_loc = self.alloc_local("__tg_works".to_string(), works_ty.clone(), false, false, span);
+        let cleanups_loc =
+            self.alloc_local("__tg_cleanups".to_string(), cleanups_ty.clone(), false, false, span);
+        let values_loc = self.alloc_local("__tg_vals".to_string(), vec_t_ty.clone(), true, false, span);
+        let primary_loc =
+            self.alloc_local("__tg_perr".to_string(), opt_err_ty.clone(), true, false, span);
+        let secondary_loc =
+            self.alloc_local("__tg_serrs".to_string(), vec_err_ty.clone(), true, false, span);
+        let completed_loc =
+            self.alloc_local("__tg_done".to_string(), IrType::I64, true, false, span);
+        let cancelled_loc =
+            self.alloc_local("__tg_canc".to_string(), IrType::I64, true, false, span);
+        let cleanups_ran_loc =
+            self.alloc_local("__tg_cran".to_string(), IrType::I64, true, false, span);
+        let idx_loc = self.alloc_local("__tg_i".to_string(), IrType::I64, true, false, span);
+        let n_loc = self.alloc_local("__tg_n".to_string(), IrType::I64, false, false, span);
+
+        self.emit(IrType::Unit, InstKind::LocalSet(policy_loc, policy_v), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(token_loc, token_v), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(works_loc, works_v), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(cleanups_loc, cleanups_v), span);
+
+        let init_vals = self.emit(vec_t_ty.clone(), InstKind::VecNew(Vec::new()), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(values_loc, init_vals), span);
+        let init_perr = self.emit(opt_err_ty.clone(), InstKind::MakeNone, span);
+        self.emit(IrType::Unit, InstKind::LocalSet(primary_loc, init_perr), span);
+        let init_serrs = self.emit(vec_err_ty.clone(), InstKind::VecNew(Vec::new()), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(secondary_loc, init_serrs), span);
+        let zero = self.emit(IrType::I64, InstKind::ConstInt(0), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(completed_loc, zero), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(cancelled_loc, zero), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(cleanups_ran_loc, zero), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_loc, zero), span);
+
+        let works_ref0 = self.emit(
+            IrType::Ref {
+                mutable: false,
+                inner: Box::new(works_ty.clone()),
+            },
+            InstKind::Borrow {
+                local: works_loc,
+                mutable: false,
+            },
+            span,
+        );
+        let len_v = self.emit(IrType::I64, InstKind::VecLen(works_ref0), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(n_loc, len_v), span);
+
+        // Phase 1: Task execution loop
+        let cond_bb = self.new_block();
+        let body_bb = self.new_block();
+        let check_tok_bb = self.new_block();
+        let skip_cancel_bb = self.new_block();
+        let set_cancel_primary_bb = self.new_block();
+        let exec_task_bb = self.new_block();
+        let task_ok_bb = self.new_block();
+        let task_err_bb = self.new_block();
+        let record_primary_bb = self.new_block();
+        let trip_cancel_bb = self.new_block();
+        let record_secondary_bb = self.new_block();
+        let count_cancelled_bb = self.new_block();
+        let push_secondary_bb = self.new_block();
+        let step_bb = self.new_block();
+
+        // Phase 2: Mandatory cleanup teardown wait loop
+        let cleanup_init_bb = self.new_block();
+        let cleanup_cond_bb = self.new_block();
+        let cleanup_body_bb = self.new_block();
+        let run_cleanup_bb = self.new_block();
+        let cleanup_err_bb = self.new_block();
+        let push_cleanup_sec_bb = self.new_block();
+        let set_cleanup_primary_bb = self.new_block();
+        let cleanup_step_bb = self.new_block();
+        let finish_bb = self.new_block();
+
+        self.terminate(Terminator::Jump(cond_bb));
+
+        // cond_bb
+        self.switch_to(cond_bb);
+        let cur_i = self.emit(IrType::I64, InstKind::LocalGet(idx_loc), span);
+        let lim = self.emit(IrType::I64, InstKind::LocalGet(n_loc), span);
+        let has_more = self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Lt, cur_i, lim), span);
+        self.terminate(Terminator::Branch {
+            cond: has_more,
+            then_bb: body_bb,
+            else_bb: cleanup_init_bb,
+        });
+
+        // body_bb: check fail_fast cancellation before launching sibling
+        self.switch_to(body_bb);
+        let pol = self.emit(IrType::I64, InstKind::LocalGet(policy_loc), span);
+        let z0 = self.emit(IrType::I64, InstKind::ConstInt(0), span);
+        let is_ff = self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Eq, pol, z0), span);
+        self.terminate(Terminator::Branch {
+            cond: is_ff,
+            then_bb: check_tok_bb,
+            else_bb: exec_task_bb,
+        });
+
+        self.switch_to(check_tok_bb);
+        let tok_c = self.emit(IrType::CancelToken, InstKind::LocalGet(token_loc), span);
+        let is_canc = self.emit(IrType::Bool, InstKind::CancelTokenIsCancelled(tok_c), span);
+        self.terminate(Terminator::Branch {
+            cond: is_canc,
+            then_bb: skip_cancel_bb,
+            else_bb: exec_task_bb,
+        });
+
+        // skip_cancel_bb: sibling cancelled under fail_fast
+        self.switch_to(skip_cancel_bb);
+        let old_canc = self.emit(IrType::I64, InstKind::LocalGet(cancelled_loc), span);
+        let one_c = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let new_canc = self.emit(IrType::I64, InstKind::IntAdd(old_canc, one_c), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(cancelled_loc, new_canc), span);
+        let pe_chk = self.emit(opt_err_ty.clone(), InstKind::LocalGet(primary_loc), span);
+        let has_p0 = self.emit(IrType::Bool, InstKind::OptionIsSome(pe_chk), span);
+        self.terminate(Terminator::Branch {
+            cond: has_p0,
+            then_bb: step_bb,
+            else_bb: set_cancel_primary_bb,
+        });
+
+        self.switch_to(set_cancel_primary_bb);
+        let ce0 = self.emit(
+            IrType::Error,
+            InstKind::ConstError(AbiStatus::TaskCancelled as i32),
+            span,
+        );
+        let some_ce0 = self.emit(opt_err_ty.clone(), InstKind::MakeSome(ce0), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(primary_loc, some_ce0), span);
+        self.terminate(Terminator::Jump(step_bb));
+
+        // exec_task_bb: run works[idx](token)
+        self.switch_to(exec_task_bb);
+        let wref = self.emit(
+            IrType::Ref {
+                mutable: false,
+                inner: Box::new(works_ty),
+            },
+            InstKind::Borrow {
+                local: works_loc,
+                mutable: false,
+            },
+            span,
+        );
+        let i_now = self.emit(IrType::I64, InstKind::LocalGet(idx_loc), span);
+        let work_fn = self.emit(
+            work_fn_ty,
+            InstKind::VecGet {
+                vec: wref,
+                index: i_now,
+            },
+            span,
+        );
+        let tok_arg = self.emit(IrType::CancelToken, InstKind::LocalGet(token_loc), span);
+        let task_res = self.emit(
+            work_ret_ty,
+            InstKind::CallIndirect {
+                callee: work_fn,
+                args: vec![tok_arg],
+            },
+            span,
+        );
+        let is_ok = self.emit(IrType::Bool, InstKind::ResultIsOk(task_res), span);
+        self.terminate(Terminator::Branch {
+            cond: is_ok,
+            then_bb: task_ok_bb,
+            else_bb: task_err_bb,
+        });
+
+        // task_ok_bb
+        self.switch_to(task_ok_bb);
+        let ok_val = self.emit(elem_t_ty, InstKind::ResultUnwrap(task_res), span);
+        let vals_ref = self.emit(
+            IrType::Ref {
+                mutable: true,
+                inner: Box::new(vec_t_ty.clone()),
+            },
+            InstKind::Borrow {
+                local: values_loc,
+                mutable: true,
+            },
+            span,
+        );
+        self.emit(
+            IrType::Unit,
+            InstKind::VecPush {
+                vec: vals_ref,
+                value: ok_val,
+            },
+            span,
+        );
+        let old_done = self.emit(IrType::I64, InstKind::LocalGet(completed_loc), span);
+        let one_d = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let new_done = self.emit(IrType::I64, InstKind::IntAdd(old_done, one_d), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(completed_loc, new_done), span);
+        self.terminate(Terminator::Jump(step_bb));
+
+        // task_err_bb
+        self.switch_to(task_err_bb);
+        let err_val = self.emit(IrType::Error, InstKind::ResultUnwrapErr(task_res), span);
+        let pe1 = self.emit(opt_err_ty.clone(), InstKind::LocalGet(primary_loc), span);
+        let has_p1 = self.emit(IrType::Bool, InstKind::OptionIsSome(pe1), span);
+        self.terminate(Terminator::Branch {
+            cond: has_p1,
+            then_bb: record_secondary_bb,
+            else_bb: record_primary_bb,
+        });
+
+        // record_primary_bb
+        self.switch_to(record_primary_bb);
+        let some_e = self.emit(opt_err_ty.clone(), InstKind::MakeSome(err_val), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(primary_loc, some_e), span);
+        let pol2 = self.emit(IrType::I64, InstKind::LocalGet(policy_loc), span);
+        let z1 = self.emit(IrType::I64, InstKind::ConstInt(0), span);
+        let is_ff2 = self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Eq, pol2, z1), span);
+        self.terminate(Terminator::Branch {
+            cond: is_ff2,
+            then_bb: trip_cancel_bb,
+            else_bb: step_bb,
+        });
+
+        self.switch_to(trip_cancel_bb);
+        let tok_trip = self.emit(IrType::CancelToken, InstKind::LocalGet(token_loc), span);
+        self.emit(IrType::Unit, InstKind::CancelTokenCancel(tok_trip), span);
+        self.terminate(Terminator::Jump(step_bb));
+
+        // record_secondary_bb
+        self.switch_to(record_secondary_bb);
+        let ecode = self.emit(IrType::I64, InstKind::ErrorCode(err_val), span);
+        let tc_code = self.emit(
+            IrType::I64,
+            InstKind::ConstInt(AbiStatus::TaskCancelled as i64),
+            span,
+        );
+        let is_tc = self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Eq, ecode, tc_code), span);
+        self.terminate(Terminator::Branch {
+            cond: is_tc,
+            then_bb: count_cancelled_bb,
+            else_bb: push_secondary_bb,
+        });
+
+        self.switch_to(count_cancelled_bb);
+        let oc2 = self.emit(IrType::I64, InstKind::LocalGet(cancelled_loc), span);
+        let o2 = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let nc2 = self.emit(IrType::I64, InstKind::IntAdd(oc2, o2), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(cancelled_loc, nc2), span);
+        self.terminate(Terminator::Jump(step_bb));
+
+        self.switch_to(push_secondary_bb);
+        let sec_ref1 = self.emit(
+            IrType::Ref {
+                mutable: true,
+                inner: Box::new(vec_err_ty.clone()),
+            },
+            InstKind::Borrow {
+                local: secondary_loc,
+                mutable: true,
+            },
+            span,
+        );
+        self.emit(
+            IrType::Unit,
+            InstKind::VecPush {
+                vec: sec_ref1,
+                value: err_val,
+            },
+            span,
+        );
+        self.terminate(Terminator::Jump(step_bb));
+
+        // step_bb
+        self.switch_to(step_bb);
+        let i_prev = self.emit(IrType::I64, InstKind::LocalGet(idx_loc), span);
+        let one_s = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let i_next = self.emit(IrType::I64, InstKind::IntAdd(i_prev, one_s), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_loc, i_next), span);
+        self.terminate(Terminator::Jump(cond_bb));
+
+        // Phase 2: cleanup_init_bb -> run all registered cleanup hooks deterministically
+        self.switch_to(cleanup_init_bb);
+        let z_cl = self.emit(IrType::I64, InstKind::ConstInt(0), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_loc, z_cl), span);
+        self.terminate(Terminator::Jump(cleanup_cond_bb));
+
+        self.switch_to(cleanup_cond_bb);
+        let ci = self.emit(IrType::I64, InstKind::LocalGet(idx_loc), span);
+        let clim = self.emit(IrType::I64, InstKind::LocalGet(n_loc), span);
+        let cmore = self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Lt, ci, clim), span);
+        self.terminate(Terminator::Branch {
+            cond: cmore,
+            then_bb: cleanup_body_bb,
+            else_bb: finish_bb,
+        });
+
+        self.switch_to(cleanup_body_bb);
+        let cref = self.emit(
+            IrType::Ref {
+                mutable: false,
+                inner: Box::new(cleanups_ty),
+            },
+            InstKind::Borrow {
+                local: cleanups_loc,
+                mutable: false,
+            },
+            span,
+        );
+        let opt_c = self.emit(
+            opt_cleanup_ty,
+            InstKind::VecGet {
+                vec: cref,
+                index: ci,
+            },
+            span,
+        );
+        let has_c = self.emit(IrType::Bool, InstKind::OptionIsSome(opt_c), span);
+        self.terminate(Terminator::Branch {
+            cond: has_c,
+            then_bb: run_cleanup_bb,
+            else_bb: cleanup_step_bb,
+        });
+
+        self.switch_to(run_cleanup_bb);
+        let cfn = self.emit(cleanup_fn_ty, InstKind::OptionUnwrap(opt_c), span);
+        let cres = self.emit(
+            cleanup_ret_ty,
+            InstKind::CallIndirect {
+                callee: cfn,
+                args: Vec::new(),
+            },
+            span,
+        );
+        let old_cr = self.emit(IrType::I64, InstKind::LocalGet(cleanups_ran_loc), span);
+        let one_cr = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let new_cr = self.emit(IrType::I64, InstKind::IntAdd(old_cr, one_cr), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(cleanups_ran_loc, new_cr), span);
+        let c_is_err = self.emit(IrType::Bool, InstKind::ResultIsErr(cres), span);
+        self.terminate(Terminator::Branch {
+            cond: c_is_err,
+            then_bb: cleanup_err_bb,
+            else_bb: cleanup_step_bb,
+        });
+
+        self.switch_to(cleanup_err_bb);
+        let cerr = self.emit(IrType::Error, InstKind::ResultUnwrapErr(cres), span);
+        let pe2 = self.emit(opt_err_ty.clone(), InstKind::LocalGet(primary_loc), span);
+        let has_p2 = self.emit(IrType::Bool, InstKind::OptionIsSome(pe2), span);
+        self.terminate(Terminator::Branch {
+            cond: has_p2,
+            then_bb: push_cleanup_sec_bb,
+            else_bb: set_cleanup_primary_bb,
+        });
+
+        self.switch_to(push_cleanup_sec_bb);
+        let sec_ref2 = self.emit(
+            IrType::Ref {
+                mutable: true,
+                inner: Box::new(vec_err_ty.clone()),
+            },
+            InstKind::Borrow {
+                local: secondary_loc,
+                mutable: true,
+            },
+            span,
+        );
+        self.emit(
+            IrType::Unit,
+            InstKind::VecPush {
+                vec: sec_ref2,
+                value: cerr,
+            },
+            span,
+        );
+        self.terminate(Terminator::Jump(cleanup_step_bb));
+
+        self.switch_to(set_cleanup_primary_bb);
+        let some_ce = self.emit(opt_err_ty.clone(), InstKind::MakeSome(cerr), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(primary_loc, some_ce), span);
+        self.terminate(Terminator::Jump(cleanup_step_bb));
+
+        self.switch_to(cleanup_step_bb);
+        let ci_prev = self.emit(IrType::I64, InstKind::LocalGet(idx_loc), span);
+        let one_cs = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let ci_next = self.emit(IrType::I64, InstKind::IntAdd(ci_prev, one_cs), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(idx_loc, ci_next), span);
+        self.terminate(Terminator::Jump(cleanup_cond_bb));
+
+        // finish_bb: assemble TaskReport<T>
+        self.switch_to(finish_bb);
+        let f_pol = self.emit(IrType::I64, InstKind::LocalGet(policy_loc), span);
+        let f_vals = self.emit(vec_t_ty, InstKind::LocalGet(values_loc), span);
+        let f_perr = self.emit(opt_err_ty, InstKind::LocalGet(primary_loc), span);
+        let f_serrs = self.emit(vec_err_ty, InstKind::LocalGet(secondary_loc), span);
+        let f_done = self.emit(IrType::I64, InstKind::LocalGet(completed_loc), span);
+        let f_canc = self.emit(IrType::I64, InstKind::LocalGet(cancelled_loc), span);
+        let f_cran = self.emit(IrType::I64, InstKind::LocalGet(cleanups_ran_loc), span);
+        self.emit(
+            report_ir_ty,
+            InstKind::StructNew {
+                struct_id: r_sid,
+                fields: vec![f_pol, f_vals, f_perr, f_serrs, f_done, f_canc, f_cran],
+            },
+            span,
+        )
     }
 
     /// Lowers a `match` expression into an explicit CFG decision chain.
@@ -4582,6 +5632,36 @@ fn verify_inst(
                 errors.push(IrVerifyError {
                     function: func.name.clone(),
                     message: "call_indirect target must have `fn(...)` type".to_string(),
+                });
+            }
+        }
+        InstKind::CancelTokenCancel(tok) | InstKind::CancelTokenIsCancelled(tok) => {
+            if let Some(tt) = require_val(func, *tok, val_types, errors)
+                && *tt != IrType::CancelToken
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("cancel_token op expected `cancel_token`, found `{tt}`"),
+                });
+            }
+        }
+        InstKind::ErrorFromCode(v) => {
+            if let Some(vt) = require_val(func, *v, val_types, errors)
+                && *vt != IrType::I64
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("error_from_code expected `i64`, found `{vt}`"),
+                });
+            }
+        }
+        InstKind::ErrorCode(v) => {
+            if let Some(vt) = require_val(func, *v, val_types, errors)
+                && *vt != IrType::Error
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("error_code expected `err`, found `{vt}`"),
                 });
             }
         }

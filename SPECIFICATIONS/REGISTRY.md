@@ -52,6 +52,7 @@
 | `VELO-SPEC-015` | 0.3.0 | Generics Monomorfizados, `trait`, `impl Trait for Type` y Trait Bounds (Hito M12) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-015-generics-and-traits.md` |
 | `VELO-SPEC-016` | 0.3.0 | Funciones como Valores, Closures (`\|x\| ...`), Combinadores y Slices Seguros (`&[T]`) (Hito M13) | `VERIFIED` | `SPECIFICATIONS/LANGUAGE_CORE/VELO-SPEC-016-functions-closures-slices.md` |
 | `VELO-SPEC-017` | 0.3.0 | `HashMap<K, V>` Determinista, Primitivas de `String`, Parsing Seguro y `std::text` (Hito M14) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-017-hashmap-and-std-text.md` |
+| `VELO-SPEC-018` | 0.3.0 | Concurrencia Estructurada (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>`, `fail_fast`) (Hito M15) | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-018-structured-concurrency.md` |
 
 ---
 
@@ -90,7 +91,7 @@
 
 ---
 
-## 5. Matriz de Funcionalidades (`VELO v0.3.0-dev` — En progreso: M12–M14 Completados)
+## 5. Matriz de Funcionalidades (`VELO v0.3.0-dev` — En progreso: M12–M15 Completados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
@@ -98,3 +99,4 @@
 | Generics monomorfizados (`struct`, `enum`, `fn`, `impl`), `trait`, `impl Trait for Type`, bounds y `*expr` | `VELO-SPEC-015` | `VERIFIED` | `AT-19a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, `impl` condicional `Boxed<T: Valued>`, `impl` en `Decimal`, `E0320`–`E0324`, Copy/Move `E0402`, efectos `E0501`, `match` `E0310`) + `examples/generics_and_traits.velo` |
 | Funciones como valores (`fn(P...) -> R`), closures (`\|x\| ...`, `\|\| ...`), combinadores (`.map`/`.filter`/`.fold`) y slices seguros (`&[T]`) | `VELO-SPEC-016` | `VERIFIED` | `AT-20a..d` (paridad bit-a-bit WASM `call_indirect` vs LLVM `%VeloFn`/`%VeloSlice` `O0`/`O1`, closures anidados y retornados, 5 traps `IndexOutOfBounds (9)`, NLL `E0403`/`E0404`, Move `E0402`, ref/slice `E0312`, pureza `E0501`) + `examples/closures_and_slices.velo` |
 | `HashMap<K, V>` determinista (FNV-1a 64-bit, orden de inserción), primitivas de `String`, `Decimal::parse`/`Int64::parse` y `std::text` | `VELO-SPEC-017` | `VERIFIED` | `AT-21a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, rehash con tombstones, claves `String`/`Int64`/`Bool`/`Decimal` canónico `1.0==1.00`, `AbiStatus::InvalidFormat (5)` / `Overflow (1)`, `E0313`, `E0401`–`E0403`, `W0101`) + `standard_library/core/text.velo` + `examples/hashmap_and_text.velo` |
+| Concurrencia estructurada (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>`, `fail_fast`/`collect_all`, `velo-rt-task`) | `VELO-SPEC-018` | `VERIFIED` | `velo-rt-task` (2 unitarias `#![no_std]`) + `AT-22a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, cancelación de hermanas `TaskCancelled=11`, espera de limpieza, preservación de errores secundarios, `effects [concurrency.task]` `E0501`, `E0401`/`E0402`/`E0301`/`W0101`) + `examples/structured_concurrency.velo` |

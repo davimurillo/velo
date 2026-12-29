@@ -90,6 +90,7 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native examples/generics_and_traits.velo
 ./target/debug/velo run --target native examples/closures_and_slices.velo
 ./target/debug/velo run --target native examples/hashmap_and_text.velo
+./target/debug/velo run --target native examples/structured_concurrency.velo
 
 # Generar binario nativo standalone e inspeccionar la LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
@@ -132,7 +133,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Pruebas de Regresión y Benchmarks Reproducibles
 
 ```zsh
-# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, interop C/WASM, paridad y VPM (101 pruebas)
+# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop C/WASM, paridad y VPM (107 pruebas)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

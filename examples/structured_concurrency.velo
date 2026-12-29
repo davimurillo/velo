@@ -1,0 +1,90 @@
+// M15 Reference Example (VELO-SPEC-018):
+// Structured concurrency with `TaskGroup<T>` (default `fail_fast`),
+// `CancelToken`, mandatory cleanup teardown wait, secondary error preservation,
+// and Default-Deny `effects [concurrency.task]`.
+
+import std::text { parse_decimal }
+
+fn run_batch_quotes() -> Result<Decimal, Error> effects [concurrency.task] {
+    let mut group = TaskGroup::<Decimal>::new()
+    let vat_rate = 0.18
+
+    group.spawn_with_cleanup(|tok| {
+        tok.check()?
+        let net = parse_decimal("100.00")?
+        return Ok(net * (1.00 + vat_rate))
+    }, || {
+        return Ok(())
+    })
+
+    group.spawn_with_cleanup(|tok| {
+        tok.check()?
+        let net = parse_decimal("50.00")?
+        return Ok(net * (1.00 + vat_rate))
+    }, || {
+        return Ok(())
+    })
+
+    let report = group.run()
+    assert(report.policy_name() == "fail_fast")
+    assert(report.is_ok())
+    assert(report.completed_count() == 2)
+    assert(report.cancelled_count() == 0)
+    assert(report.cleanup_count() == 2)
+
+    let quotes = report.results()?
+    return Ok(quotes.fold(0.00, |acc, x| acc + x))
+}
+
+fn demonstrate_fail_fast_cancellation() -> TaskReport<Decimal> effects [concurrency.task] {
+    let mut group = TaskGroup::<Decimal>::new()
+
+    // Task 0 completes cleanly; cancellation does NOT auto-rollback completed work
+    group.spawn_with_cleanup(|tok| {
+        tok.check()?
+        return Ok(25.00)
+    }, || {
+        return Ok(())
+    })
+
+    // Task 1 fails unrecoverably -> trips fail_fast & cancels siblings; its cleanup also reports a secondary error
+    group.spawn_with_cleanup(|_tok| {
+        return Err(Error::from_code(101))
+    }, || {
+        return Err(Error::from_code(201))
+    })
+
+    // Task 2 is cancelled before executing, yet its cleanup still runs and preserves its error
+    group.spawn_with_cleanup(|tok| {
+        tok.check()?
+        return Ok(999.00)
+    }, || {
+        return Err(Error::from_code(202))
+    })
+
+    return group.run()
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, concurrency.task] {
+    let batch_total = run_batch_quotes()?
+    assert(batch_total == 177.0000)
+
+    let fail_report = demonstrate_fail_fast_cancellation()
+    assert(fail_report.is_err())
+    assert(fail_report.primary_error().unwrap().code() == 101)
+    assert(fail_report.completed_count() == 1)
+    assert(fail_report.cancelled_count() == 1)
+    assert(fail_report.cleanup_count() == 3)
+
+    let secondary = fail_report.secondary_errors()
+    assert(secondary.len() == 2)
+    assert(secondary[0].code() == 201)
+    assert(secondary[1].code() == 202)
+
+    print(batch_total)
+    print(fail_report.primary_error().unwrap().code())
+    print(fail_report.cancelled_count())
+    print(fail_report.cleanup_count())
+    print(secondary.len())
+    return Ok(())
+}
