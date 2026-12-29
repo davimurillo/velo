@@ -169,6 +169,7 @@ pub struct Param {
 pub struct StructDecl {
     pub id: NodeId,
     pub is_pub: bool,
+    pub is_repr_c: bool,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
     pub fields: Vec<FieldDecl>,

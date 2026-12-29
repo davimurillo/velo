@@ -146,6 +146,7 @@ impl<'a> Parser<'a> {
             self.peek_kind(),
             TokenKind::Eof
                 | TokenKind::KwPub
+                | TokenKind::Hash
                 | TokenKind::KwImport
                 | TokenKind::KwExtern
                 | TokenKind::KwFn
@@ -197,12 +198,53 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_item(&mut self) -> Option<Item> {
+        let mut is_repr_c = false;
+        let mut attr_span = None;
+        if *self.peek_kind() == TokenKind::Hash {
+            let hs = self.bump().span;
+            self.expect(TokenKind::LBracket, "`[` after `#`")?;
+            let attr = self.parse_ident("attribute name (`repr`)")?;
+            if attr.name != "repr" {
+                self.diags.push(Diagnostic::error(
+                    "E0602",
+                    format!(
+                        "unsupported attribute `#[{}]` (only `#[repr(C)]` is supported in VELO v0.3)",
+                        attr.name
+                    ),
+                    attr.span,
+                ));
+            }
+            self.expect(TokenKind::LParen, "`(` after `repr`")?;
+            let layout = self.parse_ident("representation name (`C`)")?;
+            if layout.name != "C" {
+                self.diags.push(Diagnostic::error(
+                    "E0602",
+                    format!(
+                        "unsupported `#[repr({})]` layout (only `#[repr(C)]` is supported)",
+                        layout.name
+                    ),
+                    layout.span,
+                ));
+            }
+            self.expect(TokenKind::RParen, "`)` after `repr(C)`")?;
+            let end_s = self.expect(TokenKind::RBracket, "`]` after attribute")?;
+            is_repr_c = true;
+            attr_span = Some(hs.merge(end_s));
+            self.skip_separators();
+        }
         let is_pub = if *self.peek_kind() == TokenKind::KwPub {
             self.bump();
             true
         } else {
             false
         };
+        if is_repr_c && *self.peek_kind() != TokenKind::KwStruct {
+            self.diags.push(Diagnostic::error(
+                "E0602",
+                "`#[repr(C)]` attribute is only valid on `struct` declarations",
+                attr_span.unwrap_or(self.current().span),
+            ));
+        }
         match self.peek_kind() {
             TokenKind::KwImport => {
                 if is_pub {
@@ -216,7 +258,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::KwFn => self.parse_function(is_pub, None).map(Item::Function),
             TokenKind::KwExtern => self.parse_extern_item(is_pub),
-            TokenKind::KwStruct => self.parse_struct(is_pub).map(Item::Struct),
+            TokenKind::KwStruct => self.parse_struct(is_pub, is_repr_c).map(Item::Struct),
             TokenKind::KwEnum => self.parse_enum(is_pub).map(Item::Enum),
             TokenKind::KwTrait => self.parse_trait(is_pub).map(Item::Trait),
             TokenKind::KwImpl => {
@@ -774,7 +816,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_struct(&mut self, is_pub: bool) -> Option<StructDecl> {
+    fn parse_struct(&mut self, is_pub: bool, is_repr_c: bool) -> Option<StructDecl> {
         let start = self.bump().span;
         let name = self.parse_ident("struct name")?;
         let type_params = self.parse_type_params();
@@ -808,6 +850,7 @@ impl<'a> Parser<'a> {
         Some(StructDecl {
             id: self.alloc_id(),
             is_pub,
+            is_repr_c,
             name,
             type_params,
             fields,

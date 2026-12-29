@@ -8,7 +8,14 @@
 
 ---
 
-## `v0.3.0-dev` (En progreso en `feature/VELO-03`)
+## `v0.3.0` (Verificado — Hitos M12–M16)
+
+### M16 — Interoperabilidad Nivel 2 (`VeloDecimal` 128-bit, `#[repr(C)]`), `velo doc` y Cierre `v0.3.0` (`VELO-SPEC-019`)
+- Se añadieron `TokenKind::Hash` (`#`), parseo y formateo (`velo-fmt`) del atributo `#[repr(C)]` sobre structs y verificación estricta de frontera FFI Nivel 2 (`E0602` en parser, monomorfizador y post-pasada semántica) admitiendo `Decimal` de 128 bits (`VeloDecimal`) y structs planos `#[repr(C)]` no vacíos ni genéricos (incluyendo anidados) a través de `extern "C"`.
+- Se implementó convención C-ABI Nivel 2 portable en LLVM Nativo (parámetros `const T*` y retorno final `T* out` para `VeloDecimal` y structs `#[repr(C)]`, manteniendo escalares Nivel 1 por valor directo) y se exportó `__velo_alloc` en módulos WebAssembly.
+- Se actualizaron `--emit-c-header` (emitiendo `VeloDecimal` + `velo_dec_from_parts`, `typedef struct` ordenados topológicamente y firmas C99/C++11 exactas) y `--emit-web-bindings` (emitiendo interfaces TypeScript, códecs decimales de 128 bits con `BigInt` cero-`Float64` y marshaling tipado de structs vía `__velo_alloc`).
+- Se implementó el subcomando generador de documentación **`velo doc [archivo.velo|directorio] [-o <salida.md>]`** (`compiler/cli/src/docgen.rs`) extrayendo comentarios `///`, `#[repr(C)]`, genéricos/*bounds*, variantes, `extern "C"`, métodos `impl` y `effects [...]`.
+- Se elevó la versión del workspace y la CLI a **`0.3.0`**, se añadieron `examples/interop/level2_exports.velo`, `c_level2_helper.c` y `c_level2_calls.velo`, se publicaron benchmarks reproducibles `v0.3.0` (`benchmarks/RESULTS.md` y `RESULTS.es.md`) y se verificaron ejecuciones reales en C99 (`-std=c99 -Wall -Wextra -Werror`) y Node.js v24 en `AT-23a..d` (**111/111** pruebas del workspace en verde, 0 advertencias de Clippy).
 
 ### M15 — Concurrencia Estructurada (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>`, `fail_fast`) (`VELO-SPEC-018`)
 - Se creó el crate modular `#![no_std]` sin `unsafe` **`runtime/task`** (`velo-rt-task`) definiendo `TaskPolicy::{FailFast, CollectAll}`, `TaskState` y `TaskGroupState` (25 crates en el workspace, 0 dependencias de terceros).

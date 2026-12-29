@@ -1,0 +1,29 @@
+// M16 Bidirectional Level-2 FFI Example (VELO -> C99 with #[repr(C)] + VeloDecimal):
+// Run: `velo run --target native --profile systems --link examples/interop/c_level2_helper.c examples/interop/c_level2_calls.velo`
+
+#[repr(C)]
+pub struct FxQuote {
+    pub lots: Int64,
+    pub rate: Decimal,
+    pub locked: Bool,
+}
+
+extern "C" {
+    fn c_adjust_quote(q: FxQuote, spread: Decimal) -> FxQuote
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, ffi.unsafe] {
+    let input = FxQuote {
+        lots: 5,
+        rate: 3.75,
+        locked: false,
+    }
+    let adjusted = c_adjust_quote(input, 0.05)
+    assert(adjusted.lots == 10)
+    assert(adjusted.rate == 3.80)
+    assert(adjusted.locked)
+    print(adjusted.lots)
+    print(adjusted.rate)
+    print(adjusted.locked)
+    return Ok(())
+}

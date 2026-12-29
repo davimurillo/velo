@@ -128,12 +128,26 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare ptr @velo_abi_v0_3_map_keys(ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_map_values(ptr)").unwrap();
     for ext in &module.extern_functions {
-        let ret_ty = if ext.return_type == IrType::Unit {
+        let indirect_ret = is_c_abi_indirect(&ext.return_type);
+        let ret_ty = if ext.return_type == IrType::Unit || indirect_ret {
             "void".to_string()
         } else {
             llvm_type(&ext.return_type)
         };
-        let params: Vec<String> = ext.params.iter().map(|(_, t)| llvm_type(t)).collect();
+        let mut params: Vec<String> = ext
+            .params
+            .iter()
+            .map(|(_, t)| {
+                if is_c_abi_indirect(t) {
+                    "ptr".to_string()
+                } else {
+                    llvm_type(t)
+                }
+            })
+            .collect();
+        if indirect_ret {
+            params.push("ptr".to_string());
+        }
         writeln!(
             out,
             "declare {ret_ty} @{}({})",
@@ -212,6 +226,12 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     }
 
     out
+}
+
+/// Returns `true` when an `extern "C"` parameter or return passes via portable pointer (`const T*` / `T* out`)
+/// to guarantee identical C99 ABI across `arm64`, `x86_64`, and Windows without struct-register divergence (`VELO-SPEC-019`).
+fn is_c_abi_indirect(ty: &IrType) -> bool {
+    matches!(ty, IrType::Decimal | IrType::Struct(_))
 }
 
 fn is_dec_like_type(ty: &IrType) -> bool {
@@ -386,18 +406,31 @@ fn emit_function(
     fn_names: &HashMap<FuncId, String>,
     out: &mut String,
 ) {
-    let is_void_extern = func.extern_abi.is_some() && func.return_type == IrType::Unit;
-    let ret_ty = if is_void_extern {
+    let is_extern = func.extern_abi.is_some();
+    let is_indirect_extern_ret = is_extern && is_c_abi_indirect(&func.return_type);
+    let is_void_extern = is_extern && (func.return_type == IrType::Unit || is_indirect_extern_ret);
+    let val_ret_ty = llvm_type(&func.return_type);
+    let sig_ret_ty = if is_void_extern {
         "void".to_string()
     } else {
-        llvm_type(&func.return_type)
+        val_ret_ty.clone()
     };
-    write!(out, "define {ret_ty} {}(", fn_names[&func.id]).unwrap();
+    write!(out, "define {sig_ret_ty} {}(", fn_names[&func.id]).unwrap();
     for (i, (_, ty)) in func.params.iter().enumerate() {
         if i > 0 {
             write!(out, ", ").unwrap();
         }
-        write!(out, "{} %arg_{i}", llvm_type(ty)).unwrap();
+        if is_extern && is_c_abi_indirect(ty) {
+            write!(out, "ptr %arg_{i}").unwrap();
+        } else {
+            write!(out, "{} %arg_{i}", llvm_type(ty)).unwrap();
+        }
+    }
+    if is_indirect_extern_ret {
+        if !func.params.is_empty() {
+            write!(out, ", ").unwrap();
+        }
+        write!(out, "ptr %out_ret").unwrap();
     }
     writeln!(out, ") {{").unwrap();
     writeln!(out, "entry:").unwrap();
@@ -483,7 +516,13 @@ fn emit_function(
                     writeln!(out, "  store i32 {code}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::ParamGet(idx) => {
-                    writeln!(out, "  store {dst_ty} %arg_{idx}, ptr %val_{dst}").unwrap();
+                    if is_extern && is_c_abi_indirect(&inst.ty) {
+                        let t = next_tmp();
+                        writeln!(out, "  %t{t} = load {dst_ty}, ptr %arg_{idx}").unwrap();
+                        writeln!(out, "  store {dst_ty} %t{t}, ptr %val_{dst}").unwrap();
+                    } else {
+                        writeln!(out, "  store {dst_ty} %arg_{idx}, ptr %val_{dst}").unwrap();
+                    }
                 }
                 InstKind::LocalGet(lid) => {
                     let t = next_tmp();
@@ -1682,68 +1721,94 @@ fn emit_function(
 
                 // Calls & I/O
                 InstKind::Call { callee, args } => {
-                    let mut loaded = Vec::with_capacity(args.len());
-                    for a in args {
-                        let aty = llvm_type(&val_types[a]);
-                        let ta = next_tmp();
-                        writeln!(out, "  %t{ta} = load {aty}, ptr %val_{}", a.0).unwrap();
-                        loaded.push((aty, ta));
-                    }
                     let callee_fn = &module.functions[callee.0 as usize];
-                    let callee_void =
-                        callee_fn.extern_abi.is_some() && callee_fn.return_type == IrType::Unit;
-                    if callee_void {
-                        write!(out, "  call void {}(", fn_names[callee]).unwrap();
-                        for (i, (aty, ta)) in loaded.iter().enumerate() {
-                            if i > 0 {
-                                write!(out, ", ").unwrap();
-                            }
-                            write!(out, "{aty} %t{ta}").unwrap();
+                    let callee_extern = callee_fn.extern_abi.is_some();
+                    let callee_indirect_ret =
+                        callee_extern && is_c_abi_indirect(&callee_fn.return_type);
+                    let mut call_args = Vec::with_capacity(args.len() + 1);
+                    for a in args {
+                        let ir_a = &val_types[a];
+                        if callee_extern && is_c_abi_indirect(ir_a) {
+                            call_args.push(format!("ptr %val_{}", a.0));
+                        } else {
+                            let aty = llvm_type(ir_a);
+                            let ta = next_tmp();
+                            writeln!(out, "  %t{ta} = load {aty}, ptr %val_{}", a.0).unwrap();
+                            call_args.push(format!("{aty} %t{ta}"));
                         }
-                        writeln!(out, ")").unwrap();
+                    }
+                    if callee_indirect_ret {
+                        call_args.push(format!("ptr %val_{dst}"));
+                        writeln!(
+                            out,
+                            "  call void {}({})",
+                            fn_names[callee],
+                            call_args.join(", ")
+                        )
+                        .unwrap();
+                    } else if callee_extern && callee_fn.return_type == IrType::Unit {
+                        writeln!(
+                            out,
+                            "  call void {}({})",
+                            fn_names[callee],
+                            call_args.join(", ")
+                        )
+                        .unwrap();
                         writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                     } else {
                         let tr = next_tmp();
-                        write!(out, "  %t{tr} = call {dst_ty} {}(", fn_names[callee]).unwrap();
-                        for (i, (aty, ta)) in loaded.iter().enumerate() {
-                            if i > 0 {
-                                write!(out, ", ").unwrap();
-                            }
-                            write!(out, "{aty} %t{ta}").unwrap();
-                        }
-                        writeln!(out, ")").unwrap();
+                        writeln!(
+                            out,
+                            "  %t{tr} = call {dst_ty} {}({})",
+                            fn_names[callee],
+                            call_args.join(", ")
+                        )
+                        .unwrap();
                         writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
                     }
                 }
                 InstKind::ExternCall { callee, args } => {
                     let ext_fn = &module.extern_functions[callee.0 as usize];
-                    let mut loaded = Vec::with_capacity(args.len());
+                    let ext_indirect_ret = is_c_abi_indirect(&ext_fn.return_type);
+                    let mut call_args = Vec::with_capacity(args.len() + 1);
                     for a in args {
-                        let aty = llvm_type(&val_types[a]);
-                        let ta = next_tmp();
-                        writeln!(out, "  %t{ta} = load {aty}, ptr %val_{}", a.0).unwrap();
-                        loaded.push((aty, ta));
-                    }
-                    if ext_fn.return_type == IrType::Unit {
-                        write!(out, "  call void @{}(", ext_fn.link_name).unwrap();
-                        for (i, (aty, ta)) in loaded.iter().enumerate() {
-                            if i > 0 {
-                                write!(out, ", ").unwrap();
-                            }
-                            write!(out, "{aty} %t{ta}").unwrap();
+                        let ir_a = &val_types[a];
+                        if is_c_abi_indirect(ir_a) {
+                            call_args.push(format!("ptr %val_{}", a.0));
+                        } else {
+                            let aty = llvm_type(ir_a);
+                            let ta = next_tmp();
+                            writeln!(out, "  %t{ta} = load {aty}, ptr %val_{}", a.0).unwrap();
+                            call_args.push(format!("{aty} %t{ta}"));
                         }
-                        writeln!(out, ")").unwrap();
+                    }
+                    if ext_indirect_ret {
+                        call_args.push(format!("ptr %val_{dst}"));
+                        writeln!(
+                            out,
+                            "  call void @{}({})",
+                            ext_fn.link_name,
+                            call_args.join(", ")
+                        )
+                        .unwrap();
+                    } else if ext_fn.return_type == IrType::Unit {
+                        writeln!(
+                            out,
+                            "  call void @{}({})",
+                            ext_fn.link_name,
+                            call_args.join(", ")
+                        )
+                        .unwrap();
                         writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                     } else {
                         let tr = next_tmp();
-                        write!(out, "  %t{tr} = call {dst_ty} @{}(", ext_fn.link_name).unwrap();
-                        for (i, (aty, ta)) in loaded.iter().enumerate() {
-                            if i > 0 {
-                                write!(out, ", ").unwrap();
-                            }
-                            write!(out, "{aty} %t{ta}").unwrap();
-                        }
-                        writeln!(out, ")").unwrap();
+                        writeln!(
+                            out,
+                            "  %t{tr} = call {dst_ty} @{}({})",
+                            ext_fn.link_name,
+                            call_args.join(", ")
+                        )
+                        .unwrap();
                         writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
                     }
                 }
@@ -1801,12 +1866,17 @@ fn emit_function(
 
         match &bb.terminator {
             Some(Terminator::Return(v)) => {
-                if is_void_extern {
+                if is_indirect_extern_ret {
+                    let t = next_tmp();
+                    writeln!(out, "  %t{t} = load {val_ret_ty}, ptr %val_{}", v.0).unwrap();
+                    writeln!(out, "  store {val_ret_ty} %t{t}, ptr %out_ret").unwrap();
+                    writeln!(out, "  ret void").unwrap();
+                } else if is_void_extern {
                     writeln!(out, "  ret void").unwrap();
                 } else {
                     let t = next_tmp();
-                    writeln!(out, "  %t{t} = load {ret_ty}, ptr %val_{}", v.0).unwrap();
-                    writeln!(out, "  ret {ret_ty} %t{t}").unwrap();
+                    writeln!(out, "  %t{t} = load {val_ret_ty}, ptr %val_{}", v.0).unwrap();
+                    writeln!(out, "  ret {val_ret_ty} %t{t}").unwrap();
                 }
             }
             Some(Terminator::Jump(target)) => {

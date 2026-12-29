@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Recorrido del Lenguaje VELO (`v0.3.0-dev` — Verificado hasta M15)
+# Recorrido del Lenguaje VELO (`v0.3.0` — Verificado hasta M16)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 
@@ -139,23 +139,32 @@ assert(gross.add(DynamicMoney::new("EUR", 1.00)).is_err())
 
 ---
 
-## 6. Interoperabilidad Nivel 1: `extern "C"`, `ffi.unsafe`, Headers C y Bindings Web (`VELO-SPEC-014`)
+## 6. Interoperabilidad Nivel 1 y Nivel 2: `extern "C"`, `#[repr(C)]`, `VeloDecimal`, Headers C y Bindings Web (`VELO-SPEC-014`, `VELO-SPEC-019`)
 
-- **Fronteras Estrictas (`E0601`/`E0602`):** Las fronteras `extern "C"` Nivel 1 solo admiten tipos escalares ABI-exactos (`Int64` ↔ `int64_t`/`bigint`, `Float64` ↔ `double`/`number`, `Bool` ↔ `velo_bool_t`/`int32_t`, y `Unit` ↔ `void`). Cualquier tipo no FFI-safe (`String`, `Vec<T>`, `Decimal`, `Result`, etc.) se rechaza en compilación con `E0602`.
+- **Fronteras Estrictas (`E0601`/`E0602`):** Las fronteras `extern "C"` admiten escalares Nivel 1 (`Int64`, `Float64`, `Bool`, `Unit`) y tipos Nivel 2 **`Decimal` exacto de 128 bits (`VeloDecimal`)** + **structs planos `#[repr(C)]`** no genéricos. Cualquier tipo no FFI-safe (`String`, `Vec<T>`, `HashMap<K, V>`, `Result`, structs sin `#[repr(C)]`, o `#[repr(C)]` vacíos/genéricos) se rechaza en compilación con `E0602`.
 - **Capacidad FFI *Default Deny* (`E0501`/`E0502`):** Llamar a funciones importadas vía `extern "C"` exige declarar `effects [ffi.unsafe]` y compilar con `--profile systems`.
-- **Exportando el motor decimal exacto de VELO a C y Web/JS:**
+- **Exportando structs `#[repr(C)]` y `Decimal` exacto de 128 bits a C99 y Web/JS (`--emit-c-header` / `--emit-web-bindings`):**
 
 ```velo
-extern "C" {
-    fn c_apply_bps_fee(cents: Int64, bps: Int64) -> Int64
+/// Una línea de factura con disposición ABI compatible con C.
+#[repr(C)]
+pub struct InvoiceLine {
+    pub unit_price: Decimal,
+    pub quantity: Int64,
+    pub taxable: Bool,
 }
 
-pub extern "C" fn velo_verify_exact_tax(net_cents: Int64, tax_bps: Int64, expected_cents: Int64) -> Bool {
-    let net = Decimal::from_i64(net_cents).div_exact(100.0).unwrap()
-    let rate = Decimal::from_i64(tax_bps).div_exact(10000.0).unwrap()
-    let computed = (net * rate).round(2, RoundingMode::HALF_EVEN).unwrap()
-    let expected = Decimal::from_i64(expected_cents).div_exact(100.0).unwrap()
-    return computed == expected
+#[repr(C)]
+pub struct InvoiceTotals {
+    pub net: Decimal,
+    pub tax: Decimal,
+    pub gross: Decimal,
+}
+
+pub extern "C" fn velo_price_line(line: InvoiceLine, tax_rate: Decimal) -> InvoiceTotals {
+    let net = line.unit_price * Decimal::from_i64(line.quantity)
+    let tax = if line.taxable { (net * tax_rate).round(2, RoundingMode::HALF_EVEN).unwrap() } else { 0.00 }
+    return InvoiceTotals { net, tax, gross: net + tax }
 }
 ```
 

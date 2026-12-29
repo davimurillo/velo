@@ -76,6 +76,10 @@ path = "semantics/hashmap_text_acceptance.rs"
 name = "concurrency_acceptance"
 path = "semantics/structured_concurrency_acceptance.rs"
 
+[[test]]
+name = "interop_level2_acceptance"
+path = "integration/interop_level2_and_doc_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

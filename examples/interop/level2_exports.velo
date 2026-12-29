@@ -1,0 +1,42 @@
+// M16 Level-2 Interop Library Example (VELO-SPEC-019):
+// Exports 128-bit exact `Decimal` (`VeloDecimal`) and flat `#[repr(C)]` structs
+// cleanly to C99/C++ (`--emit-c-header`) and JavaScript/TypeScript (`--emit-web-bindings`).
+
+/// A single invoice line item laid out with C-compatible ABI fields.
+#[repr(C)]
+pub struct InvoiceLine {
+    pub qty: Int64,
+    pub unit_price: Decimal,
+    pub taxable: Bool,
+}
+
+/// Exact financial totals returned across the Level-2 FFI boundary.
+#[repr(C)]
+pub struct InvoiceTotals {
+    pub subtotal: Decimal,
+    pub tax: Decimal,
+    pub grand_total: Decimal,
+}
+
+/// Adds two exact 128-bit base-10 decimals without binary floating-point rounding error.
+pub extern "C" fn velo_add_exact_decimal(a: Decimal, b: Decimal) -> Decimal {
+    return a + b
+}
+
+/// Prices an `InvoiceLine` using exact `HALF_EVEN` tax rounding.
+pub extern "C" fn velo_price_line(line: InvoiceLine, tax_rate: Decimal) -> InvoiceTotals {
+    let sub = (line.unit_price * Decimal::from_i64(line.qty)).round(2, RoundingMode::HALF_EVEN).unwrap()
+    if line.taxable {
+        let tax = (sub * tax_rate).round(2, RoundingMode::HALF_EVEN).unwrap()
+        return InvoiceTotals {
+            subtotal: sub,
+            tax: tax,
+            grand_total: sub + tax,
+        }
+    }
+    return InvoiceTotals {
+        subtotal: sub,
+        tax: 0.00,
+        grand_total: sub,
+    }
+}

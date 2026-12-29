@@ -1,4 +1,6 @@
-//! `velo` toolchain CLI entry point (VELO-SPEC-007, VELO-SPEC-009).
+//! `velo` toolchain CLI entry point (VELO-SPEC-007, VELO-SPEC-009, VELO-SPEC-019).
+
+mod docgen;
 
 use std::env;
 use std::fs;
@@ -42,6 +44,7 @@ fn main() -> ExitCode {
         "run" => cmd_run(&args[1..]),
         "test" => cmd_test(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
+        "doc" => cmd_doc(&args[1..]),
         "lock" => cmd_lock(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`");
@@ -66,6 +69,7 @@ fn print_usage() {
          \trun   [file.velo]   Compile and execute (WASI sandbox by default, or --target native)\n\
          \ttest  [path]        Discover and execute `fn test_*()` suites\n\
          \tfmt   <path>        Format `.velo` files canonically (use `--check` for CI)\n\
+         \tdoc   [path]        Generate Markdown API documentation (`-o <file.md>`)\n\
          \tlock  [--check]     Generate or verify deterministic `velo.lock` (SHA-256)\n\
          \tdoctor              Inspect toolchain, ABI, backends, and active verifiers\n\
          \n\
@@ -96,7 +100,7 @@ fn cmd_doctor() -> ExitCode {
     println!("  decimal engine:  native 128-bit base-10 exact (38 digits, 6 rounding modes, zero f64)");
     println!("  active backends: wasm32-wasi (Default-Deny WASI sandbox), native (LLVM IR -> machine code)");
     println!("  active profiles: easy, pro, systems");
-    println!("  active tools:    check, build, run, test, fmt, lock, new, init, emit-c-header, emit-web-bindings, vpm (velo.toml + velo.lock SHA-256)");
+    println!("  active tools:    check, build, run, test, fmt, doc, lock, new, init, emit-c-header, emit-web-bindings, vpm (velo.toml + velo.lock SHA-256)");
     println!("  active checks:   lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, exhaustiveness, ir-verifier, ownership-cfg, effects-default-deny, ffi-boundaries");
 
     let mut ok = true;
@@ -768,6 +772,70 @@ fn cmd_lock(args: &[String]) -> ExitCode {
             }
         }
     }
+}
+
+fn cmd_doc(args: &[String]) -> ExitCode {
+    let parsed = match parse_compile_args(args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let target_path = if let Some(f) = parsed.file {
+        f
+    } else if Path::new("src").is_dir() {
+        PathBuf::from("src")
+    } else if let Some(m) = load_cwd_manifest() {
+        PathBuf::from(m.entry)
+    } else {
+        PathBuf::from(".")
+    };
+
+    let files = match docgen::collect_doc_files(&target_path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    if files.is_empty() {
+        eprintln!(
+            "error: no `.velo` files found under `{}`",
+            target_path.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let markdown = match docgen::generate_markdown_docs(&files) {
+        Ok(md) => md,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    if let Some(out_path) = parsed.output {
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            eprintln!("error: cannot create directory `{}`: {e}", parent.display());
+            return ExitCode::from(1);
+        }
+        if let Err(e) = fs::write(&out_path, &markdown) {
+            eprintln!("error: cannot write `{}`: {e}", out_path.display());
+            return ExitCode::from(1);
+        }
+        println!(
+            "generated documentation for {} file(s) -> {}",
+            files.len(),
+            out_path.display()
+        );
+    } else {
+        print!("{markdown}");
+    }
+    ExitCode::SUCCESS
 }
 
 fn collect_velo_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {

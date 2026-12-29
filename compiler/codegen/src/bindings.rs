@@ -1,27 +1,42 @@
 //! Deterministic C99/C++11 Header (`--emit-c-header`) and WebAssembly JS/TS
-//! Binding (`--emit-web-bindings`) Emitters (VELO-SPEC-014, M11).
+//! Binding (`--emit-web-bindings`) Emitters (VELO-SPEC-014 M11, VELO-SPEC-019 M16).
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
-use velo_ir::{IrModule, IrType};
+use velo_ir::{IrModule, IrStructDef, IrType, StructId};
 use velo_rt_abi::{VELO_ABI_MAJOR, VELO_ABI_MINOR, VELO_ABI_PATCH, VELO_ABI_VERSION};
 
-fn c_type(ty: &IrType) -> &'static str {
+fn is_c_indirect(ty: &IrType) -> bool {
+    matches!(ty, IrType::Decimal | IrType::Struct(_))
+}
+
+fn c_value_type(module: &IrModule, ty: &IrType) -> String {
     match ty {
-        IrType::I64 => "int64_t",
-        IrType::F64 => "double",
-        IrType::Bool => "velo_bool_t",
-        IrType::Unit => "void",
-        _ => "int64_t",
+        IrType::I64 => "int64_t".to_string(),
+        IrType::F64 => "double".to_string(),
+        IrType::Bool => "velo_bool_t".to_string(),
+        IrType::Unit => "void".to_string(),
+        IrType::Decimal => "VeloDecimal".to_string(),
+        IrType::Struct(sid) => module.structs[sid.0 as usize].name.clone(),
+        _ => "int64_t".to_string(),
     }
 }
 
-fn ts_type(ty: &IrType) -> &'static str {
+fn ts_type(module: &IrModule, ty: &IrType, in_struct: bool) -> String {
     match ty {
-        IrType::I64 => "bigint",
-        IrType::F64 => "number",
-        IrType::Bool => "number",
-        IrType::Unit => "void",
-        _ => "number",
+        IrType::I64 => "bigint".to_string(),
+        IrType::F64 => "number".to_string(),
+        IrType::Bool => {
+            if in_struct {
+                "boolean".to_string()
+            } else {
+                "number".to_string()
+            }
+        }
+        IrType::Unit => "void".to_string(),
+        IrType::Decimal => "string".to_string(),
+        IrType::Struct(sid) => module.structs[sid.0 as usize].name.clone(),
+        _ => "number".to_string(),
     }
 }
 
@@ -40,14 +55,103 @@ fn sanitize_guard(name: &str) -> String {
     out
 }
 
-/// Emits a deterministic C99/C++11 header file (`.h`) for all `extern "C"` exports
-/// and required host `extern "C"` imports in a verified [`IrModule`].
+fn collect_ordered_repr_c_structs(module: &IrModule) -> Vec<&IrStructDef> {
+    let mut visited = HashSet::new();
+    let mut ordered = Vec::new();
+    fn visit<'a>(
+        module: &'a IrModule,
+        sid: StructId,
+        visited: &mut HashSet<StructId>,
+        ordered: &mut Vec<&'a IrStructDef>,
+    ) {
+        if !visited.insert(sid) {
+            return;
+        }
+        let s = &module.structs[sid.0 as usize];
+        if !s.is_repr_c {
+            return;
+        }
+        for (_, fty) in &s.fields {
+            if let IrType::Struct(child) = fty {
+                visit(module, *child, visited, ordered);
+            }
+        }
+        ordered.push(s);
+    }
+    for s in &module.structs {
+        if s.is_repr_c {
+            visit(module, s.id, &mut visited, &mut ordered);
+        }
+    }
+    ordered
+}
+
+fn uses_decimal_in_ffi(module: &IrModule) -> bool {
+    let type_has_dec = |ty: &IrType| matches!(ty, IrType::Decimal);
+    for s in &module.structs {
+        if s.is_repr_c && s.fields.iter().any(|(_, t)| type_has_dec(t)) {
+            return true;
+        }
+    }
+    for f in &module.functions {
+        if (f.extern_abi.is_some() || f.is_pub)
+            && (type_has_dec(&f.return_type) || f.params.iter().any(|(_, t)| type_has_dec(t)))
+        {
+            return true;
+        }
+    }
+    for ext in &module.extern_functions {
+        if type_has_dec(&ext.return_type) || ext.params.iter().any(|(_, t)| type_has_dec(t)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn emit_c_signature(
+    out: &mut String,
+    module: &IrModule,
+    name: &str,
+    params: &[(String, IrType)],
+    return_type: &IrType,
+) {
+    let indirect_ret = is_c_indirect(return_type);
+    let ret_str = if indirect_ret {
+        "void".to_string()
+    } else {
+        c_value_type(module, return_type)
+    };
+    let mut c_params = Vec::with_capacity(params.len() + 1);
+    for (pname, pty) in params {
+        if is_c_indirect(pty) {
+            c_params.push(format!("const {}* {pname}", c_value_type(module, pty)));
+        } else {
+            c_params.push(format!("{} {pname}", c_value_type(module, pty)));
+        }
+    }
+    if indirect_ret {
+        c_params.push(format!("{}* out", c_value_type(module, return_type)));
+    }
+    let plist = if c_params.is_empty() {
+        "void".to_string()
+    } else {
+        c_params.join(", ")
+    };
+    writeln!(out, "{ret_str} {name}({plist});").unwrap();
+}
+
+/// Emits a deterministic C99/C++11 header file (`.h`) for all `extern "C"` exports,
+/// host `extern "C"` imports, `VeloDecimal`, and `#[repr(C)]` flat structs (`VELO-SPEC-014/019`).
 pub fn emit_c_header(module: &IrModule, header_name: &str) -> String {
     let guard = sanitize_guard(header_name);
-    let mut out = String::with_capacity(1024);
+    let repr_c_structs = collect_ordered_repr_c_structs(module);
+    let need_decimal = uses_decimal_in_ffi(module);
+    let ver = env!("CARGO_PKG_VERSION");
+
+    let mut out = String::with_capacity(2048);
     writeln!(
         out,
-        "/* Generated by VELO Compiler v0.2.0 (ABI v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} / 0x{VELO_ABI_VERSION:08X}) */"
+        "/* Generated by VELO Compiler v{ver} (ABI v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} / 0x{VELO_ABI_VERSION:08X}) */"
     )
     .unwrap();
     writeln!(out, "/* Module: {} — DO NOT EDIT MANUALLY */", module.name).unwrap();
@@ -59,6 +163,41 @@ pub fn emit_c_header(module: &IrModule, header_name: &str) -> String {
     writeln!(out, "#define VELO_ABI_VERSION 0x{VELO_ABI_VERSION:08X}U").unwrap();
     writeln!(out, "typedef int32_t velo_bool_t;").unwrap();
     writeln!(out).unwrap();
+
+    if need_decimal {
+        writeln!(out, "/* Exact 128-bit base-10 financial decimal (24 bytes, align 8) */").unwrap();
+        writeln!(out, "typedef struct VeloDecimal {{").unwrap();
+        writeln!(out, "    uint64_t lo;").unwrap();
+        writeln!(out, "    uint64_t hi;").unwrap();
+        writeln!(out, "    uint32_t scale;").unwrap();
+        writeln!(out, "    uint32_t neg;").unwrap();
+        writeln!(out, "}} VeloDecimal;").unwrap();
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "static inline VeloDecimal velo_dec_from_parts(uint64_t lo, uint64_t hi, uint32_t scale, uint32_t neg) {{"
+        )
+        .unwrap();
+        writeln!(out, "    VeloDecimal d;").unwrap();
+        writeln!(out, "    d.lo = lo;").unwrap();
+        writeln!(out, "    d.hi = hi;").unwrap();
+        writeln!(out, "    d.scale = scale;").unwrap();
+        writeln!(out, "    d.neg = (lo == 0 && hi == 0) ? 0U : (neg ? 1U : 0U);").unwrap();
+        writeln!(out, "    return d;").unwrap();
+        writeln!(out, "}}").unwrap();
+        writeln!(out).unwrap();
+    }
+
+    for s in &repr_c_structs {
+        writeln!(out, "/* VELO #[repr(C)] flat struct `{}` */", s.name).unwrap();
+        writeln!(out, "typedef struct {} {{", s.name).unwrap();
+        for (fname, fty) in &s.fields {
+            writeln!(out, "    {} {fname};", c_value_type(module, fty)).unwrap();
+        }
+        writeln!(out, "}} {};", s.name).unwrap();
+        writeln!(out).unwrap();
+    }
+
     writeln!(out, "#ifdef __cplusplus").unwrap();
     writeln!(out, "extern \"C\" {{").unwrap();
     writeln!(out, "#endif").unwrap();
@@ -73,19 +212,7 @@ pub fn emit_c_header(module: &IrModule, header_name: &str) -> String {
     if !exports.is_empty() {
         writeln!(out, "/* Exported VELO C-ABI functions (`pub extern \"C\" fn`) */").unwrap();
         for f in exports {
-            let ret = c_type(&f.return_type);
-            write!(out, "{ret} {}(", f.export_name()).unwrap();
-            if f.params.is_empty() {
-                write!(out, "void").unwrap();
-            } else {
-                for (i, (pname, pty)) in f.params.iter().enumerate() {
-                    if i > 0 {
-                        write!(out, ", ").unwrap();
-                    }
-                    write!(out, "{} {pname}", c_type(pty)).unwrap();
-                }
-            }
-            writeln!(out, ");").unwrap();
+            emit_c_signature(&mut out, module, f.export_name(), &f.params, &f.return_type);
         }
         writeln!(out).unwrap();
     }
@@ -93,19 +220,7 @@ pub fn emit_c_header(module: &IrModule, header_name: &str) -> String {
     if !module.extern_functions.is_empty() {
         writeln!(out, "/* Required host C-ABI functions (`extern \"C\" {{ ... }}`) */").unwrap();
         for ext in &module.extern_functions {
-            let ret = c_type(&ext.return_type);
-            write!(out, "{ret} {}(", ext.link_name).unwrap();
-            if ext.params.is_empty() {
-                write!(out, "void").unwrap();
-            } else {
-                for (i, (pname, pty)) in ext.params.iter().enumerate() {
-                    if i > 0 {
-                        write!(out, ", ").unwrap();
-                    }
-                    write!(out, "{} {pname}", c_type(pty)).unwrap();
-                }
-            }
-            writeln!(out, ");").unwrap();
+            emit_c_signature(&mut out, module, &ext.link_name, &ext.params, &ext.return_type);
         }
         writeln!(out).unwrap();
     }
@@ -118,9 +233,93 @@ pub fn emit_c_header(module: &IrModule, header_name: &str) -> String {
     out
 }
 
+fn emit_wasm_struct_codec(mjs: &mut String, module: &IrModule, s: &IrStructDef) {
+    let (total_sz, _) = crate::wasm_type_layout(module, &IrType::Struct(s.id));
+    // Writer helper: pre-allocates any nested Decimal/Struct fields before allocating self so
+    // `memory.buffer` growth never detaches a live DataView!
+    writeln!(mjs, "  function write_{}(obj) {{", s.name).unwrap();
+    for (idx, (fname, fty)) in s.fields.iter().enumerate() {
+        match fty {
+            IrType::Decimal => {
+                writeln!(mjs, "    const f_{idx} = allocDecimal(obj.{fname});").unwrap();
+            }
+            IrType::Struct(csid) => {
+                let cname = &module.structs[csid.0 as usize].name;
+                writeln!(mjs, "    const f_{idx} = write_{cname}(obj.{fname});").unwrap();
+            }
+            _ => {}
+        }
+    }
+    writeln!(mjs, "    const ptr = raw.__velo_alloc({total_sz});").unwrap();
+    writeln!(mjs, "    const view = new DataView(memory.buffer);").unwrap();
+    writeln!(mjs, "    const bytes = new Uint8Array(memory.buffer);").unwrap();
+    for (idx, (fname, fty)) in s.fields.iter().enumerate() {
+        let (off, _) = crate::wasm_field_offset(module, &IrType::Struct(s.id), idx as u32);
+        match fty {
+            IrType::I64 => {
+                writeln!(mjs, "    view.setBigInt64(ptr + {off}, BigInt(obj.{fname}), true);").unwrap();
+            }
+            IrType::F64 => {
+                writeln!(mjs, "    view.setFloat64(ptr + {off}, Number(obj.{fname}), true);").unwrap();
+            }
+            IrType::Bool => {
+                writeln!(mjs, "    view.setInt32(ptr + {off}, obj.{fname} ? 1 : 0, true);").unwrap();
+            }
+            IrType::Decimal => {
+                writeln!(mjs, "    view.setUint32(ptr + {off}, f_{idx}, true);").unwrap();
+            }
+            IrType::Struct(csid) => {
+                let (csz, _) = crate::wasm_type_layout(module, &IrType::Struct(*csid));
+                writeln!(
+                    mjs,
+                    "    bytes.copyWithin(ptr + {off}, f_{idx}, f_{idx} + {csz});"
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+    }
+    writeln!(mjs, "    return ptr;\n  }}").unwrap();
+
+    // Reader helper
+    writeln!(mjs, "  function read_{}(ptr) {{", s.name).unwrap();
+    writeln!(mjs, "    const view = new DataView(memory.buffer);").unwrap();
+    writeln!(mjs, "    return {{").unwrap();
+    for (idx, (fname, fty)) in s.fields.iter().enumerate() {
+        let (off, _) = crate::wasm_field_offset(module, &IrType::Struct(s.id), idx as u32);
+        match fty {
+            IrType::I64 => {
+                writeln!(mjs, "      {fname}: view.getBigInt64(ptr + {off}, true),").unwrap();
+            }
+            IrType::F64 => {
+                writeln!(mjs, "      {fname}: view.getFloat64(ptr + {off}, true),").unwrap();
+            }
+            IrType::Bool => {
+                writeln!(mjs, "      {fname}: view.getInt32(ptr + {off}, true) !== 0,").unwrap();
+            }
+            IrType::Decimal => {
+                writeln!(
+                    mjs,
+                    "      {fname}: readDecimal(view.getUint32(ptr + {off}, true)),"
+                )
+                .unwrap();
+            }
+            IrType::Struct(csid) => {
+                let cname = &module.structs[csid.0 as usize].name;
+                writeln!(mjs, "      {fname}: read_{cname}(ptr + {off}),").unwrap();
+            }
+            _ => {}
+        }
+    }
+    writeln!(mjs, "    }};\n  }}").unwrap();
+}
+
 /// Emits deterministic zero-dependency ES Module (`.mjs`) + TypeScript declaration (`.d.ts`)
-/// WebAssembly bindings for a verified [`IrModule`].
+/// WebAssembly bindings with automatic Level-2 `Decimal` (`BigInt`) and `#[repr(C)]` struct marshaling.
 pub fn emit_web_bindings(module: &IrModule, wasm_filename: &str) -> (String, String) {
+    let ver = env!("CARGO_PKG_VERSION");
+    let repr_c_structs = collect_ordered_repr_c_structs(module);
+    let need_decimal = uses_decimal_in_ffi(module);
     let exported_fns: Vec<_> = module
         .functions
         .iter()
@@ -128,16 +327,26 @@ pub fn emit_web_bindings(module: &IrModule, wasm_filename: &str) -> (String, Str
         .collect();
 
     // 1. TypeScript declarations (`.d.ts`)
-    let mut dts = String::with_capacity(1024);
+    let mut dts = String::with_capacity(2048);
     writeln!(
         dts,
-        "// Generated by VELO Compiler v0.2.0 (ABI v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} / 0x{VELO_ABI_VERSION:08X})"
+        "// Generated by VELO Compiler v{ver} (ABI v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} / 0x{VELO_ABI_VERSION:08X})"
     )
     .unwrap();
     writeln!(dts, "// Module: {} — DO NOT EDIT MANUALLY", module.name).unwrap();
     writeln!(dts).unwrap();
     writeln!(dts, "export const VELO_ABI_VERSION: 0x{VELO_ABI_VERSION:08X};").unwrap();
     writeln!(dts).unwrap();
+
+    for s in &repr_c_structs {
+        writeln!(dts, "export interface {} {{", s.name).unwrap();
+        for (fname, fty) in &s.fields {
+            writeln!(dts, "  {fname}: {};", ts_type(module, fty, true)).unwrap();
+        }
+        writeln!(dts, "}}").unwrap();
+        writeln!(dts).unwrap();
+    }
+
     writeln!(dts, "export interface VeloEnvImports {{").unwrap();
     for ext in &module.extern_functions {
         write!(dts, "  {}(", ext.link_name).unwrap();
@@ -145,12 +354,13 @@ pub fn emit_web_bindings(module: &IrModule, wasm_filename: &str) -> (String, Str
             if i > 0 {
                 write!(dts, ", ").unwrap();
             }
-            write!(dts, "{pname}: {}", ts_type(pty)).unwrap();
+            write!(dts, "{pname}: {}", ts_type(module, pty, false)).unwrap();
         }
-        writeln!(dts, "): {};", ts_type(&ext.return_type)).unwrap();
+        writeln!(dts, "): {};", ts_type(module, &ext.return_type, false)).unwrap();
     }
     writeln!(dts, "}}").unwrap();
     writeln!(dts).unwrap();
+
     writeln!(dts, "export interface VeloExports {{").unwrap();
     writeln!(dts, "  readonly memory: WebAssembly.Memory;").unwrap();
     writeln!(dts, "  readonly stdout: string[];").unwrap();
@@ -162,9 +372,9 @@ pub fn emit_web_bindings(module: &IrModule, wasm_filename: &str) -> (String, Str
             if i > 0 {
                 write!(dts, ", ").unwrap();
             }
-            write!(dts, "{pname}: {}", ts_type(pty)).unwrap();
+            write!(dts, "{pname}: {}", ts_type(module, pty, false)).unwrap();
         }
-        writeln!(dts, "): {};", ts_type(&f.return_type)).unwrap();
+        writeln!(dts, "): {};", ts_type(module, &f.return_type, false)).unwrap();
     }
     writeln!(dts, "}}").unwrap();
     writeln!(dts).unwrap();
@@ -179,11 +389,11 @@ pub fn emit_web_bindings(module: &IrModule, wasm_filename: &str) -> (String, Str
     )
     .unwrap();
 
-    // 2. Zero-dependency ES Module (`.mjs`) loader & typed facade
-    let mut mjs = String::with_capacity(2048);
+    // 2. Zero-dependency ES Module (`.mjs`) loader & typed Level-2 facade
+    let mut mjs = String::with_capacity(4096);
     writeln!(
         mjs,
-        "// Generated by VELO Compiler v0.2.0 (ABI v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} / 0x{VELO_ABI_VERSION:08X})"
+        "// Generated by VELO Compiler v{ver} (ABI v{VELO_ABI_MAJOR}.{VELO_ABI_MINOR}.{VELO_ABI_PATCH} / 0x{VELO_ABI_VERSION:08X})"
     )
     .unwrap();
     writeln!(
@@ -236,22 +446,88 @@ pub fn emit_web_bindings(module: &IrModule, wasm_filename: &str) -> (String, Str
          \x20   result = await WebAssembly.instantiate(resolved, imports);\n\
          \x20 }}\n\
          \x20 const raw = result.instance.exports;\n\
-         \x20 memory = raw.memory;\n\
-         \x20 return {{\n\
-         \x20   memory,\n\
-         \x20   stdout,\n\
-         \x20   stderr,\n\
-         \x20   _start: () => raw._start(),"
+         \x20 memory = raw.memory;"
+    )
+    .unwrap();
+
+    if need_decimal {
+        writeln!(
+            mjs,
+            "  function allocDecimal(input) {{\n\
+             \x20   const str = String(input).trim();\n\
+             \x20   const m = /^([+-]?)([0-9]+)(?:\\.([0-9]+))?$/.exec(str);\n\
+             \x20   if (!m) throw new Error(`Invalid VELO Decimal: ${{input}}`);\n\
+             \x20   const neg = m[1] === '-' ? 1 : 0;\n\
+             \x20   const frac = m[3] || '';\n\
+             \x20   const scale = frac.length;\n\
+             \x20   const mag = BigInt(m[2] + frac);\n\
+             \x20   const mask64 = (1n << 64n) - 1n;\n\
+             \x20   const ptr = raw.__velo_alloc(24);\n\
+             \x20   const view = new DataView(memory.buffer);\n\
+             \x20   view.setBigUint64(ptr, mag & mask64, true);\n\
+             \x20   view.setBigUint64(ptr + 8, mag >> 64n, true);\n\
+             \x20   view.setUint32(ptr + 16, scale, true);\n\
+             \x20   view.setUint32(ptr + 20, mag === 0n ? 0 : neg, true);\n\
+             \x20   return ptr;\n\
+             \x20 }}\n\
+             \x20 function readDecimal(ptr) {{\n\
+             \x20   const view = new DataView(memory.buffer);\n\
+             \x20   const lo = view.getBigUint64(ptr, true);\n\
+             \x20   const hi = view.getBigUint64(ptr + 8, true);\n\
+             \x20   const scale = view.getUint32(ptr + 16, true);\n\
+             \x20   const neg = view.getUint32(ptr + 20, true);\n\
+             \x20   const mag = lo | (hi << 64n);\n\
+             \x20   let digits = mag.toString();\n\
+             \x20   if (scale > 0) {{\n\
+             \x20     if (digits.length <= scale) digits = digits.padStart(scale + 1, '0');\n\
+             \x20     const split = digits.length - scale;\n\
+             \x20     digits = digits.slice(0, split) + '.' + digits.slice(split);\n\
+             \x20   }}\n\
+             \x20   return (neg !== 0 && mag !== 0n ? '-' : '') + digits;\n\
+             \x20 }}"
+        )
+        .unwrap();
+    }
+
+    for s in &repr_c_structs {
+        emit_wasm_struct_codec(&mut mjs, module, s);
+    }
+
+    writeln!(
+        mjs,
+        "  return {{\n    memory,\n    stdout,\n    stderr,\n    _start: () => raw._start(),"
     )
     .unwrap();
     for f in &exported_fns {
         let name = f.export_name();
         let params: Vec<&str> = f.params.iter().map(|(p, _)| p.as_str()).collect();
         let plist = params.join(", ");
-        if f.return_type == IrType::Unit {
-            writeln!(mjs, "    {name}: ({plist}) => {{ raw.{name}({plist}); }},").unwrap();
-        } else {
-            writeln!(mjs, "    {name}: ({plist}) => raw.{name}({plist}),").unwrap();
+        let raw_args: Vec<String> = f
+            .params
+            .iter()
+            .map(|(p, pty)| match pty {
+                IrType::Decimal => format!("allocDecimal({p})"),
+                IrType::Struct(sid) if module.structs[sid.0 as usize].is_repr_c => {
+                    format!("write_{}({p})", module.structs[sid.0 as usize].name)
+                }
+                _ => p.clone(),
+            })
+            .collect();
+        let call_expr = format!("raw.{name}({})", raw_args.join(", "));
+        match &f.return_type {
+            IrType::Unit => {
+                writeln!(mjs, "    {name}: ({plist}) => {{ {call_expr}; }},").unwrap();
+            }
+            IrType::Decimal => {
+                writeln!(mjs, "    {name}: ({plist}) => readDecimal({call_expr}),").unwrap();
+            }
+            IrType::Struct(sid) if module.structs[sid.0 as usize].is_repr_c => {
+                let sname = &module.structs[sid.0 as usize].name;
+                writeln!(mjs, "    {name}: ({plist}) => read_{sname}({call_expr}),").unwrap();
+            }
+            _ => {
+                writeln!(mjs, "    {name}: ({plist}) => {call_expr},").unwrap();
+            }
         }
     }
     writeln!(mjs, "  }};\n}}").unwrap();

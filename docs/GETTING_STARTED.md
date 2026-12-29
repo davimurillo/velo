@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
 </p>
 
-# Getting Started — VELO (`v0.2.0` → `v0.3.0-dev`)
+# Getting Started — VELO (`v0.3.0`)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`GETTING_STARTED.es.md`)](GETTING_STARTED.es.md)
 
@@ -46,6 +46,9 @@ cd my_app
 # Generate and verify deterministic `velo.lock` (FIPS 180-4 SHA-256)
 ../target/debug/velo lock
 ../target/debug/velo lock --check
+
+# Generate Markdown API documentation from `///` comments & `pub` items
+../target/debug/velo doc src -o docs_api.md
 ```
 
 ---
@@ -99,20 +102,22 @@ import fx_kit { usd_to_pen }
 
 ---
 
-## 5. Level-1 C-ABI & WebAssembly Interoperability (`VELO-SPEC-014`)
+## 5. Level-1 & Level-2 C-ABI & WebAssembly Interoperability (`VELO-SPEC-014`, `VELO-SPEC-019`)
 
 ```zsh
-# 1. VELO calling native C99 (requires `--profile systems` and `effects [ffi.unsafe]`)
+# 1. VELO calling native C99 (Level-1 scalars & Level-2 `Decimal` + `#[repr(C)]` structs; requires `--profile systems` and `effects [ffi.unsafe]`)
 ./target/debug/velo run --target native --profile systems \
   --link examples/interop/c_helper.c examples/interop/c_calls.velo
+./target/debug/velo run --target native --profile systems \
+  --link examples/interop/c_level2_helper.c examples/interop/c_level2_calls.velo
 
-# 2. C99/C++/Rust calling a VELO library via generated `.h` header and `.o` object
-./target/debug/velo build --target native --emit-c-header velo_exports.h \
-  examples/interop/velo_exports.velo -o velo_exports.o
+# 2. C99/C++/Rust calling a VELO library via generated `.h` header (`VeloDecimal` + `#[repr(C)]`) and `.o` object
+./target/debug/velo build --target native --emit-c-header level2_exports.h \
+  examples/interop/level2_exports.velo -o level2_exports.o
 
-# 3. JavaScript/TypeScript & Browser calling VELO via generated `.mjs` + `.d.ts` bindings
+# 3. JavaScript/TypeScript & Browser calling VELO via generated `.mjs` + `.d.ts` bindings (`BigInt` exact decimals + typed structs)
 ./target/debug/velo build --emit-web-bindings ./web_out \
-  examples/interop/velo_exports.velo -o ./web_out/velo_exports.wasm
+  examples/interop/level2_exports.velo -o ./web_out/level2_exports.wasm
 
 # Interactive HTML + WebAssembly demo
 ./target/debug/velo build examples/web/invoice.velo -o examples/web/invoice.wasm
@@ -133,7 +138,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Regression Suite & Reproducible Benchmarks
 
 ```zsh
-# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, C/WASM interop, parity, and VPM test suite (107 tests)
+# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, parity, and VPM test suite (111 tests)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

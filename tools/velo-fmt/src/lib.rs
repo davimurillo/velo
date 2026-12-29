@@ -289,7 +289,7 @@ fn needs_space_between(
                         w.as_str(),
                         "effects" | "return" | "in" | "if" | "while" | "match" | "else" | "discard"
                     ),
-                    FmtTok::Op(p) => !matches!(p.as_str(), "(" | "[" | ")" | "]" | "&" | "!"),
+                    FmtTok::Op(p) => !matches!(p.as_str(), "(" | "[" | ")" | "]" | "&" | "!" | "#"),
                     _ => false,
                 };
             }
@@ -303,7 +303,7 @@ fn needs_space_between(
 
     if let FmtTok::Op(p) = prev {
         match p.as_str() {
-            "(" | "[" | "." | ".." | "::" | "!" => return false,
+            "(" | "[" | "." | ".." | "::" | "!" | "#" => return false,
             "<" if angle_depth > 0 => return false,
             "&" => return false,
             "-" => {

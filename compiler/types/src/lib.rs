@@ -200,11 +200,12 @@ pub struct FnSignature {
     pub effects: Vec<String>,
 }
 
-/// Nominal struct definition metadata (VELO-SPEC-010).
+/// Nominal struct definition metadata (VELO-SPEC-010, VELO-SPEC-019).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructInfo {
     pub name: String,
     pub fields: Vec<(String, Type)>,
+    pub is_repr_c: bool,
 }
 
 /// Variant definition inside a nominal `enum` (VELO-SPEC-011).

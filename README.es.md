@@ -6,13 +6,13 @@
 
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
-> **Estado:** `v0.2.0` Verificado · `v0.3.0-dev` en progreso (`M12–M15` `VERIFIED` · `M16` planificado) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Estado:** `v0.3.0` Verificado (`M12–M16` `VERIFIED`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_3`).
 
 ---
 
-## Capacidades Verificadas (`v0.2.0` → `v0.3.0-dev` M15)
+## Capacidades Verificadas (`v0.3.0`)
 
 - **Motor Decimal Financiero Nativo (`#![no_std]`, cero `Float64`):**
   - Literales decimales exactos por defecto (`0.1 + 0.2 == 0.3` en compilación y ejecución).
@@ -47,14 +47,15 @@
 - **Concurrencia Estructurada (`M15`, `VELO-SPEC-018`):**
   - `TaskGroup<T>` con política **`fail_fast`** por defecto (`TaskGroup::<T>::new()`) y modo explícito `collect_all`, `CancelToken` cooperativo (`is_cancelled()`, `check()?` → `AbiStatus::TaskCancelled (11)`), espera obligatoria de limpieza (`spawn_with_cleanup`), preservación de errores secundarios de tareas y limpiezas (`TaskReport<T>`), códigos explícitos `Error::from_code` / `.code()` y núcleo `#![no_std]` sin `unsafe` `velo-rt-task`.
   - Efecto *Default Deny* **`concurrency.task`** verificado directa y transitivamente (`E0501`) junto con seguridad de ciclo de vida por Ownership (`g.run()` consume `g` → `E0402` si se reutiliza).
-- **Interoperabilidad Universal Nivel 1 (`M11`, `VELO-SPEC-014`):**
-  - Importaciones `extern "C" { ... }` y exportaciones sin mangling `pub extern "C" fn ...` con validación estricta de tipos en frontera FFI (`E0601`, `E0602`).
+- **Interoperabilidad Universal Nivel 1 y Nivel 2 (`M11`, `M16`, `VELO-SPEC-014`, `VELO-SPEC-019`):**
+  - Importaciones `extern "C" { ... }` y exportaciones sin mangling `pub extern "C" fn ...` con soporte para escalares Nivel 1 (`Int64`, `Float64`, `Bool`, `Unit`) y tipos Nivel 2 **`Decimal` exacto de 128 bits (`VeloDecimal`)** + **`#[repr(C)]` structs planos** (validación estricta `E0601`/`E0602` rechazando tipos no FFI-safe, structs `#[repr(C)]` vacíos o genéricos y atributos inválidos).
   - Efecto *Default Deny* `ffi.unsafe` verificado transitivamente (`E0501`) y restringido exclusivamente al perfil `--profile systems` (`E0502`).
-  - Generador determinista de cabeceras C99/C++11 (`--emit-c-header`), salida de objeto nativo `.o` + `--link <archivo.c|o|a>`, y generador cero dependencias de bindings WebAssembly ES Module + TypeScript (`--emit-web-bindings` → `.mjs` + `.d.ts`).
+  - Generador determinista de cabeceras C99/C++11 (`--emit-c-header` con `VeloDecimal` + `typedef struct` en orden topológico + convención ABI portable `const T*` / `T* out`), salida de objeto nativo `.o` + `--link <archivo.c|o|a>`, y generador cero dependencias de bindings WebAssembly ES Module + TypeScript (`--emit-web-bindings` → `.mjs` + `.d.ts` con decimales `BigInt` exactos y códecs de structs vía `__velo_alloc`).
+- **Toolchain Integrado (`velo`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [ruta] [-o <salida.md>]`** (extrae comentarios `///`, `#[repr(C)]`, genéricos/bounds, variantes, `extern "C"`, métodos `impl` y `effects`), `lock [--check]` y `doctor`.
 - **Doble Backend Oficial con Paridad Bit-a-Bit:**
-  - `wasm32-wasi` *(por defecto)*: binarios `.wasm` standalone de ~5.5 KB ejecutados en el sandbox *Default Deny* de Wasmtime, con exportación automática de `pub fn` / `pub extern "C" fn` e importaciones de host `"env"` para navegador y Node.js (ver [`examples/web/`](examples/web/index.html) y [`examples/interop/`](examples/interop/velo_exports.velo)).
+  - `wasm32-wasi` *(por defecto)*: binarios `.wasm` standalone de ~9 KB ejecutados en el sandbox *Default Deny* de Wasmtime, con exportación automática de `pub fn` / `pub extern "C" fn` e importaciones de host `"env"` para navegador y Node.js (ver [`examples/web/`](examples/web/index.html) y [`examples/interop/`](examples/interop/level2_exports.velo)).
   - `native` (`--target native`): LLVM IR enlazada estáticamente con `velo-rt-ffi` (`VELO_ABI_V0_3` `0x0000_0300` sobre `#![no_std]` `velo-rt-decimal`).
-- **Cero dependencias externas de terceros** en los 25 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **107/107** pruebas en verde, 0 advertencias de Clippy).
+- **Cero dependencias externas de terceros** en los 25 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **111/111** pruebas en verde, 0 advertencias de Clippy).
 
 ---
 
@@ -63,8 +64,8 @@
 | Documento | Español | English |
 |---|---|---|
 | Guía de Inicio Rápido y CLI | [`docs/GETTING_STARTED.es.md`](docs/GETTING_STARTED.es.md) | [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) |
-| Recorrido del Lenguaje (`v0.2.0`) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) |
-| Registro de Cambios (`v0.1.0` → `v0.2.0`) | [`CHANGELOG.es.md`](CHANGELOG.es.md) | [`CHANGELOG.md`](CHANGELOG.md) |
+| Recorrido del Lenguaje (`v0.3.0`) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) |
+| Registro de Cambios (`v0.1.0` → `v0.3.0`) | [`CHANGELOG.es.md`](CHANGELOG.es.md) | [`CHANGELOG.md`](CHANGELOG.md) |
 | Benchmarks Reproducibles | [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md) | [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) |
 | Registro Auditado de Especificaciones | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
@@ -99,13 +100,18 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native examples/hashmap_and_text.velo
 ./target/debug/velo run --target native examples/structured_concurrency.velo
 
-# Interoperabilidad Nivel 1 C-ABI y WebAssembly (`M11`)
+# Interoperabilidad Nivel 1 y Nivel 2 C-ABI y WebAssembly (`M11`, `M16`)
 ./target/debug/velo run --target native --profile systems \
   --link examples/interop/c_helper.c examples/interop/c_calls.velo
-./target/debug/velo build --target native --emit-c-header /tmp/velo_exports.h \
-  examples/interop/velo_exports.velo -o /tmp/velo_exports.o
-./target/debug/velo build --emit-web-bindings /tmp/velo_web \
-  examples/interop/velo_exports.velo -o /tmp/velo_web/velo_exports.wasm
+./target/debug/velo run --target native --profile systems \
+  --link examples/interop/c_level2_helper.c examples/interop/c_level2_calls.velo
+./target/debug/velo build --target native --emit-c-header /tmp/level2_exports.h \
+  examples/interop/level2_exports.velo -o /tmp/level2_exports.o
+./target/debug/velo build --emit-web-bindings /tmp/velo_web_l2 \
+  examples/interop/level2_exports.velo -o /tmp/velo_web_l2/level2_exports.wasm
+
+# Generar documentación API en Markdown (`velo doc`)
+./target/debug/velo doc standard_library/core -o /tmp/velo_std_api.md
 ```
 
 ### Demo HTML + WebAssembly en el Navegador

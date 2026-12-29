@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Guía de Inicio Rápido — VELO (`v0.2.0` → `v0.3.0-dev`)
+# Guía de Inicio Rápido — VELO (`v0.3.0`)
 
 > 🌐 **Idioma / Language:** [English (`GETTING_STARTED.md`)](GETTING_STARTED.md) | **Español**
 
@@ -46,6 +46,9 @@ cd mi_app
 # Generar y verificar el lockfile determinista `velo.lock` (SHA-256 FIPS 180-4)
 ../target/debug/velo lock
 ../target/debug/velo lock --check
+
+# Generar documentación API en Markdown desde comentarios `///` y declaraciones `pub`
+../target/debug/velo doc src -o docs_api.md
 ```
 
 ---
@@ -99,20 +102,22 @@ import fx_kit { usd_to_pen }
 
 ---
 
-## 5. Interoperabilidad Nivel 1 C-ABI y WebAssembly (`VELO-SPEC-014`)
+## 5. Interoperabilidad Nivel 1 y Nivel 2 C-ABI y WebAssembly (`VELO-SPEC-014`, `VELO-SPEC-019`)
 
 ```zsh
-# 1. VELO llamando a C99 nativo (requiere `--profile systems` y `effects [ffi.unsafe]`)
+# 1. VELO llamando a C99 nativo (escalares Nivel 1 y `Decimal` + structs `#[repr(C)]` Nivel 2; requiere `--profile systems` y `effects [ffi.unsafe]`)
 ./target/debug/velo run --target native --profile systems \
   --link examples/interop/c_helper.c examples/interop/c_calls.velo
+./target/debug/velo run --target native --profile systems \
+  --link examples/interop/c_level2_helper.c examples/interop/c_level2_calls.velo
 
-# 2. C99/C++/Rust llamando a una biblioteca VELO vía cabecera `.h` y objeto `.o`
-./target/debug/velo build --target native --emit-c-header velo_exports.h \
-  examples/interop/velo_exports.velo -o velo_exports.o
+# 2. C99/C++/Rust llamando a una biblioteca VELO vía cabecera `.h` (`VeloDecimal` + `#[repr(C)]`) y objeto `.o`
+./target/debug/velo build --target native --emit-c-header level2_exports.h \
+  examples/interop/level2_exports.velo -o level2_exports.o
 
-# 3. JavaScript/TypeScript y Navegador llamando a VELO vía bindings `.mjs` + `.d.ts`
+# 3. JavaScript/TypeScript y Navegador llamando a VELO vía bindings `.mjs` + `.d.ts` (decimales `BigInt` exactos + structs tipados)
 ./target/debug/velo build --emit-web-bindings ./web_out \
-  examples/interop/velo_exports.velo -o ./web_out/velo_exports.wasm
+  examples/interop/level2_exports.velo -o ./web_out/level2_exports.wasm
 
 # Demo interactiva HTML + WebAssembly
 ./target/debug/velo build examples/web/invoice.velo -o examples/web/invoice.wasm
@@ -133,7 +138,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Pruebas de Regresión y Benchmarks Reproducibles
 
 ```zsh
-# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop C/WASM, paridad y VPM (107 pruebas)
+# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, paridad y VPM (111 pruebas)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

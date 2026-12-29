@@ -9,10 +9,14 @@ name = "velo"
 path = "src/main.rs"
 
 [dependencies]
+velo-ast = { path = "../ast" }
 velo-driver = { path = "../driver" }
 velo-diagnostics = { path = "../diagnostics" }
+velo-lexer = { path = "../lexer" }
 velo-optimizer = { path = "../optimizer" }
+velo-parser = { path = "../parser" }
 velo-rt-abi = { path = "../../runtime/abi" }
+velo-span = { path = "../span" }
 velo-vpm = { path = "../../vpm" }
 velo-fmt = { path = "../../tools/velo-fmt" }
 

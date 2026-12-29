@@ -94,6 +94,21 @@ impl<'a> Monomorphizer<'a> {
                     non_generic_items.push(ast::Item::Trait(tr));
                 }
                 ast::Item::Struct(s) if !s.type_params.is_empty() => {
+                    if s.is_repr_c {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0602",
+                                format!(
+                                    "`#[repr(C)]` struct `{}` cannot declare generic type parameters",
+                                    s.name.name
+                                ),
+                                s.name.span,
+                            )
+                            .with_help(
+                                "declare a concrete non-generic `#[repr(C)]` struct for C/WASM ABI boundaries",
+                            ),
+                        );
+                    }
                     self.generic_structs.insert(s.name.name.clone(), s);
                 }
                 ast::Item::Enum(e) if !e.type_params.is_empty() => {

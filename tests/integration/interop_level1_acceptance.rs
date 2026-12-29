@@ -141,11 +141,12 @@ pub extern "Rust" fn bar(x: Int64) -> Int64 { return x }
         .count();
     assert_eq!(e0601_count, 2, "expected 2 E0601 diagnostics");
 
-    // 5. Non-FFI-safe types crossing `extern "C"` -> E0602
+    // 5. Non-FFI-safe types crossing `extern "C"` -> E0602 (String, non-repr(C) struct, Int32, Vec, Result)
     let bad_types = r#"
+struct PlainStruct { x: Int64 }
 extern "C" {
     fn bad_str(s: String) -> Int64
-    fn bad_dec(d: Decimal) -> Decimal
+    fn bad_plain(p: PlainStruct) -> PlainStruct
     fn bad_i32(x: Int32) -> Int64
 }
 pub extern "C" fn bad_vec(v: Vec<Int64>) -> Result<Int64, Error> {

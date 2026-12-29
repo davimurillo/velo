@@ -80,6 +80,7 @@ pub struct IrStructDef {
     pub id: StructId,
     pub name: String,
     pub fields: Vec<(String, IrType)>,
+    pub is_repr_c: bool,
 }
 
 /// Variant definition inside an [`IrEnumDef`].
@@ -742,6 +743,7 @@ pub fn lower_program(
             id: sid,
             name: name.clone(),
             fields,
+            is_repr_c: info.is_repr_c,
         });
     }
 
@@ -863,6 +865,7 @@ pub fn lower_program(
                     IrType::Vec(Box::new(IrType::Option(Box::new(cleanup_fn_ty)))),
                 ),
             ],
+            is_repr_c: false,
         });
 
         let r_name = format!("__TaskReport__{t_key}");
@@ -886,6 +889,7 @@ pub fn lower_program(
                 ("cancelled".to_string(), IrType::I64),
                 ("cleanups_ran".to_string(), IrType::I64),
             ],
+            is_repr_c: false,
         });
     }
 
@@ -3407,6 +3411,7 @@ impl<'a> FnLowerer<'a> {
                 id: sid,
                 name: format!("__ClosureEnv_{}", sid.0),
                 fields: cap_fields.clone(),
+                is_repr_c: false,
             });
             let ev = self.emit(
                 IrType::OpaquePtr,

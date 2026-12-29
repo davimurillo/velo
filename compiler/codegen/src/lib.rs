@@ -169,6 +169,7 @@ impl CodegenBackend for WasmWasiBackend {
 
         wasm.export_memory("memory", 0);
         wasm.export_func("_start", start_fn);
+        wasm.export_func("__velo_alloc", rt.alloc);
         for func in &ir.functions {
             if (func.is_pub || func.extern_abi.is_some()) && func.export_name() != "_start" {
                 wasm.export_func(func.export_name(), ir_to_wasm_fn[&func.id]);
@@ -225,7 +226,7 @@ fn align_up(offset: u32, align: u32) -> u32 {
 }
 
 /// Deterministic inline flat layout `(size_bytes, align_bytes)` in WASM linear memory.
-fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
+pub(crate) fn wasm_type_layout(module: &IrModule, ty: &IrType) -> (u32, u32) {
     match ty {
         IrType::Unit
         | IrType::Bool
@@ -338,7 +339,7 @@ fn wasm_enum_field_offset(
     (4, IrType::Unit)
 }
 
-fn wasm_field_offset(module: &IrModule, agg_ty: &IrType, field_index: u32) -> (u32, IrType) {
+pub(crate) fn wasm_field_offset(module: &IrModule, agg_ty: &IrType, field_index: u32) -> (u32, IrType) {
     let base = match agg_ty {
         IrType::Ref { inner, .. } => inner.as_ref(),
         other => other,

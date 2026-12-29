@@ -8,7 +8,14 @@
 
 ---
 
-## `v0.3.0-dev` (In Progress on `feature/VELO-03`)
+## `v0.3.0` (Verified — Milestones M12–M16)
+
+### M16 — Level-2 Universal Interop (`VeloDecimal` 128-bit, `#[repr(C)]`), `velo doc` & `v0.3.0` Release (`VELO-SPEC-019`)
+- Added `TokenKind::Hash` (`#`), `#[repr(C)]` struct attribute parsing & formatting (`velo-fmt`), and strict Level-2 FFI boundary verification (`E0602` across parser, monomorphizer, and semantic post-pass) permitting 128-bit `Decimal` (`VeloDecimal`) and non-empty, non-generic flat `#[repr(C)]` structs (including nested `#[repr(C)]` structs) across `extern "C"`.
+- Implemented portable Level-2 C-ABI lowering in LLVM Native (`const T*` params and trailing `T* out` return slots for `VeloDecimal` and `#[repr(C)]` structs, keeping Level-1 scalars direct-by-value) and exported `__velo_alloc` in WebAssembly modules.
+- Upgraded `--emit-c-header` to emit `VeloDecimal` + `velo_dec_from_parts`, topologically ordered `#[repr(C)]` `typedef struct` declarations, and exact C99/C++11 signatures; upgraded `--emit-web-bindings` to emit TypeScript interfaces, `BigInt`-exact 128-bit decimal codecs (zero `Number`/`Float64`), and safe typed struct marshaling via `__velo_alloc`.
+- Added documentation generator subcommand **`velo doc [file.velo|dir] [-o <out.md>]`** (`compiler/cli/src/docgen.rs`) extracting `///` doc comments, `#[repr(C)]`, generics/bounds, enum variants, `extern "C"`, `impl` methods, and `effects [...]`.
+- Bumped workspace & CLI version to **`0.3.0`**, added `examples/interop/level2_exports.velo`, `c_level2_helper.c`, and `c_level2_calls.velo`, published reproducible `v0.3.0` benchmarks (`benchmarks/RESULTS.md` & `RESULTS.es.md`), and verified live C99 (`-std=c99 -Wall -Wextra -Werror`) and Node.js v24 roundtrips in `AT-23a..d` (**111/111** workspace tests passing, 0 Clippy warnings).
 
 ### M15 — Structured Concurrency (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>`, `fail_fast`) (`VELO-SPEC-018`)
 - Added modular `#![no_std]` zero-`unsafe` Task Runtime crate **`runtime/task`** (`velo-rt-task`) defining `TaskPolicy::{FailFast, CollectAll}`, `TaskState`, and `TaskGroupState` (25 workspace crates, 0 third-party dependencies).

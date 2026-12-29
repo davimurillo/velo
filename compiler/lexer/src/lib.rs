@@ -104,6 +104,7 @@ pub enum TokenKind {
     RBrace,
     LBracket,
     RBracket,
+    Hash,
 
     // Structural
     Newline,
@@ -555,6 +556,7 @@ impl<'a> Lexer<'a> {
             }
             b';' => TokenKind::Semicolon,
             b'?' => TokenKind::Question,
+            b'#' => TokenKind::Hash,
             b'(' => TokenKind::LParen,
             b')' => TokenKind::RParen,
             b'{' => TokenKind::LBrace,
