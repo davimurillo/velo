@@ -631,7 +631,9 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::MakeNone
         | InstKind::MapNew
         | InstKind::CancelTokenNew
-        | InstKind::TaskEffectBarrier => Vec::new(),
+        | InstKind::TaskEffectBarrier
+        | InstKind::IoReadLineBytes
+        | InstKind::EnvArgs => Vec::new(),
 
         InstKind::LocalSet(_, v)
         | InstKind::FieldGet { base: v, .. }
@@ -681,6 +683,12 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::PrintInt(v)
         | InstKind::PrintDec(v)
         | InstKind::PrintBool(v)
+        | InstKind::FsReadBytes(v)
+        | InstKind::FsExists(v)
+        | InstKind::IoEprintStr(v)
+        | InstKind::EnvVar(v)
+        | InstKind::ProcessExit(v)
+        | InstKind::CryptoRandomBytes(v)
         | InstKind::Deref(v)
         | InstKind::BoxNew(v)
         | InstKind::BoxGet(v)
@@ -728,6 +736,7 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
             str_val: a,
             index: b,
         }
+        | InstKind::FsWriteBytes { path: a, data: b }
         | InstKind::VecPush { vec: a, value: b }
         | InstKind::BoxSet { boxed: a, value: b }
         | InstKind::VecGet { vec: a, index: b }

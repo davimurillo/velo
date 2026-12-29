@@ -196,6 +196,13 @@ fn primitive_effect(kind: &InstKind) -> Option<&'static str> {
         | InstKind::PrintInt(_)
         | InstKind::PrintDec(_)
         | InstKind::PrintBool(_) => Some("io.stdout"),
+        InstKind::IoEprintStr(_) => Some("io.stderr"),
+        InstKind::IoReadLineBytes => Some("io.stdin"),
+        InstKind::FsReadBytes(_) | InstKind::FsExists(_) => Some("fs.read"),
+        InstKind::FsWriteBytes { .. } => Some("fs.write"),
+        InstKind::EnvArgs | InstKind::EnvVar(_) => Some("env.read"),
+        InstKind::ProcessExit(_) => Some("process.exit"),
+        InstKind::CryptoRandomBytes(_) => Some("crypto.random"),
         InstKind::ExternCall { .. } => Some("ffi.unsafe"),
         InstKind::CancelTokenNew | InstKind::CancelTokenCancel(_) | InstKind::TaskEffectBarrier => {
             Some("concurrency.task")

@@ -5,8 +5,9 @@ pub mod monomorph;
 
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 use velo_codegen::{CodegenBackend, LlvmIrBackend, Target, WasmWasiBackend};
 use velo_diagnostics::{Diagnostic, DiagnosticBag, DiagnosticPolicy};
@@ -486,16 +487,153 @@ pub fn link_llvm_ir_to_native_with_links(
     Ok(())
 }
 
+/// Explicit Default-Deny runtime capability grants for `velo run` (VELO-SPEC-022).
+#[derive(Debug, Clone, Default)]
+pub struct RunCapabilities {
+    /// Allowed host directories (`--allow-fs <dir>` / `--allow-fs=<dir>`).
+    pub allow_fs: Vec<PathBuf>,
+    /// Grant access to all host environment variables (`--allow-env`).
+    pub allow_env_all: bool,
+    /// Grant access to specific host environment variables (`--allow-env=<KEY>`).
+    pub allow_env_keys: Vec<String>,
+    /// Explicit `KEY=VAL` environment overrides (`--env KEY=VAL`, enables env capability).
+    pub env_vars: Vec<(String, String)>,
+    /// Grant access to OS/WASI CSPRNG (`--allow-random`).
+    pub allow_random: bool,
+    /// User program arguments passed after `--` (`argv[1..]`).
+    pub program_args: Vec<String>,
+    /// Optional stdin payload piped into the guest process.
+    pub stdin_bytes: Option<Vec<u8>>,
+}
+
+impl RunCapabilities {
+    fn env_granted(&self) -> bool {
+        self.allow_env_all || !self.allow_env_keys.is_empty() || !self.env_vars.is_empty()
+    }
+
+    fn collect_allowed_env(&self) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        if self.allow_env_all {
+            for (k, v) in env::vars() {
+                if !k.starts_with("__VELO_") && !k.contains('=') && !k.contains('\0') {
+                    pairs.push((k, v));
+                }
+            }
+        } else {
+            for k in &self.allow_env_keys {
+                if !k.starts_with("__VELO_")
+                    && !k.contains('=')
+                    && let Ok(v) = env::var(k)
+                {
+                    pairs.push((k.clone(), v));
+                }
+            }
+        }
+        for (k, v) in &self.env_vars {
+            if !k.starts_with("__VELO_") && !k.contains('=') && !k.contains('\0') {
+                pairs.push((k.clone(), v.clone()));
+            }
+        }
+        pairs
+    }
+}
+
+fn run_command_with_stdin(mut cmd: Command, stdin_bytes: Option<&[u8]>, label: &str) -> Result<Output, String> {
+    if let Some(input) = stdin_bytes {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to execute {label}: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input);
+        }
+        child
+            .wait_with_output()
+            .map_err(|e| format!("failed to wait on {label}: {e}"))
+    } else {
+        cmd.output()
+            .map_err(|e| format!("failed to execute {label}: {e}"))
+    }
+}
+
+/// Executes a compiled `.wasm` module inside Wasmtime's Default-Deny WASI sandbox
+/// with explicit capability grants (VELO-SPEC-022).
+pub fn run_wasm_with_caps(wasm_path: &Path, caps: &RunCapabilities) -> Result<Output, String> {
+    let wasmtime = find_wasmtime()
+        .ok_or_else(|| "wasmtime runner not found; install wasmtime to execute WASM/WASI modules".to_string())?;
+    let mut cmd = Command::new(wasmtime);
+    cmd.arg("run");
+    cmd.arg("--env").arg("__VELO_SANDBOX=1");
+
+    for dir in &caps.allow_fs {
+        let raw = dir.to_string_lossy().to_string();
+        if !raw.is_empty() {
+            cmd.arg("--dir").arg(format!("{raw}::{raw}"));
+            if let Ok(canon) = fs::canonicalize(dir) {
+                let cstr = canon.to_string_lossy().to_string();
+                if cstr != raw {
+                    cmd.arg("--dir").arg(format!("{cstr}::{cstr}"));
+                }
+            }
+        }
+    }
+
+    if caps.env_granted() {
+        cmd.arg("--env").arg("__VELO_ALLOW_ENV=1");
+        for (k, v) in caps.collect_allowed_env() {
+            cmd.arg("--env").arg(format!("{k}={v}"));
+        }
+    }
+
+    if caps.allow_random {
+        cmd.arg("--env").arg("__VELO_ALLOW_RANDOM=1");
+    }
+
+    cmd.arg("--").arg(wasm_path);
+    cmd.args(&caps.program_args);
+
+    run_command_with_stdin(cmd, caps.stdin_bytes.as_deref(), "wasmtime")
+}
+
+/// Executes a compiled native binary under VELO's Default-Deny capability sandbox
+/// mirroring WASI `--allow-fs`, `--allow-env`, and `--allow-random` semantics (VELO-SPEC-022).
+pub fn run_native_with_caps(bin_path: &Path, caps: &RunCapabilities) -> Result<Output, String> {
+    let mut cmd = Command::new(bin_path);
+    cmd.env_clear();
+    cmd.env("__VELO_SANDBOX", "1");
+
+    if !caps.allow_fs.is_empty() {
+        let joined = caps
+            .allow_fs
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join("\x1f");
+        cmd.env("__VELO_ALLOW_FS", joined);
+    }
+
+    if caps.env_granted() {
+        cmd.env("__VELO_ALLOW_ENV", "1");
+        for (k, v) in caps.collect_allowed_env() {
+            cmd.env(k, v);
+        }
+    }
+
+    if caps.allow_random {
+        cmd.env("__VELO_ALLOW_RANDOM", "1");
+    }
+
+    cmd.args(&caps.program_args);
+
+    run_command_with_stdin(cmd, caps.stdin_bytes.as_deref(), "native binary")
+}
+
 /// Executes a compiled `.wasm` module inside Wasmtime's Default-Deny WASI sandbox
 /// (no filesystem directories mounted, no network sockets, no host env vars).
 pub fn run_wasm_sandboxed(wasm_path: &Path) -> Result<Output, String> {
-    let wasmtime = find_wasmtime()
-        .ok_or_else(|| "wasmtime runner not found; install wasmtime to execute WASM/WASI modules".to_string())?;
-    Command::new(wasmtime)
-        .arg("run")
-        .arg(wasm_path)
-        .output()
-        .map_err(|e| format!("failed to execute wasmtime: {e}"))
+    run_wasm_with_caps(wasm_path, &RunCapabilities::default())
 }
 
 /// Outcome of a single discovered `fn test_*()` case.

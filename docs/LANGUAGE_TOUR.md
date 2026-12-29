@@ -308,7 +308,32 @@ assert(!tags.insert("core"))
 
 ---
 
-## 13. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 13. Real OS/WASI I/O & Cryptographic Entropy (`VELO-SPEC-022`)
+
+- **Standard modules:** `std::fs` (`read_bytes`, `read_to_string`, `write_bytes`, `write_string`, `exists`), `std::io` (`eprint`, `read_line`), `std::env` (`args`, `var`), `std::process` (`exit`), and `std::crypto` (`random_bytes`).
+- **Dual-layer Default Deny:** Every operation requires explicit compile-time `effects [...]` (`fs.read`, `fs.write`, `io.stderr`, `io.stdin`, `env.read`, `process.exit`, `crypto.random` → `E0501`) AND explicit runtime capability flags in `velo run` (`--allow-fs <dir>`, `--allow-env`, `--env K=V`, `--allow-random`, `-- <args>`), returning `AbiStatus::PermissionDenied (14)` otherwise in both WASM/WASI and LLVM Native.
+
+```velo
+import std::fs { write_string, read_to_string }
+import std::io { eprint }
+import std::env { var }
+import std::crypto { random_bytes }
+
+fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs, env.read, crypto.random] {
+    eprint("starting secure job")
+    write_string("/tmp/note.txt", "VELO 0.1+0.2=0.3")?
+    let text = read_to_string("/tmp/note.txt")?
+    let app = var("VELO_APP")?
+    let entropy = random_bytes(32)?
+    assert(entropy.len() == 32)
+    print(app + ": " + text)
+    return Ok(())
+}
+```
+
+---
+
+## 14. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

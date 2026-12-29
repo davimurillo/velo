@@ -32,6 +32,7 @@ fn parity_all_reference_examples_wasm_vs_llvm_native() {
         "examples/structured_concurrency.velo",
         "examples/bytes_and_sha256.velo",
         "examples/box_slices_and_hashset.velo",
+        "examples/os_io_and_csprng.velo",
     ] {
         let src = fs::read_to_string(root.join(rel)).expect("read example");
         for opt_level in [OptLevel::O0, OptLevel::O1] {

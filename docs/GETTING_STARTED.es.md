@@ -96,6 +96,8 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native examples/structured_concurrency.velo
 ./target/debug/velo run --target native examples/bytes_and_sha256.velo
 ./target/debug/velo run --target native examples/box_slices_and_hashset.velo
+./target/debug/velo run --target native --allow-fs /tmp --env VELO_APP=vault --allow-random \
+  examples/os_io_and_csprng.velo -- /tmp/velo_m19_demo.txt
 
 # Generar binario nativo standalone e inspeccionar la LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
@@ -140,7 +142,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Pruebas de Regresión y Benchmarks Reproducibles
 
 ```zsh
-# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, enteros fijos/Bytes/SHA-256, Box/&mut [T]/HashSet, paridad y VPM (119 pruebas)
+# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, enteros fijos/Bytes/SHA-256, Box/&mut [T]/HashSet, E/S OS/WASI y CSPRNG Default-Deny, paridad y VPM (123 pruebas)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

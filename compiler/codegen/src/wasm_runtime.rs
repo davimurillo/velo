@@ -15,7 +15,7 @@ use velo_rt_decimal::MAX_MANTISSA_U128;
 /// - `0x0320..0x03BF`: precomputed `POW10_U64` table (`10^0 ..= 10^18`, 19 × 8 bytes)
 const IO_IOVEC: i32 = 0x0000;
 const IO_NWRITTEN: i32 = 0x0008;
-const IO_NL_BYTE: i32 = 0x0010;
+pub(crate) const IO_NL_BYTE: i32 = 0x0010;
 pub(crate) const FMT_BUF: i32 = 0x0020;
 
 pub(crate) const S0: i32 = 0x0100;
@@ -112,6 +112,9 @@ pub struct RuntimeFuncs {
     pub res_ok: u32,
     pub res_err: u32,
     pub res_unwrap: u32,
+
+    // Modular M19 WASI OS I/O & CSPRNG helpers
+    pub m19: crate::wasm_m19_runtime::M19RuntimeFuncs,
 }
 
 /// Static data pool starting at `0x0400`.
@@ -120,6 +123,10 @@ pub struct StaticData {
     pub true_lit: (i32, i32),
     pub false_lit: (i32, i32),
     pub trap_msg: (i32, i32),
+    pub sandbox_key: (i32, i32),
+    pub allow_env_key: (i32, i32),
+    pub allow_random_key: (i32, i32),
+    pub velo_prefix: (i32, i32),
 }
 
 impl StaticData {
@@ -141,10 +148,18 @@ impl StaticData {
             true_lit: (0, 0),
             false_lit: (0, 0),
             trap_msg: (0, 0),
+            sandbox_key: (0, 0),
+            allow_env_key: (0, 0),
+            allow_random_key: (0, 0),
+            velo_prefix: (0, 0),
         };
         s.true_lit = s.intern(module, b"true");
         s.false_lit = s.intern(module, b"false");
         s.trap_msg = s.intern(module, b"VELO runtime error: status ");
+        s.sandbox_key = s.intern(module, b"__VELO_SANDBOX");
+        s.allow_env_key = s.intern(module, b"__VELO_ALLOW_ENV");
+        s.allow_random_key = s.intern(module, b"__VELO_ALLOW_RANDOM");
+        s.velo_prefix = s.intern(module, b"__VELO_");
         s
     }
 
@@ -157,8 +172,13 @@ impl StaticData {
 }
 
 /// Registers and emits all modular runtime functions into `module`.
-pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32) -> RuntimeFuncs {
-    // 1. Minimal Default-Deny WASI imports: ONLY fd_write and proc_exit
+pub fn emit_runtime(
+    module: &mut WasmModule,
+    data: &StaticData,
+    heap_start: i32,
+    wasi_needs: crate::wasm_m19_runtime::WasiImportNeeds,
+) -> RuntimeFuncs {
+    // 1. Minimal Default-Deny WASI imports: base fd_write & proc_exit + ONLY modularly needed M19 imports
     let wasi_fd_write = module.add_import_func(
         "wasi_snapshot_preview1",
         "fd_write",
@@ -171,6 +191,7 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
         vec![ValType::I32],
         vec![],
     );
+    let mut m19 = crate::wasm_m19_runtime::register_m19_wasi_imports(module, wasi_needs);
 
     let heap_global = module.add_global_i32(true, heap_start);
 
@@ -275,6 +296,10 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
         res_ok: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
         res_err: module.reserve_func(vec![ValType::I32], vec![ValType::I32]),
         res_unwrap: module.reserve_func(vec![ValType::I32], vec![ValType::I64]),
+        m19: {
+            crate::wasm_m19_runtime::reserve_m19_funcs(module, wasi_needs, &mut m19);
+            m19
+        },
     };
 
     build_alloc(module, &rt);
@@ -318,6 +343,7 @@ pub fn emit_runtime(module: &mut WasmModule, data: &StaticData, heap_start: i32)
     build_res_helpers(module, &rt);
     crate::wasm_m14_runtime::emit_m14_runtime(module, &rt);
     crate::wasm_m17_runtime::emit_m17_runtime(module, &rt);
+    crate::wasm_m19_runtime::emit_m19_runtime(module, &rt, data, wasi_needs);
 
     rt
 }
@@ -887,26 +913,62 @@ fn build_write_fd(m: &mut WasmModule, rt: &RuntimeFuncs) {
 fn build_trap(m: &mut WasmModule, rt: &RuntimeFuncs, data: &StaticData) {
     // param 0: status (i32)
     let mut b = FuncBody::new();
+    let v = 1 + b.add_local(ValType::I32);
+    let pos = 1 + b.add_local(ValType::I32);
+    let end_pos = FMT_BUF + 16;
+
     b.i32_const(2); // stderr
     b.i32_const(data.trap_msg.0);
     b.i32_const(data.trap_msg.1);
     b.call(rt.write_fd);
 
-    // write single digit status + '\n'
-    b.i32_const(FMT_BUF);
-    b.i32_const(48);
+    // Format arbitrary multi-digit unsigned status + '\n' into FMT_BUF..FMT_BUF+16
     b.local_get(0);
+    b.local_set(v);
+    b.i32_const(end_pos - 1);
+    b.local_tee(pos);
+    b.i32_const(b'\n' as i32);
+    b.i32_store8(0, 0);
+
+    b.local_get(v);
+    b.i32_eqz();
+    b.if_(BlockType::Empty);
+    b.local_get(pos);
+    b.i32_const(1);
+    b.i32_sub();
+    b.local_tee(pos);
+    b.i32_const(b'0' as i32);
+    b.i32_store8(0, 0);
+    b.else_();
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(v);
+    b.i32_eqz();
+    b.br_if(1);
+    b.local_get(pos);
+    b.i32_const(1);
+    b.i32_sub();
+    b.local_tee(pos);
+    b.local_get(v);
     b.i32_const(10);
     b.i32_rem_u();
+    b.i32_const(b'0' as i32);
     b.i32_add();
     b.i32_store8(0, 0);
-    b.i32_const(FMT_BUF);
-    b.i32_const(b'\n' as i32);
-    b.i32_store8(0, 1);
+    b.local_get(v);
+    b.i32_const(10);
+    b.i32_div_u();
+    b.local_set(v);
+    b.br(0);
+    b.end();
+    b.end();
+    b.end();
 
     b.i32_const(2);
-    b.i32_const(FMT_BUF);
-    b.i32_const(2);
+    b.local_get(pos);
+    b.i32_const(end_pos);
+    b.local_get(pos);
+    b.i32_sub();
     b.call(rt.write_fd);
 
     b.local_get(0);

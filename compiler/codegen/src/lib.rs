@@ -8,6 +8,7 @@ pub mod llvm;
 pub mod wasm_bin;
 mod wasm_m14_runtime;
 mod wasm_m17_runtime;
+mod wasm_m19_runtime;
 mod wasm_runtime;
 
 pub use bindings::{emit_c_header, emit_web_bindings};
@@ -70,7 +71,8 @@ impl CodegenBackend for WasmWasiBackend {
             ext_to_wasm_fn.insert(ext.id, widx);
         }
 
-        let rt = emit_runtime(&mut wasm, &static_data, heap_start);
+        let wasi_needs = wasm_m19_runtime::WasiImportNeeds::scan(ir);
+        let rt = emit_runtime(&mut wasm, &static_data, heap_start, wasi_needs);
 
         // Reserve all user IR functions
         let mut ir_to_wasm_fn: HashMap<FuncId, u32> = HashMap::new();
@@ -2557,6 +2559,53 @@ fn emit_inst(
             b.local_get(get(*v));
             b.call(rt.print_str);
             b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::IoEprintStr(v) => {
+            b.local_get(get(*v));
+            b.call(rt.m19.eprint_str);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::FsReadBytes(path) => {
+            b.local_get(get(*path));
+            b.call(rt.m19.fs_read_bytes.unwrap());
+            b.local_set(dst);
+        }
+        InstKind::FsWriteBytes { path, data } => {
+            b.local_get(get(*path));
+            b.local_get(get(*data));
+            b.call(rt.m19.fs_write_bytes.unwrap());
+            b.local_set(dst);
+        }
+        InstKind::FsExists(path) => {
+            b.local_get(get(*path));
+            b.call(rt.m19.fs_exists.unwrap());
+            b.local_set(dst);
+        }
+        InstKind::IoReadLineBytes => {
+            b.call(rt.m19.io_read_line_bytes.unwrap());
+            b.local_set(dst);
+        }
+        InstKind::EnvArgs => {
+            b.call(rt.m19.env_args.unwrap());
+            b.local_set(dst);
+        }
+        InstKind::EnvVar(name) => {
+            b.local_get(get(*name));
+            b.call(rt.m19.env_var.unwrap());
+            b.local_set(dst);
+        }
+        InstKind::ProcessExit(code) => {
+            b.local_get(get(*code));
+            b.i32_wrap_i64();
+            b.call(rt.wasi_proc_exit);
+            b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::CryptoRandomBytes(len) => {
+            b.local_get(get(*len));
+            b.call(rt.m19.crypto_random_bytes.unwrap());
             b.local_set(dst);
         }
         InstKind::PrintInt(v) => {

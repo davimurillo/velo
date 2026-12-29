@@ -10,6 +10,14 @@
 
 ## `v0.4.0-dev` (En progreso en `feature/VELO-04`)
 
+### M19 — E/S Real OS/WASI (`std::fs`, `std::io`, `std::env`, `std::process`) y CSPRNG (`std::crypto`) bajo *Default Deny* (`VELO-SPEC-022`)
+- Se añadieron cinco módulos de biblioteca estándar embebidos en el compilador (`standard_library/core/{fs,io,env,process,crypto}.velo`): `std::fs` (`read_bytes`, `read_to_string`, `write_bytes`, `write_string`, `exists`), `std::io` (`eprint`, `read_line`), `std::env` (`args`, `var`), `std::process` (`exit`) y `std::crypto` (`random_bytes`, base CSPRNG para la capa poscuántica `std::crypto::pqc`).
+- Se impusieron efectos *Default Deny* en compilación en `compiler/effects` (`fs.read`, `fs.write`, `io.stderr`, `io.stdin`, `env.read`, `process.exit`, `crypto.random` → `E0501`, subsumibles por efectos padre `fs`/`io`/`env`/`process`/`crypto`) y `W0101` al ignorar `Result`.
+- Se implementó lowering modular WASI Preview 1 (`compiler/codegen/src/wasm_m19_runtime.rs`) emitiendo importaciones WASI adicionales (`fd_read`, `fd_close`, `fd_prestat_*`, `path_open`, `args_*`, `environ_*`, `random_get`) SOLO cuando el módulo las usa, preservando compatibilidad con entornos web/Node.js mínimos.
+- Se implementaron las funciones nativas `VELO_ABI_V0_4` (`runtime/ffi`) con cero crates de terceros, sandbox canónico anti-*path-traversal* para archivos y CSPRNG nativo del SO (`arc4random_buf` en macOS/BSD, `/dev/urandom` en Linux/Unix).
+- Se añadieron flags de capacidades *Default Deny* en `velo run` y `velo-driver` (`RunCapabilities`): `--allow-fs <dir>` (repetible), `--allow-env[=<KEY>]`, `--env <KEY=VAL>`, `--allow-random` y `-- <args...>`, denegando por defecto FS, entorno/argumentos y CSPRNG con `AbiStatus::PermissionDenied (14)` en ambos backends y ocultando variables internas `__VELO_*`.
+- Verificado con `AT-26a..d`, `examples/os_io_and_csprng.velo`, `velo fmt --check` sobre los 5 nuevos módulos `std::*` y paridad bit-a-bit WASM vs LLVM Nativo en `stdout`, `stderr` y código de salida en `O0` y `O1` (**123/123** pruebas del workspace en verde, 0 advertencias de Clippy).
+
 ### M18 — Heap Controlado (`Box<T>`), ADTs Recursivos Seguros, Slices Mutables `&mut [T]` y `HashSet<T>` Determinista (`VELO-SPEC-021`)
 - Se añadió asignación controlada en heap con propiedad única **`Box<T>`** (`Box::new`, `.as_ref()`, `.as_mut()`, `.set()`, `.into_inner()`, `*b` sobre tipos `Copy`) en tipos, resolver, monomorfizador, semántica, VELO IR + verificador, WASM (puntero de 4 bytes en memoria lineal) y LLVM Nativo (`ptr` de 8 bytes vía `velo_abi_v0_3_alloc`).
 - Se habilitaron `enum` AST recursivos seguros (ej. `enum Expr { Lit(Decimal), Add(Box<Expr>, Box<Expr>) }`) y listas enlazadas `struct` (`Option<Box<Node>>`) manteniendo `E0311` sobre recursión inline directa y `E0312` sobre `Box<&T>`; se añadió soporte transparente de receptores `&T`/`&mut T` en IR para que `b.as_mut().method()` mute structs en heap in-place.

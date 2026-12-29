@@ -5,7 +5,10 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use std::io::{self, Write};
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process;
 use std::slice;
 use velo_rt_abi::{AbiStatus, VELO_ABI_VERSION};
@@ -1135,4 +1138,435 @@ pub unsafe extern "C" fn velo_abi_v0_4_str_byte_at(
         *out_byte = bytes[idx as usize];
     }
     1
+}
+
+// ============================================================================
+// VELO_ABI_V0_4: Real OS I/O, Env, Process & OS CSPRNG under Default Deny (M19)
+// ============================================================================
+
+const MAX_RANDOM_BYTES: usize = 64 * 1024 * 1024;
+
+fn sandbox_active() -> bool {
+    std::env::var_os("__VELO_SANDBOX").as_deref() == Some(OsStr::new("1"))
+}
+
+fn map_io_err(err: &io::Error) -> AbiStatus {
+    match err.kind() {
+        io::ErrorKind::NotFound => AbiStatus::NotFound,
+        io::ErrorKind::PermissionDenied => AbiStatus::PermissionDenied,
+        _ => AbiStatus::IoError,
+    }
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn canonicalize_with_tail(abs: &Path) -> Result<PathBuf, AbiStatus> {
+    let norm = normalize_lexical(abs);
+    if let Ok(c) = fs::canonicalize(&norm) {
+        return Ok(c);
+    }
+    let mut cur = norm.as_path();
+    let mut tail = Vec::new();
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        match cur.parent() {
+            Some(p) => {
+                cur = p;
+                if let Ok(mut base) = fs::canonicalize(cur) {
+                    for seg in tail.into_iter().rev() {
+                        base.push(seg);
+                    }
+                    return Ok(base);
+                }
+            }
+            None => break,
+        }
+    }
+    Err(AbiStatus::PermissionDenied)
+}
+
+fn check_fs_path(raw: &str) -> Result<PathBuf, AbiStatus> {
+    if raw.is_empty() || raw.as_bytes().contains(&0) {
+        return Err(AbiStatus::IoError);
+    }
+    let p = Path::new(raw);
+    if !sandbox_active() {
+        return Ok(p.to_path_buf());
+    }
+    let Some(allow_raw) = std::env::var_os("__VELO_ALLOW_FS") else {
+        return Err(AbiStatus::PermissionDenied);
+    };
+    let allow_str = allow_raw.to_string_lossy();
+    let mut allowed_dirs: Vec<PathBuf> = Vec::new();
+    for entry in allow_str.split('\x1f') {
+        if !entry.is_empty()
+            && let Ok(c) = fs::canonicalize(entry)
+        {
+            allowed_dirs.push(c);
+        }
+    }
+    if allowed_dirs.is_empty() {
+        return Err(AbiStatus::PermissionDenied);
+    }
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        let cwd = std::env::current_dir().map_err(|_| AbiStatus::IoError)?;
+        cwd.join(p)
+    };
+    let resolved = canonicalize_with_tail(&abs)?;
+    if allowed_dirs.iter().any(|dir| resolved.starts_with(dir)) {
+        Ok(resolved)
+    } else {
+        Err(AbiStatus::PermissionDenied)
+    }
+}
+
+fn check_env_sandbox() -> Result<(), AbiStatus> {
+    if sandbox_active()
+        && std::env::var_os("__VELO_ALLOW_ENV").as_deref() != Some(OsStr::new("1"))
+    {
+        return Err(AbiStatus::PermissionDenied);
+    }
+    Ok(())
+}
+
+fn check_random_sandbox() -> Result<(), AbiStatus> {
+    if sandbox_active()
+        && std::env::var_os("__VELO_ALLOW_RANDOM").as_deref() != Some(OsStr::new("1"))
+    {
+        return Err(AbiStatus::PermissionDenied);
+    }
+    Ok(())
+}
+
+fn bytes_to_abi_vec(data: &[u8]) -> *mut AbiVec {
+    let cap = (data.len().max(4)) as i64;
+    let vec_ptr = velo_abi_v0_2_vec_new(1, cap);
+    if !data.is_empty() {
+        let vec_ref = unsafe { &mut *vec_ptr };
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), vec_ref.data, data.len());
+        }
+        vec_ref.len = data.len() as i64;
+    }
+    vec_ptr
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_fs_read_bytes(
+    p: *const u8,
+    l: u64,
+    out_vec: *mut *mut AbiVec,
+) -> u32 {
+    let raw = unsafe { raw_bytes(p, l) };
+    let Ok(path_str) = std::str::from_utf8(raw) else {
+        unsafe {
+            *out_vec = std::ptr::null_mut();
+        }
+        return AbiStatus::InvalidUtf8 as u32;
+    };
+    let path = match check_fs_path(path_str) {
+        Ok(p) => p,
+        Err(st) => {
+            unsafe {
+                *out_vec = std::ptr::null_mut();
+            }
+            return st as u32;
+        }
+    };
+    match fs::read(&path) {
+        Ok(bytes) => {
+            unsafe {
+                *out_vec = bytes_to_abi_vec(&bytes);
+            }
+            AbiStatus::Ok as u32
+        }
+        Err(e) => {
+            unsafe {
+                *out_vec = std::ptr::null_mut();
+            }
+            map_io_err(&e) as u32
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_fs_write_bytes(
+    pp: *const u8,
+    pl: u64,
+    dp: *const u8,
+    dl: i64,
+) -> u32 {
+    let raw_path = unsafe { raw_bytes(pp, pl) };
+    let Ok(path_str) = std::str::from_utf8(raw_path) else {
+        return AbiStatus::InvalidUtf8 as u32;
+    };
+    let path = match check_fs_path(path_str) {
+        Ok(p) => p,
+        Err(st) => return st as u32,
+    };
+    let data = if dl <= 0 || dp.is_null() {
+        &[][..]
+    } else {
+        unsafe { slice::from_raw_parts(dp, dl as usize) }
+    };
+    match fs::write(&path, data) {
+        Ok(()) => AbiStatus::Ok as u32,
+        Err(e) => map_io_err(&e) as u32,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_fs_exists(
+    p: *const u8,
+    l: u64,
+    out_bool: *mut i32,
+) -> u32 {
+    let raw = unsafe { raw_bytes(p, l) };
+    let Ok(path_str) = std::str::from_utf8(raw) else {
+        unsafe {
+            *out_bool = 0;
+        }
+        return AbiStatus::InvalidUtf8 as u32;
+    };
+    let path = match check_fs_path(path_str) {
+        Ok(p) => p,
+        Err(st) => {
+            unsafe {
+                *out_bool = 0;
+            }
+            return st as u32;
+        }
+    };
+    match fs::metadata(&path) {
+        Ok(_) => {
+            unsafe {
+                *out_bool = 1;
+            }
+            AbiStatus::Ok as u32
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            unsafe {
+                *out_bool = 0;
+            }
+            AbiStatus::Ok as u32
+        }
+        Err(e) => {
+            unsafe {
+                *out_bool = 0;
+            }
+            map_io_err(&e) as u32
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_io_eprint_str(p: *const u8, l: u64) {
+    let bytes = unsafe { raw_bytes(p, l) };
+    let mut stderr = io::stderr().lock();
+    let _ = stderr.write_all(bytes);
+    let _ = stderr.write_all(b"\n");
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_io_read_line_bytes(out_vec: *mut *mut AbiVec) -> u32 {
+    let mut stdin = io::stdin().lock();
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        match stdin.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                if byte[0] == b'\n' {
+                    break;
+                }
+                buf.push(byte[0]);
+            }
+            Err(e) => {
+                unsafe {
+                    *out_vec = std::ptr::null_mut();
+                }
+                return map_io_err(&e) as u32;
+            }
+        }
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    unsafe {
+        *out_vec = bytes_to_abi_vec(&buf);
+    }
+    AbiStatus::Ok as u32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_env_args(out_vec: *mut *mut AbiVec) -> u32 {
+    if let Err(st) = check_env_sandbox() {
+        unsafe {
+            *out_vec = std::ptr::null_mut();
+        }
+        return st as u32;
+    }
+    let vec_ptr = velo_abi_v0_2_vec_new(std::mem::size_of::<AbiStr>() as i64, 4);
+    for arg in std::env::args_os().skip(1) {
+        let Some(s) = arg.to_str() else {
+            unsafe {
+                *out_vec = std::ptr::null_mut();
+            }
+            return AbiStatus::InvalidUtf8 as u32;
+        };
+        let abi_s = leak_abi_str(s.as_bytes().to_vec());
+        unsafe {
+            velo_abi_v0_2_vec_push(vec_ptr, (&abi_s as *const AbiStr).cast::<u8>());
+        }
+    }
+    unsafe {
+        *out_vec = vec_ptr;
+    }
+    AbiStatus::Ok as u32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_env_var(
+    p: *const u8,
+    l: u64,
+    out_str: *mut AbiStr,
+) -> u32 {
+    if let Err(st) = check_env_sandbox() {
+        unsafe {
+            *out_str = AbiStr {
+                ptr: std::ptr::null(),
+                len: 0,
+            };
+        }
+        return st as u32;
+    }
+    let raw = unsafe { raw_bytes(p, l) };
+    let Ok(name) = std::str::from_utf8(raw) else {
+        unsafe {
+            *out_str = AbiStr {
+                ptr: std::ptr::null(),
+                len: 0,
+            };
+        }
+        return AbiStatus::InvalidUtf8 as u32;
+    };
+    if name.starts_with("__VELO_") {
+        unsafe {
+            *out_str = AbiStr {
+                ptr: std::ptr::null(),
+                len: 0,
+            };
+        }
+        return AbiStatus::NotFound as u32;
+    }
+    match std::env::var(name) {
+        Ok(val) => {
+            unsafe {
+                *out_str = leak_abi_str(val.into_bytes());
+            }
+            AbiStatus::Ok as u32
+        }
+        Err(std::env::VarError::NotPresent) => {
+            unsafe {
+                *out_str = AbiStr {
+                    ptr: std::ptr::null(),
+                    len: 0,
+                };
+            }
+            AbiStatus::NotFound as u32
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            unsafe {
+                *out_str = AbiStr {
+                    ptr: std::ptr::null(),
+                    len: 0,
+                };
+            }
+            AbiStatus::InvalidUtf8 as u32
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn velo_abi_v0_4_process_exit(code: i32) -> ! {
+    process::exit(code);
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+fn fill_os_random(buf: &mut [u8]) -> Result<(), AbiStatus> {
+    unsafe extern "C" {
+        fn arc4random_buf(buf: *mut u8, nbytes: usize);
+    }
+    if !buf.is_empty() {
+        unsafe {
+            arc4random_buf(buf.as_mut_ptr(), buf.len());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+)))]
+fn fill_os_random(buf: &mut [u8]) -> Result<(), AbiStatus> {
+    if buf.is_empty() {
+        return Ok(());
+    }
+    let mut f = fs::File::open("/dev/urandom").map_err(|e| map_io_err(&e))?;
+    f.read_exact(buf).map_err(|e| map_io_err(&e))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_4_crypto_random_bytes(
+    len: i64,
+    out_vec: *mut *mut AbiVec,
+) -> u32 {
+    if len < 0 || (len as usize) > MAX_RANDOM_BYTES {
+        unsafe {
+            *out_vec = std::ptr::null_mut();
+        }
+        return AbiStatus::InvalidFormat as u32;
+    }
+    if let Err(st) = check_random_sandbox() {
+        unsafe {
+            *out_vec = std::ptr::null_mut();
+        }
+        return st as u32;
+    }
+    let n = len as usize;
+    let mut buf = vec![0u8; n];
+    if let Err(st) = fill_os_random(&mut buf) {
+        unsafe {
+            *out_vec = std::ptr::null_mut();
+        }
+        return st as u32;
+    }
+    unsafe {
+        *out_vec = bytes_to_abi_vec(&buf);
+    }
+    AbiStatus::Ok as u32
 }

@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use velo_diagnostics::DiagnosticPolicy;
 use velo_driver::{
-    CompileOptions, CompileTarget, DiagnosticFormat, Profile, check_file, compile_file,
-    emit_c_header, emit_web_bindings, find_clang, find_native_runtime_lib, find_wasmtime,
-    link_llvm_ir_to_native_with_links, run_velo_tests_file, run_wasm_sandboxed,
+    CompileOptions, CompileTarget, DiagnosticFormat, Profile, RunCapabilities, check_file,
+    compile_file, emit_c_header, emit_web_bindings, find_clang, find_native_runtime_lib,
+    find_wasmtime, link_llvm_ir_to_native_with_links, run_native_with_caps, run_velo_tests_file,
+    run_wasm_with_caps,
 };
 use velo_fmt::format_source;
 use velo_optimizer::OptLevel;
@@ -85,6 +86,10 @@ fn print_usage() {
          \t--opt-level <0|1>            Optimization level (default: 1)\n\
          \t--deny unused-result         Elevate W0101 unused Result warnings to errors\n\
          \t--deny warnings              Elevate all warnings to errors\n\
+         \t--allow-fs <dir>             Grant sandboxed FS access to <dir> during `velo run` (repeatable)\n\
+         \t--allow-env[=<KEY>]          Grant sandboxed env/args access during `velo run`\n\
+         \t--env <KEY=VAL>              Pass an explicit env var into `velo run` (enables env)\n\
+         \t--allow-random               Grant OS/WASI CSPRNG access during `velo run`\n\
          \t--format <text|json>         Diagnostic output format (default: text)\n\
          \t--check                      Check formatting without writing (`fmt`)",
         env!("CARGO_PKG_VERSION")
@@ -209,6 +214,7 @@ struct ParsedArgs {
     check_only: bool,
     format: DiagnosticFormat,
     options: CompileOptions,
+    caps: RunCapabilities,
 }
 
 fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
@@ -237,10 +243,48 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut emit_llvm = false;
     let mut check_only = false;
     let mut format = DiagnosticFormat::Text;
+    let mut caps = RunCapabilities::default();
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--" => {
+                caps.program_args.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            "--allow-fs" => {
+                i += 1;
+                let dir = args.get(i).ok_or("missing directory after `--allow-fs`")?;
+                caps.allow_fs.push(PathBuf::from(dir));
+            }
+            arg if arg.starts_with("--allow-fs=") => {
+                let dir = &arg["--allow-fs=".len()..];
+                if dir.is_empty() {
+                    return Err("empty directory in `--allow-fs=`".to_string());
+                }
+                caps.allow_fs.push(PathBuf::from(dir));
+            }
+            "--allow-env" => {
+                caps.allow_env_all = true;
+            }
+            arg if arg.starts_with("--allow-env=") => {
+                let key = &arg["--allow-env=".len()..];
+                if key.is_empty() {
+                    return Err("empty key in `--allow-env=`".to_string());
+                }
+                caps.allow_env_keys.push(key.to_string());
+            }
+            "--env" => {
+                i += 1;
+                let kv = args.get(i).ok_or("missing `KEY=VAL` after `--env`")?;
+                let (k, v) = kv
+                    .split_once('=')
+                    .ok_or_else(|| format!("expected `KEY=VAL` after `--env`, found `{kv}`"))?;
+                caps.env_vars.push((k.to_string(), v.to_string()));
+            }
+            "--allow-random" => {
+                caps.allow_random = true;
+            }
             "-o" => {
                 i += 1;
                 let path = args.get(i).ok_or("missing path after `-o`")?;
@@ -354,6 +398,7 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
         check_only,
         format,
         options,
+        caps,
     })
 }
 
@@ -591,7 +636,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
                 eprintln!("error: cannot write temporary wasm module: {e}");
                 return ExitCode::from(1);
             }
-            let exec_res = run_wasm_sandboxed(&tmp_path);
+            let exec_res = run_wasm_with_caps(&tmp_path, &parsed.caps);
             let _ = fs::remove_file(&tmp_path);
             forward_output(exec_res)
         }
@@ -609,9 +654,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
                 eprintln!("error: {e}");
                 return ExitCode::from(1);
             }
-            let exec_res = Command::new(&tmp_bin)
-                .output()
-                .map_err(|e| format!("failed to execute native binary: {e}"));
+            let exec_res = run_native_with_caps(&tmp_bin, &parsed.caps);
             let _ = fs::remove_file(&tmp_bin);
             forward_output(exec_res)
         }

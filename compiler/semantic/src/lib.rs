@@ -2235,6 +2235,134 @@ impl<'a> Checker<'a> {
                         }
                         return Type::Unit;
                     }
+                    "__velo_fs_read_bytes" => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let pt = self.check_expr(&args[0], Some(&Type::String));
+                            self.require_same_type(&Type::String, &pt, args[0].span, "`__velo_fs_read_bytes` path");
+                        }
+                        return Type::Result(
+                            Box::new(Type::Vec(Box::new(Type::Int(IntType::U8)))),
+                            Box::new(Type::Error),
+                        );
+                    }
+                    "__velo_fs_write_bytes" => {
+                        let expected_slice = Type::Slice(Box::new(Type::Int(IntType::U8)));
+                        if args.len() != 2 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 2 arguments, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let pt = self.check_expr(&args[0], Some(&Type::String));
+                            self.require_same_type(&Type::String, &pt, args[0].span, "`__velo_fs_write_bytes` path");
+                            let dt = self.check_expr(&args[1], Some(&expected_slice));
+                            self.require_same_type(&expected_slice, &dt, args[1].span, "`__velo_fs_write_bytes` data");
+                        }
+                        return Type::Result(Box::new(Type::Unit), Box::new(Type::Error));
+                    }
+                    "__velo_fs_exists" => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let pt = self.check_expr(&args[0], Some(&Type::String));
+                            self.require_same_type(&Type::String, &pt, args[0].span, "`__velo_fs_exists` path");
+                        }
+                        return Type::Result(Box::new(Type::Bool), Box::new(Type::Error));
+                    }
+                    "__velo_io_eprint" => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let mt = self.check_expr(&args[0], Some(&Type::String));
+                            self.require_same_type(&Type::String, &mt, args[0].span, "`__velo_io_eprint` message");
+                        }
+                        return Type::Unit;
+                    }
+                    "__velo_io_read_line_bytes" => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 0 arguments, found {}", args.len()),
+                                span,
+                            ));
+                        }
+                        return Type::Result(
+                            Box::new(Type::Vec(Box::new(Type::Int(IntType::U8)))),
+                            Box::new(Type::Error),
+                        );
+                    }
+                    "__velo_env_args" => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 0 arguments, found {}", args.len()),
+                                span,
+                            ));
+                        }
+                        return Type::Result(
+                            Box::new(Type::Vec(Box::new(Type::String))),
+                            Box::new(Type::Error),
+                        );
+                    }
+                    "__velo_env_var" => {
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let nt = self.check_expr(&args[0], Some(&Type::String));
+                            self.require_same_type(&Type::String, &nt, args[0].span, "`__velo_env_var` name");
+                        }
+                        return Type::Result(Box::new(Type::String), Box::new(Type::Error));
+                    }
+                    "__velo_process_exit" => {
+                        let i32_ty = Type::Int(IntType::I32);
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let ct = self.check_expr(&args[0], Some(&i32_ty));
+                            self.require_same_type(&i32_ty, &ct, args[0].span, "`__velo_process_exit` code");
+                        }
+                        return Type::Unit;
+                    }
+                    "__velo_crypto_random_bytes" => {
+                        let i64_ty = Type::Int(IntType::I64);
+                        if args.len() != 1 {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 1 argument, found {}", args.len()),
+                                span,
+                            ));
+                        } else {
+                            let lt = self.check_expr(&args[0], Some(&i64_ty));
+                            self.require_same_type(&i64_ty, &lt, args[0].span, "`__velo_crypto_random_bytes` len");
+                        }
+                        return Type::Result(
+                            Box::new(Type::Vec(Box::new(Type::Int(IntType::U8)))),
+                            Box::new(Type::Error),
+                        );
+                    }
                     "Ok" => {
                         if args.len() != 1 {
                             self.diags.push(Diagnostic::error(

@@ -1,0 +1,31 @@
+/// VELO Standard Library — `std::fs` (`VELO-SPEC-022`, M19)
+///
+/// Filesystem operations under strict Default-Deny effects (`fs.read`, `fs.write`)
+/// and runtime sandbox capabilities (`--allow-fs <dir>`).
+
+/// Reads the raw bytes of a file. Requires `effects [fs.read]`.
+pub fn read_bytes(path: String) -> Result<Bytes, Error> effects [fs.read] {
+    return __velo_fs_read_bytes(path)
+}
+
+/// Reads a file as strict RFC 3629 UTF-8 text (`AbiStatus::InvalidUtf8 = 17` on invalid bytes).
+pub fn read_to_string(path: String) -> Result<String, Error> effects [fs.read] {
+    let raw = __velo_fs_read_bytes(path)?
+    return String::from_utf8(raw)
+}
+
+/// Creates or truncates a file and writes a byte slice to it. Requires `effects [fs.write]`.
+pub fn write_bytes(path: String, data: &[UInt8]) -> Result<Unit, Error> effects [fs.write] {
+    return __velo_fs_write_bytes(path, data)
+}
+
+/// Creates or truncates a file and writes UTF-8 text to it. Requires `effects [fs.write]`.
+pub fn write_string(path: String, content: String) -> Result<Unit, Error> effects [fs.write] {
+    let raw = content.as_bytes()
+    return __velo_fs_write_bytes(path, raw.as_slice())
+}
+
+/// Checks whether a file exists (`Ok(true)` / `Ok(false)`), or returns `Err(PermissionDenied = 14)` when denied.
+pub fn exists(path: String) -> Result<Bool, Error> effects [fs.read] {
+    return __velo_fs_exists(path)
+}

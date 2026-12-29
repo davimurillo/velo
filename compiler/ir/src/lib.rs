@@ -841,6 +841,18 @@ pub enum InstKind {
     PrintInt(ValueId),
     PrintDec(ValueId),
     PrintBool(ValueId),
+    FsReadBytes(ValueId),
+    FsWriteBytes {
+        path: ValueId,
+        data: ValueId,
+    },
+    FsExists(ValueId),
+    IoEprintStr(ValueId),
+    IoReadLineBytes,
+    EnvArgs,
+    EnvVar(ValueId),
+    ProcessExit(ValueId),
+    CryptoRandomBytes(ValueId),
     Assert {
         cond: ValueId,
         msg: Option<StringId>,
@@ -2122,6 +2134,56 @@ impl<'a> FnLowerer<'a> {
                                     }
                                     _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                                 };
+                            }
+                            "__velo_fs_read_bytes" => {
+                                return self.emit(
+                                    ir_ty,
+                                    InstKind::FsReadBytes(arg_vals[0]),
+                                    expr.span,
+                                );
+                            }
+                            "__velo_fs_write_bytes" => {
+                                return self.emit(
+                                    ir_ty,
+                                    InstKind::FsWriteBytes {
+                                        path: arg_vals[0],
+                                        data: arg_vals[1],
+                                    },
+                                    expr.span,
+                                );
+                            }
+                            "__velo_fs_exists" => {
+                                return self.emit(ir_ty, InstKind::FsExists(arg_vals[0]), expr.span);
+                            }
+                            "__velo_io_eprint" => {
+                                return self.emit(
+                                    IrType::Unit,
+                                    InstKind::IoEprintStr(arg_vals[0]),
+                                    expr.span,
+                                );
+                            }
+                            "__velo_io_read_line_bytes" => {
+                                return self.emit(ir_ty, InstKind::IoReadLineBytes, expr.span);
+                            }
+                            "__velo_env_args" => {
+                                return self.emit(ir_ty, InstKind::EnvArgs, expr.span);
+                            }
+                            "__velo_env_var" => {
+                                return self.emit(ir_ty, InstKind::EnvVar(arg_vals[0]), expr.span);
+                            }
+                            "__velo_process_exit" => {
+                                return self.emit(
+                                    IrType::Unit,
+                                    InstKind::ProcessExit(arg_vals[0]),
+                                    expr.span,
+                                );
+                            }
+                            "__velo_crypto_random_bytes" => {
+                                return self.emit(
+                                    ir_ty,
+                                    InstKind::CryptoRandomBytes(arg_vals[0]),
+                                    expr.span,
+                                );
                             }
                             "Ok" => {
                                 return self.emit(ir_ty, InstKind::MakeOk(arg_vals[0]), expr.span);
@@ -6509,6 +6571,54 @@ fn verify_inst(
                 errors.push(IrVerifyError {
                     function: func.name.clone(),
                     message: format!("error_code expected `err`, found `{vt}`"),
+                });
+            }
+        }
+        InstKind::FsReadBytes(p) | InstKind::FsExists(p) | InstKind::EnvVar(p) | InstKind::IoEprintStr(p) => {
+            if let Some(pt) = require_val(func, *p, val_types, errors)
+                && *pt != IrType::String
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("os/io op expected `str`, found `{pt}`"),
+                });
+            }
+        }
+        InstKind::FsWriteBytes { path, data } => {
+            if let Some(pt) = require_val(func, *path, val_types, errors)
+                && *pt != IrType::String
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("fs_write_bytes path must be `str`, found `{pt}`"),
+                });
+            }
+            if let Some(dt) = require_val(func, *data, val_types, errors)
+                && *dt != IrType::Slice(Box::new(IrType::U8))
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("fs_write_bytes data must be `slice<u8>`, found `{dt}`"),
+                });
+            }
+        }
+        InstKind::ProcessExit(code) => {
+            if let Some(ct) = require_val(func, *code, val_types, errors)
+                && *ct != IrType::I32
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("process_exit code must be `i32`, found `{ct}`"),
+                });
+            }
+        }
+        InstKind::CryptoRandomBytes(len) => {
+            if let Some(lt) = require_val(func, *len, val_types, errors)
+                && *lt != IrType::I64
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("crypto_random_bytes len must be `i64`, found `{lt}`"),
                 });
             }
         }

@@ -1,0 +1,8 @@
+/// VELO Standard Library — `std::process` (`VELO-SPEC-022`, M19)
+///
+/// Controlled process termination under Default-Deny effect `process.exit`.
+
+/// Terminates the current process immediately with the given exit status code.
+pub fn exit(code: Int32) -> Unit effects [process.exit] {
+    __velo_process_exit(code)
+}

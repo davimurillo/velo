@@ -16,6 +16,11 @@ const STD_MATH_SRC: &str = include_str!("../../../standard_library/core/math.vel
 const STD_FINANCE_SRC: &str = include_str!("../../../standard_library/core/finance.velo");
 const STD_TEXT_SRC: &str = include_str!("../../../standard_library/core/text.velo");
 const STD_HASH_SRC: &str = include_str!("../../../standard_library/core/hash.velo");
+const STD_FS_SRC: &str = include_str!("../../../standard_library/core/fs.velo");
+const STD_IO_SRC: &str = include_str!("../../../standard_library/core/io.velo");
+const STD_ENV_SRC: &str = include_str!("../../../standard_library/core/env.velo");
+const STD_PROCESS_SRC: &str = include_str!("../../../standard_library/core/process.velo");
+const STD_CRYPTO_SRC: &str = include_str!("../../../standard_library/core/crypto.velo");
 
 #[derive(Debug, Clone)]
 struct ExportedSymbol {
@@ -223,6 +228,31 @@ impl<'a> ModuleLoader<'a> {
                 ["std", "hash"] => Some((
                     "standard_library/core/hash.velo".to_string(),
                     STD_HASH_SRC.to_string(),
+                    None,
+                )),
+                ["std", "fs"] => Some((
+                    "standard_library/core/fs.velo".to_string(),
+                    STD_FS_SRC.to_string(),
+                    None,
+                )),
+                ["std", "io"] => Some((
+                    "standard_library/core/io.velo".to_string(),
+                    STD_IO_SRC.to_string(),
+                    None,
+                )),
+                ["std", "env"] => Some((
+                    "standard_library/core/env.velo".to_string(),
+                    STD_ENV_SRC.to_string(),
+                    None,
+                )),
+                ["std", "process"] => Some((
+                    "standard_library/core/process.velo".to_string(),
+                    STD_PROCESS_SRC.to_string(),
+                    None,
+                )),
+                ["std", "crypto"] => Some((
+                    "standard_library/core/crypto.velo".to_string(),
+                    STD_CRYPTO_SRC.to_string(),
                     None,
                 )),
                 _ => None,

@@ -1,0 +1,64 @@
+// VELO M19 Reference Example (`VELO-SPEC-022`):
+// Real OS/WASI I/O (`std::fs`, `std::io`, `std::env`) and OS CSPRNG (`std::crypto`)
+// under strict Default-Deny effects and runtime capabilities.
+//
+// Run under Default Deny (all host FS/Env/CSPRNG calls return `PermissionDenied = 14`):
+//   velo run examples/os_io_and_csprng.velo
+//
+// Run with explicit capabilities granted:
+//   velo run --allow-fs /tmp --env VELO_APP=vault --allow-random examples/os_io_and_csprng.velo -- /tmp/velo_m19_demo.txt
+
+import std::fs { write_string, read_to_string, exists }
+import std::io { eprint }
+import std::env { args, var }
+import std::crypto { random_bytes }
+import std::hash { sha256_bytes, bytes_to_hex }
+
+fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.write, env.read, crypto.random] {
+    eprint("velo m19: os io & csprng check")
+
+    let env_res = var("VELO_APP")
+    let app_label = match env_res {
+        Ok(v) => v,
+        Err(e) => {
+            assert(e.code() == 14 || e.code() == 13)
+            "sandbox_default_deny"
+        },
+    }
+    print(app_label)
+
+    let args_res = args()
+    match args_res {
+        Ok(cli_args) => {
+            if cli_args.len() > 0 {
+                let target_path = cli_args[0]
+                write_string(target_path + "", "VELO exact 0.1+0.2=0.3")?
+                assert(exists(target_path + "")?)
+                let content = read_to_string(target_path)?
+                assert(content == "VELO exact 0.1+0.2=0.3")
+                print(content)
+            }
+        },
+        Err(e) => {
+            assert(e.code() == 14)
+        },
+    }
+
+    let seed_res = random_bytes(32)
+    match seed_res {
+        Ok(seed) => {
+            assert(seed.len() == 32)
+            let digest = sha256_bytes(seed.as_slice())
+            assert(digest.len() == 32)
+            let hex = bytes_to_hex(digest.as_slice())
+            assert(hex.len() == 64)
+            print("csprng:ok")
+        },
+        Err(e) => {
+            assert(e.code() == 14)
+            print("csprng:denied")
+        },
+    }
+
+    return Ok(())
+}

@@ -1,0 +1,16 @@
+/// VELO Standard Library — `std::io` (`VELO-SPEC-022`, M19)
+///
+/// Standard error (`stderr`) and standard input (`stdin`) operations under
+/// Default-Deny effects (`io.stderr`, `io.stdin`).
+
+/// Writes a UTF-8 message followed by a newline to standard error (`fd = 2`).
+pub fn eprint(msg: String) -> Unit effects [io.stderr] {
+    __velo_io_eprint(msg)
+}
+
+/// Reads a single line from standard input (`fd = 0`), stripping trailing `\r\n` or `\n`
+/// and validating strict RFC 3629 UTF-8 (`AbiStatus::InvalidUtf8 = 17`).
+pub fn read_line() -> Result<String, Error> effects [io.stdin] {
+    let raw = __velo_io_read_line_bytes()?
+    return String::from_utf8(raw)
+}

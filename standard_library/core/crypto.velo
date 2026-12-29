@@ -1,0 +1,11 @@
+/// VELO Standard Library — `std::crypto` (`VELO-SPEC-022`, M19)
+///
+/// Operating-system and WASI cryptographically secure random byte generation (CSPRNG)
+/// under Default-Deny effect `crypto.random` and `--allow-random` capability flag.
+/// Foundation for post-quantum cryptography (`std::crypto::pqc`: ML-KEM / ML-DSA).
+
+/// Generates `len` cryptographically secure random bytes from the host OS / WASI CSPRNG.
+/// Returns `Err(InvalidFormat = 5)` if `len < 0` or `Err(PermissionDenied = 14)` if denied.
+pub fn random_bytes(len: Int64) -> Result<Bytes, Error> effects [crypto.random] {
+    return __velo_crypto_random_bytes(len)
+}
