@@ -8,7 +8,12 @@
 
 ---
 
-## `v0.4.0-dev` (In Progress on `feature/VELO-04`)
+## `v0.4.0` (Verified — Milestones M17–M21)
+
+### M21 — Self-Hosting Readiness Proof, `v0.4.0` Benchmarks & `v0.4.0` Release (`VELO-SPEC-024`)
+- Built a complete pure-VELO mini-compiler & exact-Decimal expression interpreter (`examples/self_host_mini_compiler.velo`) combining all `v0.4.0` capabilities: `std::fs::read_to_string` under `--allow-fs` (with Default-Deny fallback), pure-VELO `std::hash::sha256_hex`, data-oriented UTF-8 `Bytes` lexer, recursive-descent `impl Parser` producing `Box<Expr>` ASTs, `HashSet`/`HashMap` symbol resolution, exact 128-bit base-10 evaluation, and `Arena::reset_zeroize()` + `std::crypto::ct_eq`.
+- Bumped workspace & CLI version to **`0.4.0`** (`VELO_ABI_V0_4` `0x0000_0400`), updated `benchmarks/run_benchmarks.py`, and published fresh reproducible `v0.4.0` benchmarks (`benchmarks/RESULTS.md` & `benchmarks/RESULTS.es.md`: #1 overall `6.14 ms` native `/ 3 HALF_EVEN`, `7.62 ms` native decimal ledger, `82.73 ms` native `Int64` loop tied with C/Rust).
+- Verified with `AT-28a..c` (WASM vs LLVM Native `O0`/`O1` parity, pure-VELO error diagnostics, `velo --version`/`doctor` `0.4.0`, `velo fmt --check`, and `velo doc` covering all 9 `standard_library/core` modules) and synchronized all bilingual `EN` + `ES` documentation (**130/130** workspace tests passing, 0 Clippy warnings).
 
 ### M20 — `VELO SYSTEMS` Profile (`unsafe`, `*const T`/`*mut T`, `Arena`) & Cryptographic Primitives (`zeroize`, `ct_*`) (`VELO-SPEC-023`)
 - Added explicit `unsafe { ... }` blocks (statement & value-producing expression) across AST, parser, module linker, monomorphizer, resolver, semantic checker, VELO IR (`InstKind::UnsafeEffectBarrier`), and `compiler/effects` — strictly requiring `effects [sys.unsafe]` (`E0501`) and `--profile systems` (`E0502`).

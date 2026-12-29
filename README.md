@@ -6,13 +6,13 @@
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
-> **Status:** `v0.3.0` Verified · `v0.4.0-dev` in progress (`M17–M20` `VERIFIED` · `M21` planned) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Status:** `v0.4.0` Verified (Milestones `M0–M21` `VERIFIED`) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** is an independent, general-purpose, memory-safe, deterministic programming language with a **native 128-bit base-10 financial decimal engine** built directly into its compiler, Intermediate Representation (`VELO IR`), and modular runtime (`VELO_ABI_V0_4`).
 
 ---
 
-## Verified Capabilities (`v0.3.0` → `v0.4.0-dev` M20)
+## Verified Capabilities (`v0.4.0`)
 
 - **Native Financial Decimal Engine (`#![no_std]`, zero `Float64`):**
   - Exact base-10 literals by default (`0.1 + 0.2 == 0.3` at compile time and runtime).
@@ -65,11 +65,13 @@
   - Explicit auditable `unsafe { ... }` blocks (statement & expression) gated strictly to `effects [sys.unsafe]` (`E0501`) and `--profile systems` (`E0502`), plus raw pointers `*const T` / `*mut T` (`Ptr::null`, `as_ptr`, `as_mut_ptr`, `is_null`, `as_const`, and `unsafe`-only `read`/`write`/`offset`/`add`/`sub` → `E0503` outside `unsafe`).
   - Explicit deterministic **`Arena`** bump allocator (`Arena::new`, `.capacity()`, `.used()`, `.remaining()`, `.alloc_bytes(size, align) -> Result<&mut [UInt8], Error>`, `.alloc_raw(size, align)`, O(1) `.reset()` & `.reset_zeroize()`) protected by CFG/NLL borrow provenance (`E0403` on reset while live, `E0404` on dangling return, `AbiStatus::OutOfMemory = 15`).
   - Cryptographic memory & constant-time primitives in [`std::crypto`](standard_library/core/crypto.velo): volatile `zeroize(&mut [UInt8])` (resistant to LLVM `-O1`/`-O2` DSE), branchless `ct_eq(&[UInt8], &[UInt8])`, and `ct_select_u8` / `ct_select_i16` / `ct_select_u32` preparing the post-quantum `std::crypto::pqc` engine.
+- **Self-Hosting Readiness Proof (`M21`, `VELO-SPEC-024`):**
+  - Complete pure-VELO mini-compiler & exact-Decimal expression interpreter ([`examples/self_host_mini_compiler.velo`](examples/self_host_mini_compiler.velo)) reading source files via `std::fs` under Default Deny, fingerprinting with pure-VELO `std::hash::sha256_hex`, lexing raw UTF-8 `Bytes`, building recursive `Box<Expr>` ASTs with `impl Parser`, resolving symbols via `HashSet`/`HashMap`, evaluating exact 128-bit base-10 decimals, and wiping scratch memory with `Arena::reset_zeroize()`.
 - **Integrated Toolchain (`velo`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [path] [-o <out.md>]`** (extracts `///` doc comments, `#[repr(C)]`, generics/bounds, variants, `extern "C"`, `impl` methods, and `effects`), `lock [--check]`, and `doctor`.
 - **Dual Official Backends with Bit-for-Bit Parity:**
-  - `wasm32-wasi` *(default)*: standalone ~9 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` / `pub extern "C" fn` exports and `"env"` host imports ready for browser HTML/JS and Node.js (see [`examples/web/`](examples/web/index.html) and [`examples/interop/`](examples/interop/level2_exports.velo)).
+  - `wasm32-wasi` *(default)*: standalone ~10.6 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` / `pub extern "C" fn` exports and `"env"` host imports ready for browser HTML/JS and Node.js (see [`examples/web/`](examples/web/index.html) and [`examples/interop/`](examples/interop/level2_exports.velo)).
   - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_4` `0x0000_0400` over `#![no_std]` `velo-rt-decimal`).
-- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **127/127** workspace tests passing, 0 Clippy warnings).
+- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **130/130** workspace tests passing, 0 Clippy warnings).
 
 ---
 
@@ -78,8 +80,8 @@
 | Document | English | Español |
 |---|---|---|
 | Getting Started & CLI Guide | [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) | [`docs/GETTING_STARTED.es.md`](docs/GETTING_STARTED.es.md) |
-| Language Tour (`v0.3.0`) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) |
-| Changelog (`v0.1.0` → `v0.3.0`) | [`CHANGELOG.md`](CHANGELOG.md) | [`CHANGELOG.es.md`](CHANGELOG.es.md) |
+| Language Tour (`v0.4.0`) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) |
+| Changelog (`v0.1.0` → `v0.4.0`) | [`CHANGELOG.md`](CHANGELOG.md) | [`CHANGELOG.es.md`](CHANGELOG.es.md) |
 | Reproducible Benchmarks | [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) | [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md) |
 | Audited Specification Registry | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
@@ -108,6 +110,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --allow-fs /tmp --env VELO_APP=vault --allow-random \
   examples/os_io_and_csprng.velo -- /tmp/velo_m19_demo.txt
 ./target/debug/velo run --profile systems examples/systems_arena_and_crypto.velo
+./target/debug/velo run examples/self_host_mini_compiler.velo
 
 # Run the exact same programs natively via LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
@@ -123,6 +126,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native --allow-fs /tmp --env VELO_APP=vault --allow-random \
   examples/os_io_and_csprng.velo -- /tmp/velo_m19_demo.txt
 ./target/debug/velo run --target native --profile systems examples/systems_arena_and_crypto.velo
+./target/debug/velo run --target native examples/self_host_mini_compiler.velo
 
 # Level-1 & Level-2 C-ABI & WebAssembly Interoperability (`M11`, `M16`)
 ./target/debug/velo run --target native --profile systems \

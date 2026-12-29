@@ -2,7 +2,7 @@
   <img src="../docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.4.0-dev`)
+# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.4.0`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.
 
@@ -59,6 +59,7 @@
 | `VELO-SPEC-021` | 0.4.0 | Heap Controlado (`Box<T>`), ADTs Recursivos, Slices Mutables (`&mut [T]`) y `HashSet<T>` Determinista (Hito M18) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-021-box-mut-slices-hashset.md` |
 | `VELO-SPEC-022` | 0.4.0 | E/S Real de Sistema (`std::fs`, `std::io`, `std::env`, `std::process`) y CSPRNG (`std::crypto`) bajo *Default Deny* (Hito M19) | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-022-os-wasi-io-and-csprng.md` |
 | `VELO-SPEC-023` | 0.4.0 | Perfil `VELO SYSTEMS` (`unsafe`, `*const T`/`*mut T`, `Arena`) y Primitivas Criptográficas (`zeroize`, `ct_*`) (Hito M20) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-023-systems-unsafe-pointers-arena-ct.md` |
+| `VELO-SPEC-024` | 0.4.0 | Prueba de Preparación para *Self-Hosting* en VELO Puro, Benchmarks y Cierre `v0.4.0` (Hito M21) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-024-self-hosting-readiness-and-v0-4-release.md` |
 
 ---
 
@@ -110,7 +111,7 @@
 
 ---
 
-## 6. Matriz de Funcionalidades (`VELO v0.4.0-dev` — En progreso: M17–M20 Completados)
+## 6. Matriz de Funcionalidades (`VELO v0.4.0` — Hitos M17 a M21 Completados y Verificados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
@@ -119,3 +120,4 @@
 | Heap controlado (`Box<T>`), ADTs recursivos (`enum`/`struct`), slices mutables (`&mut [T]`, `.swap`, `ms[i] = x`) y `HashSet<T>` determinista | `VELO-SPEC-021` | `VERIFIED` | `AT-25a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, evaluador AST `enum Expr` + lista enlazada `struct Node`, ordenamiento in-place `&mut [T]` con liberación NLL, `HashSet<String/UInt32/Decimal>` canónico, 5 traps `IndexOutOfBounds (9)`, `E0311`/`E0312`/`E0313`/`E0401`–`E0404`, `velo fmt --check`) + `examples/box_slices_and_hashset.velo` |
 | E/S real de sistema (`std::fs`, `std::io`, `std::env`, `std::process`), CSPRNG (`std::crypto::random_bytes`) y sandbox *Default Deny* (`--allow-fs`, `--allow-env`, `--env`, `--allow-random`, `--`) | `VELO-SPEC-022` | `VERIFIED` | `AT-26a..d` (paridad bit-a-bit `stdout`/`stderr`/exit code WASM vs LLVM `O0`/`O1`, `NotFound (13)`/`PermissionDenied (14)`/`InvalidUtf8 (17)`/`InvalidFormat (5)`, bloqueo *Default Deny* + anti-*path-traversal* `../`, ocultamiento `__VELO_*`, CSPRNG `random_get`/`arc4random_buf` + SHA-256, `E0501`/`W0101`, `velo fmt --check`) + `standard_library/core/{fs,io,env,process,crypto}.velo` + `examples/os_io_and_csprng.velo` |
 | Perfil `VELO SYSTEMS` (`unsafe { ... }`, `*const T`/`*mut T`, `Arena` determinista con NLL y `.reset_zeroize()`) y primitivas criptográficas (`std::crypto::{zeroize, ct_eq, ct_select_u8/i16/u32}`) | `VELO-SPEC-023` | `VERIFIED` | `AT-27a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, `unsafe` bajo `--profile systems` + `effects [sys.unsafe]`, punteros crudos sobre `Int64`/`UInt8`/`Decimal`/`struct`, `Arena` con alineaciones 1/4/8/16 y `OutOfMemory (15)`/`InvalidFormat (5)`, `zeroize` volátil + `ct_eq`/`ct_select_*`, `E0501`/`E0502`/`E0503`/`E0401`–`E0404`/`E0312`, `velo fmt --check`) + `standard_library/core/crypto.velo` + `examples/systems_arena_and_crypto.velo` |
+| Prueba de preparación para *self-hosting* en VELO puro, benchmarks `v0.4.0` y lanzamiento `VELO v0.4.0` | `VELO-SPEC-024` | `VERIFIED` | `AT-28a..c` (mini-compilador en VELO puro con lexer `Bytes`, parser recursivo `Box<Expr>`, `HashSet`/`HashMap`, `std::fs` + `--allow-fs`, SHA-256, `Arena::reset_zeroize`, paridad WASM vs LLVM `O0`/`O1`, `velo --version`/`doctor` `0.4.0`, `velo fmt --check`, `velo doc` sobre los 9 módulos `std::*`) + `examples/self_host_mini_compiler.velo` + `benchmarks/RESULTS.{md,es.md}` |

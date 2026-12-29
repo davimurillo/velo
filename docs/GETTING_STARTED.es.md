@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Guía de Inicio Rápido — VELO (`v0.3.0` → `v0.4.0-dev`)
+# Guía de Inicio Rápido — VELO (`v0.4.0`)
 
 > 🌐 **Idioma / Language:** [English (`GETTING_STARTED.md`)](GETTING_STARTED.md) | **Español**
 
@@ -99,6 +99,7 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native --allow-fs /tmp --env VELO_APP=vault --allow-random \
   examples/os_io_and_csprng.velo -- /tmp/velo_m19_demo.txt
 ./target/debug/velo run --target native --profile systems examples/systems_arena_and_crypto.velo
+./target/debug/velo run --target native examples/self_host_mini_compiler.velo
 
 # Generar binario nativo standalone e inspeccionar la LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
@@ -143,7 +144,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Pruebas de Regresión y Benchmarks Reproducibles
 
 ```zsh
-# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, enteros fijos/Bytes/SHA-256, Box/&mut [T]/HashSet, E/S OS/WASI y CSPRNG Default-Deny, VELO SYSTEMS (unsafe/punteros/Arena/zeroize/ct_*), paridad y VPM (127 pruebas)
+# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, enteros fijos/Bytes/SHA-256, Box/&mut [T]/HashSet, E/S OS/WASI y CSPRNG Default-Deny, VELO SYSTEMS (unsafe/punteros/Arena/zeroize/ct_*), mini-compilador self-hosting, paridad y VPM (130 pruebas)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

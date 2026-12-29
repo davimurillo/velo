@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Reproducible benchmark runner for VELO v0.3 vs C, Rust, Node.js, Bun, and Python.
+Reproducible benchmark runner for VELO v0.4 vs C, Rust, Node.js, Bun, and Python.
 
 Measures:
 - Wall-clock execution time (1 warmup + 5 timed runs: median, min, max in ms)
@@ -172,8 +172,8 @@ def main():
     b1_rows = [
         bench_command("C (Apple clang -O3)", [str(int_c_bin)], expected_int),
         bench_command("Rust (rustc -O)", [str(int_rs_bin)], expected_int),
-        bench_command("VELO v0.3 (LLVM Nativo --target native)", [str(int_native)], expected_int),
-        bench_command("VELO v0.3 (WASM/WASI + Wasmtime)", [WASMTIME, "run", str(int_wasm)], expected_int),
+        bench_command("VELO v0.4 (LLVM Nativo --target native)", [str(int_native)], expected_int),
+        bench_command("VELO v0.4 (WASM/WASI + Wasmtime)", [WASMTIME, "run", str(int_wasm)], expected_int),
         bench_command("Node.js v24 (V8 JIT)", [NODE, str(BENCH_DIR / "int_loop/bench.js")], expected_int),
         bench_command("Bun 1.4.4 (JSC JIT)", [BUN, str(BENCH_DIR / "int_loop/bench.js")], expected_int),
         bench_command("Python 3.12 (CPython)", [PYTHON, str(BENCH_DIR / "int_loop/bench.py")], expected_int),
@@ -187,8 +187,8 @@ def main():
     print(f"\n[Benchmark 2] Expected exact output: {expected_ledger}")
     b2_rows = [
         bench_command("C (-O3, __int128 escala fija manual)", [str(dec_c_bin)], expected_ledger),
-        bench_command("VELO v0.3 (LLVM Nativo --target native)", [str(ledger_native)], expected_ledger),
-        bench_command("VELO v0.3 (WASM/WASI, Decimal nativo 128b)", [WASMTIME, "run", str(ledger_wasm)], expected_ledger),
+        bench_command("VELO v0.4 (LLVM Nativo --target native)", [str(ledger_native)], expected_ledger),
+        bench_command("VELO v0.4 (WASM/WASI, Decimal nativo 128b)", [WASMTIME, "run", str(ledger_wasm)], expected_ledger),
         bench_command("Bun 1.4.4 (BigInt escala fija manual)", [BUN, str(BENCH_DIR / "decimal_ledger/bench.js")], expected_ledger),
         bench_command("Python 3.12 (decimal.Decimal C libmpdec)", [PYTHON, str(BENCH_DIR / "decimal_ledger/bench.py")], expected_ledger),
         bench_command("Node.js v24 (BigInt escala fija manual)", [NODE, str(BENCH_DIR / "decimal_ledger/bench.js")], expected_ledger),
@@ -201,8 +201,8 @@ def main():
     expected_round = run_cmd([PYTHON, str(BENCH_DIR / "decimal_rounding/bench.py")])
     print(f"\n[Benchmark 3] Expected exact output: {expected_round}")
     b3_rows = [
-        bench_command("VELO v0.3 (LLVM Nativo --target native)", [str(round_native)], expected_round),
-        bench_command("VELO v0.3 (WASM/WASI, div_round HALF_EVEN)", [WASMTIME, "run", str(round_wasm)], expected_round),
+        bench_command("VELO v0.4 (LLVM Nativo --target native)", [str(round_native)], expected_round),
+        bench_command("VELO v0.4 (WASM/WASI, div_round HALF_EVEN)", [WASMTIME, "run", str(round_wasm)], expected_round),
         bench_command("Bun 1.4.4 (BigInt HALF_EVEN manual)", [BUN, str(BENCH_DIR / "decimal_rounding/bench.js")], expected_round),
         bench_command("Python 3.12 (decimal.Decimal ROUND_HALF_EVEN)", [PYTHON, str(BENCH_DIR / "decimal_rounding/bench.py")], expected_round),
         bench_command("Node.js v24 (BigInt HALF_EVEN manual)", [NODE, str(BENCH_DIR / "decimal_rounding/bench.js")], expected_round),
