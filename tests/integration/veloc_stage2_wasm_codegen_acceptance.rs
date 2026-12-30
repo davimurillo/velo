@@ -595,11 +595,27 @@ fn at_37d_bilingual_docs_spec_verified_and_zero_username_hygiene() {
         ("docs/LANGUAGE_TOUR.es.md", "Etapa 2"),
         ("CHANGELOG.md", "VELO-SPEC-033"),
         ("CHANGELOG.es.md", "VELO-SPEC-033"),
+        ("benchmarks/RESULTS.md", "anomalyco/blood"),
+        ("benchmarks/RESULTS.md", "anthropics/rattle"),
+        ("benchmarks/RESULTS.es.md", "anomalyco/blood"),
+        ("benchmarks/RESULTS.es.md", "anthropics/rattle"),
     ] {
         let content = fs::read_to_string(root.join(rel)).unwrap();
         assert!(
             content.contains(needle),
             "{rel} must contain M30 anchor `{needle}`"
+        );
+    }
+
+    for fixture in [
+        "benchmarks/int_loop/bench.blood",
+        "benchmarks/int_loop/bench.rt",
+        "benchmarks/decimal_ledger/bench.blood",
+        "benchmarks/decimal_ledger/bench.rt",
+    ] {
+        assert!(
+            root.join(fixture).exists(),
+            "missing benchmark fixture {fixture}"
         );
     }
 

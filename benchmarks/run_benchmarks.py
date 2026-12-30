@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-Reproducible benchmark runner for VELO v0.5 vs C, Rust, Node.js, Bun, and Python.
+Reproducible benchmark runner for VELO v0.6 vs C, Rust, Node.js, Bun, Python,
+plus optional auto-detection for Blood (anomalyco/blood) and Rattle (anthropics/rattle).
 
 Measures:
 - Wall-clock execution time (1 warmup + 5 timed runs: median, min, max in ms)
 - Exact output verification across every language (fails fast on any mismatch)
-- VELO compile time and generated .wasm binary size
+- VELO compile time and generated .wasm / native binary size
 """
 
 import os
@@ -34,6 +35,17 @@ def find_tool(name: str, extra_candidates=()) -> str:
     return name
 
 
+def find_optional_tool(name: str, extra_candidates=()):
+    found = shutil.which(name)
+    if found:
+        return found
+    for cand in extra_candidates:
+        p = Path(cand)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return None
+
+
 HOME = Path.home()
 NVM_NODES = sorted(
     (HOME / ".nvm/versions/node").glob("*/bin/node"),
@@ -47,6 +59,8 @@ CLANG = find_tool("clang", ["/usr/bin/clang", "/opt/homebrew/opt/llvm/bin/clang"
 WASMTIME = find_tool("wasmtime", ["/opt/homebrew/bin/wasmtime", "/usr/local/bin/wasmtime"])
 NODE = find_tool("node", [*NVM_NODES, "/opt/homebrew/bin/node", "/usr/local/bin/node"])
 BUN = find_tool("bun", [HOME / ".bun/bin/bun", "/opt/homebrew/bin/bun"])
+BLOOD = find_optional_tool("blood", [HOME / ".blood/bin/blood"])
+RATTLE = find_optional_tool("rattle", ["/usr/local/bin/rattle"])
 PYTHON = sys.executable
 
 WARMUP = 1
@@ -169,6 +183,47 @@ def main():
     wasm_startup = bench_command("Wasmtime startup (hello.wasm)", [WASMTIME, "run", str(hello_wasm)], "Hello from VELO")
     print(f"  wasmtime startup overhead (median): {wasm_startup['median_ms']:.2f} ms")
 
+    # Optional toolchains: Blood (`anomalyco/blood`) and Rattle (`anthropics/rattle`)
+    external_status = []
+    int_blood_bin = None
+    dec_blood_bin = None
+    if BLOOD:
+        try:
+            b1 = OUT_DIR / "int_blood"
+            b2 = OUT_DIR / "dec_blood"
+            run_cmd([BLOOD, "build", "--release", str(BENCH_DIR / "int_loop/bench.blood"), "-o", str(b1)])
+            run_cmd([BLOOD, "build", "--release", str(BENCH_DIR / "decimal_ledger/bench.blood"), "-o", str(b2)])
+            int_blood_bin = b1
+            dec_blood_bin = b2
+            external_status.append(("Blood (anomalyco/blood)", f"Installed at {BLOOD} — measured"))
+        except Exception as exc:
+            external_status.append(("Blood (anomalyco/blood)", f"Found at {BLOOD}, build skipped: {exc}"))
+    else:
+        external_status.append((
+            "Blood (anomalyco/blood)",
+            "N/A (not installed on host; fixtures benchmarks/*/bench.blood ready — macOS arm64 & Linux supported)",
+        ))
+
+    int_rattle_bin = None
+    dec_rattle_bin = None
+    is_linux_x64 = platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64")
+    if RATTLE and is_linux_x64:
+        try:
+            r1 = OUT_DIR / "int_rattle"
+            r2 = OUT_DIR / "dec_rattle"
+            run_cmd([RATTLE, "build", str(BENCH_DIR / "int_loop/bench.rt"), "-o", str(r1)])
+            run_cmd([RATTLE, "build", str(BENCH_DIR / "decimal_ledger/bench.rt"), "-o", str(r2)])
+            int_rattle_bin = r1
+            dec_rattle_bin = r2
+            external_status.append(("Rattle (anthropics/rattle)", f"Installed at {RATTLE} — measured"))
+        except Exception as exc:
+            external_status.append(("Rattle (anthropics/rattle)", f"Found at {RATTLE}, build skipped: {exc}"))
+    else:
+        external_status.append((
+            "Rattle (anthropics/rattle)",
+            f"N/A (requires Linux x86-64 AVX2 + Bazelisk 4-6h bootstrap; host={platform.system()} {platform.machine()})",
+        ))
+
     # -------------------------------------------------------------------------
     # Benchmark 1: Integer LCG loop (20,000,000 iterations)
     # -------------------------------------------------------------------------
@@ -183,6 +238,10 @@ def main():
         bench_command("Bun 1.4.4 (JSC JIT)", [BUN, str(BENCH_DIR / "int_loop/bench.js")], expected_int),
         bench_command("Python 3.12 (CPython)", [PYTHON, str(BENCH_DIR / "int_loop/bench.py")], expected_int),
     ]
+    if int_blood_bin:
+        b1_rows.append(bench_command("Blood (anomalyco/blood --release)", [str(int_blood_bin)], expected_int))
+    if int_rattle_bin:
+        b1_rows.append(bench_command("Rattle (anthropics/rattle)", [str(int_rattle_bin)], expected_int))
     print_table("Benchmark 1 — Bucle entero i64 (20,000,000 iteraciones)", b1_rows)
 
     # -------------------------------------------------------------------------
@@ -198,6 +257,10 @@ def main():
         bench_command("Python 3.12 (decimal.Decimal C libmpdec)", [PYTHON, str(BENCH_DIR / "decimal_ledger/bench.py")], expected_ledger),
         bench_command("Node.js v24 (BigInt escala fija manual)", [NODE, str(BENCH_DIR / "decimal_ledger/bench.js")], expected_ledger),
     ]
+    if dec_blood_bin:
+        b2_rows.append(bench_command("Blood (anomalyco/blood i128 escala fija)", [str(dec_blood_bin)], expected_ledger))
+    if dec_rattle_bin:
+        b2_rows.append(bench_command("Rattle (anthropics/rattle i128 escala fija)", [str(dec_rattle_bin)], expected_ledger))
     print_table("Benchmark 2 — Contabilidad Decimal Financiera Exacta (50,000 tx)", b2_rows)
 
     # -------------------------------------------------------------------------
@@ -251,6 +314,10 @@ def main():
         bench_command("veloc v0.6 (WASM/WASI + Wasmtime) check checker.velo", [WASMTIME, "run", "--dir=.", str(veloc_wasm), "check", self_rel], expected_self),
     ]
     print_table("Benchmark 5b — Auto-verificación veloc sobre sí mismo (check veloc/src/checker.velo — 7,295 exprs)", b5b_rows)
+
+    print("\n### External Languages Host Availability (`Blood` & `Rattle`)")
+    for label, status in external_status:
+        print(f"  - {label}: {status}")
 
 
 if __name__ == "__main__":
