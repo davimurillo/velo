@@ -49,6 +49,9 @@ cd my_app
 
 # Generate Markdown API documentation from `///` comments & `pub` items
 ../target/debug/velo doc src -o docs_api.md
+
+# Start the official LSP 3.17 server for VS Code / Neovim / Zed / Helix (see editors/README.md)
+../target/debug/velo lsp
 ```
 
 ---
@@ -149,7 +152,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Regression Suite & Reproducible Benchmarks
 
 ```zsh
-# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, fixed-width ints/Bytes/SHA-256, Box/&mut [T]/HashSet, Default-Deny OS/WASI I/O & CSPRNG, VELO SYSTEMS (unsafe/raw ptrs/Arena/zeroize/ct_*), self-hosting mini-compiler, post-quantum std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / VPQ envelopes / ML-DSA-65 signatures & live OpenSSL 3.6.2 interop, parity, and VPM test suite (145 tests)
+# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, fixed-width ints/Bytes/SHA-256, Box/&mut [T]/HashSet, Default-Deny OS/WASI I/O & CSPRNG, VELO SYSTEMS (unsafe/raw ptrs/Arena/zeroize/ct_*), self-hosting mini-compiler, post-quantum std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / VPQ envelopes / ML-DSA-65 signatures & live OpenSSL 3.6.2 interop, velo lsp, parity, and VPM test suite (150 tests)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

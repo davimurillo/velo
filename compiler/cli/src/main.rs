@@ -1,6 +1,8 @@
 //! `velo` toolchain CLI entry point (VELO-SPEC-007, VELO-SPEC-009, VELO-SPEC-019).
 
 mod docgen;
+mod json;
+mod lsp;
 
 use std::env;
 use std::fs;
@@ -47,6 +49,7 @@ fn main() -> ExitCode {
         "fmt" => cmd_fmt(&args[1..]),
         "doc" => cmd_doc(&args[1..]),
         "lock" => cmd_lock(&args[1..]),
+        "lsp" => lsp::run_lsp(),
         other => {
             eprintln!("error: unknown subcommand `{other}`");
             print_usage();
@@ -72,6 +75,7 @@ fn print_usage() {
          \tfmt   <path>        Format `.velo` files canonically (use `--check` for CI)\n\
          \tdoc   [path]        Generate Markdown API documentation (`-o <file.md>`)\n\
          \tlock  [--check]     Generate or verify deterministic `velo.lock` (SHA-256)\n\
+         \tlsp                 Start official VELO Language Server (LSP 3.17 over stdio)\n\
          \tdoctor              Inspect toolchain, ABI, backends, and active verifiers\n\
          \n\
          OPTIONS:\n\
@@ -105,7 +109,7 @@ fn cmd_doctor() -> ExitCode {
     println!("  decimal engine:  native 128-bit base-10 exact (38 digits, 6 rounding modes, zero f64)");
     println!("  active backends: wasm32-wasi (Default-Deny WASI sandbox), native (LLVM IR -> machine code)");
     println!("  active profiles: easy, pro, systems");
-    println!("  active tools:    check, build, run, test, fmt, doc, lock, new, init, emit-c-header, emit-web-bindings, vpm (velo.toml + velo.lock SHA-256)");
+    println!("  active tools:    check, build, run, test, fmt, doc, lock, lsp, new, init, emit-c-header, emit-web-bindings, vpm (velo.toml + velo.lock SHA-256)");
     println!("  active checks:   lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, exhaustiveness, ir-verifier, ownership-cfg, effects-default-deny, ffi-boundaries");
 
     let mut ok = true;

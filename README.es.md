@@ -6,7 +6,7 @@
 
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
-> **Estado:** `v0.5.0` Verificado (Hitos `M0–M25` `VERIFIED`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Estado:** `v0.5.0` Publicado · `v0.6.0-dev` Activo (Hitos `M0–M26` `VERIFIED`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_4`).
 
@@ -70,11 +70,11 @@
 - **Suite Completa de Criptografía Poscuántica y Bóveda Financiera en VELO Puro (`M22–M25`, `VELO-SPEC-025`–`028` — `v0.5.0`):**
   - [`std::sha3`](standard_library/core/sha3.velo) (NIST **FIPS 202** `Keccak-f[1600]`, `sha3_256`, `sha3_512`, `shake128`, `shake256`), [`std::crypto::aead`](standard_library/core/aead.velo) (**RFC 8439 `AEAD_CHACHA20_POLY1305`** con Poly1305 sin ramas en extremidades de 26 bits), [`std::crypto::pqc`](standard_library/core/pqc.velo) (NIST **FIPS 203 `ML-KEM-768`**: `ek` 1,184 B / `dk` 2,400 B / `ct` 1,088 B / `ss` 32 B + sobres sellados **`VPQ\x01`** `pqc_seal`/`pqc_open`) y [`std::crypto::pqc_dsa`](standard_library/core/pqc_dsa.velo) (firmas digitales NIST **FIPS 204 `ML-DSA-65`**: `pk` 1,952 B / `sk` 4,032 B / `sig` 3,309 B con NTT Montgomery sobre $q=8380417$, contexto de dominio y firma determinista o *hedged* con CSPRNG) — todo escrito 100% en VELO puro sin dependencias criptográficas externas.
   - Incluye aritmética modular Barrett/Montgomery y compresión/`Decompose` sin ramas ni divisiones, NTT/InvNTT *in-place*, validaciones canónicas FIPS 203 §7.2/§7.3 y FIPS 204 (`InvalidFormat = 5`), rechazo implícito y verificación en tiempo constante (`ct_eq` + `ct_select_*`), borrado volátil `zeroize` sobre secretos intermedios, tipos Move (`E0402`) y efecto *Default Deny* `effects [crypto.random]` (`--allow-random`) — verificado con **interoperabilidad en vivo contra OpenSSL 3.6.2** (`openssl pkeyutl -decap` / `-verify`) en WASM/WASI y LLVM Nativo (`O0`/`O1`), demostrado de extremo a extremo en [`examples/pqc_financial_vault.velo`](examples/pqc_financial_vault.velo).
-- **Toolchain Integrado (`velo`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [ruta] [-o <salida.md>]`** (extrae comentarios `///`, `#[repr(C)]`, genéricos/bounds, variantes, `extern "C"`, métodos `impl` y `effects`), `lock [--check]` y `doctor`.
+- **Toolchain Integrado (`velo`) y Servidor LSP Oficial (`M26`, `VELO-SPEC-029`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [ruta] [-o <salida.md>]`**, `lock [--check]`, **`lsp`** (servidor LSP 3.17 cero dependencias sobre `stdio` con diagnósticos en vivo, *hover* con tipos/efectos/`///`, ir a definición, autocompletado contextual, formateo `velo-fmt` y símbolos para VS Code, Neovim, Zed y Helix — ver [`editors/README.es.md`](editors/README.es.md)) y `doctor`.
 - **Doble Backend Oficial con Paridad Bit-a-Bit:**
   - `wasm32-wasi` *(por defecto)*: binarios `.wasm` standalone de ~10.6 KB ejecutados en el sandbox *Default Deny* de Wasmtime, con exportación automática de `pub fn` / `pub extern "C" fn` e importaciones de host `"env"` para navegador y Node.js (ver [`examples/web/`](examples/web/index.html) y [`examples/interop/`](examples/interop/level2_exports.velo)).
   - `native` (`--target native`): LLVM IR enlazada estáticamente con `velo-rt-ffi` (`VELO_ABI_V0_4` `0x0000_0400` sobre `#![no_std]` `velo-rt-decimal`).
-- **Cero dependencias externas de terceros** en los 25 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **145/145** pruebas en verde, 0 advertencias de Clippy).
+- **Cero dependencias externas de terceros** en los 25 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **150/150** pruebas en verde, 0 advertencias de Clippy).
 
 ---
 
@@ -86,6 +86,8 @@
 | Recorrido del Lenguaje (`v0.5.0`) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) |
 | Registro de Cambios (`v0.1.0` → `v0.5.0`) | [`CHANGELOG.es.md`](CHANGELOG.es.md) | [`CHANGELOG.md`](CHANGELOG.md) |
 | Benchmarks Reproducibles | [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md) | [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) |
+| Política de Seguridad | [`SECURITY.es.md`](SECURITY.es.md) | [`SECURITY.md`](SECURITY.md) |
+| Integración con Editores (`velo lsp`) | [`editors/README.es.md`](editors/README.es.md) | [`editors/README.md`](editors/README.md) |
 | Registro Auditado de Especificaciones | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
 ---

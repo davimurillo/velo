@@ -2,7 +2,7 @@
   <img src="../docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.5.0`)
+# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.6.0-dev`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.
 
@@ -64,6 +64,7 @@
 | `VELO-SPEC-026` | 0.5.0 | Cifrado Autenticado (`std::crypto::aead` ChaCha20-Poly1305 RFC 8439) y Sobre Híbrido Poscuántico (`ML-KEM-768 + AEAD`) en VELO Puro (Hito M23) | `VERIFIED` | `SPECIFICATIONS/SECURITY/VELO-SPEC-026-aead-chacha20-poly1305-and-pqc-envelope.md` |
 | `VELO-SPEC-027` | 0.5.0 | Firmas Digitales Poscuánticas: `std::crypto::pqc_dsa` `ML-DSA-65` (NIST FIPS 204) en VELO Puro (Hito M24) | `VERIFIED` | `SPECIFICATIONS/SECURITY/VELO-SPEC-027-pqc-ml-dsa-65.md` |
 | `VELO-SPEC-028` | 0.5.0 | Bóveda Financiera Poscuántica, Interop en Vivo OpenSSL 3.6.2, Benchmarks PQC y Cierre `v0.5.0` (Hito M25) | `VERIFIED` | `SPECIFICATIONS/SECURITY/VELO-SPEC-028-pqc-financial-vault-and-v0-5-release.md` |
+| `VELO-SPEC-029` | 0.6.0 | Política de Seguridad (`SECURITY.md`) y Servidor de Lenguaje `velo lsp` (LSP 3.17 Cero Dependencias) (Hito M26) | `VERIFIED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-029-lsp-and-security-policy.md` |
 
 ---
 
@@ -136,3 +137,11 @@
 | Cifrado Autenticado en VELO puro (`std::crypto::aead` RFC 8439 `ChaCha20-Poly1305` con Poly1305 en extremidades de 26 bits sin ramas, `ct_eq`, `ct_select_u32`, `zeroize`) y Sobre Sellado Poscuántico (`VPQ\x01`: `ML-KEM-768 + SHAKE256 KDF + ChaCha20-Poly1305` `pqc_seal`/`pqc_open`) | `VELO-SPEC-026` | `VERIFIED` | `AT-30a..d` (vectores oficiales RFC 8439 §2.4.2, §2.5.2 y §2.8.2 *Sunscreen*, sobre poscuántico determinista verificado bit-a-bit contra OpenSSL 3.6.2 ML-KEM-768 + RFC 8439, rechazo `InvalidFormat (5)` ante alteración de 1 bit en las 5 zonas cabecera/`ct_kem`/`ct_aead`/`tag`/`aad`, flujo en vivo con CSPRNG `--allow-random` vs `PermissionDenied (14)`, `E0501`/`E0402`/`W0101`, `velo fmt --check`, `velo doc` y paridad WASM vs LLVM `O0`/`O1`) + `standard_library/core/{aead,pqc}.velo` + `examples/pqc_sealed_envelope.velo` |
 | Firmas Digitales Poscuánticas en VELO puro: `std::crypto::pqc_dsa` (NIST FIPS 204 `ML-DSA-65`: `pk` 1,952 B / `sk` 4,032 B / `sig` 3,309 B, NTT/InvNTT Montgomery sin divisiones ni ramas sobre $q = 8380417$, `Decompose` exhaustivo, contexto de dominio FIPS 204, firma determinista y *hedged* con CSPRNG, `ct_eq`, `zeroize`) | `VELO-SPEC-027` | `VERIFIED` | `AT-31a..d` (KAT oficial NIST FIPS 204 / OpenSSL 3.6.2 `ML-DSA-65` bit-a-bit con contexto `"velo-tx-v1"`, rechazo `Ok(false)` ante alteración de 1 bit en mensaje/contexto/`c_tilde`/`z`/hints/clave pública, rechazo `InvalidFormat (5)` en tamaños inválidos y `ctx > 255`, firma *hedged* en vivo con CSPRNG `--allow-random` vs `PermissionDenied (14)`, `E0501`/`E0402`/`W0101`, `velo fmt --check`, `velo doc` y paridad WASM vs LLVM `O0`/`O1`) + `standard_library/core/pqc_dsa.velo` + `examples/pqc_ml_dsa_65.velo` |
 | Bóveda Financiera Poscuántica integrada, interoperabilidad en vivo con OpenSSL 3.6.2, benchmarks reproducibles `v0.5.0` (incluyendo suite PQC) y lanzamiento oficial `VELO v0.5.0` (`VELO_ABI_V0_4`) | `VELO-SPEC-028` | `VERIFIED` | `AT-32a..c` (bóveda financiera exacta `Money<USD>` + `ML-DSA-65` + sobre `VPQ\x01` con persistencia cifrada en disco `--allow-fs` y cero fugas de texto plano, interoperabilidad en vivo VELO↔`openssl pkeyutl -decap`/`-verify` en WASM y LLVM Nativo, `velo --version`/`doctor` `0.5.0` + `ABI v0.4.0`, `velo fmt --check`, `velo doc` sobre los 13 módulos `std::*`) + `examples/pqc_financial_vault.velo` + `benchmarks/pqc_suite/bench.velo` + `benchmarks/RESULTS.{md,es.md}` |
+
+---
+
+## 8. Matriz de Funcionalidades (`VELO v0.6.0-dev` — Hito M26 Verificado)
+
+| Componente | Especificación | Estado | Evidencia de pruebas |
+|---|---|---|---|
+| Política formal de seguridad bilingüe (`SECURITY.md` / `SECURITY.es.md`), servidor oficial **`velo lsp`** (LSP 3.17 cero dependencias sobre `stdio` con `AnalysisSnapshot` en `velo-driver`, `publishDiagnostics`, `hover`, `definition`, `completion`, `formatting` vía `velo-fmt` y `documentSymbol`) y guías de editores (`editors/README.{md,es.md}`) | `VELO-SPEC-029` | `VERIFIED` | Unitaria `velo-cli` (`json::tests`) + `AT-33a..d` (proceso `velo lsp` en vivo sobre `stdin`/`stdout`, `initialize`→`didOpen`→`didChange` con `E0305`/`E0501`→reparación→`shutdown`/`exit`, `hover` con tipo inferido/`effects`/`///`, `definition`, `documentSymbol`, `completion` `RoundingMode::`/`std::crypto::`, `formatting`, resiliencia ante sintaxis incompleta, `velo --help`/`doctor` y políticas `SECURITY.{md,es.md}`) |

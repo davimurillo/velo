@@ -71,6 +71,95 @@ pub struct CompilationOutput {
     pub llvm_ir: Option<String>,
 }
 
+/// Rich static-analysis snapshot for IDE / Language Server tooling (`velo lsp`, `VELO-SPEC-029`).
+/// Runs the real compiler frontend without executing user code and without duplicating passes.
+#[derive(Debug)]
+pub struct AnalysisSnapshot {
+    pub source_map: SourceMap,
+    pub diagnostics: DiagnosticBag,
+    pub root_program: velo_ast::Program,
+    pub linked_program: Option<velo_ast::Program>,
+    pub resolution: Option<velo_resolve::Resolution>,
+    pub checked: Option<velo_semantic::CheckedProgram>,
+}
+
+/// Runs full static analysis on an in-memory buffer while resolving local `import`s
+/// relative to `root_file_path` (if provided). Never executes user code.
+pub fn analyze_source_with_path(
+    file_name: impl Into<String>,
+    source: impl Into<String>,
+    root_file_path: Option<&Path>,
+    options: CompileOptions,
+) -> AnalysisSnapshot {
+    let name_str = file_name.into();
+    let src_str = source.into();
+
+    // Parse standalone root AST first so document outlines and doc comments remain
+    // available even when imports or downstream type checks fail.
+    let mut root_sm = SourceMap::new();
+    let root_fid = root_sm.add_file(name_str.clone(), src_str.clone());
+    let mut root_diags = DiagnosticBag::new(options.effective_policy());
+    let root_tokens = velo_lexer::lex(root_fid, &src_str, &mut root_diags);
+    let (root_program, _) = velo_parser::parse_with_base_id(&root_tokens, 1, &mut root_diags);
+
+    let mut source_map = SourceMap::new();
+    let mut diags = DiagnosticBag::new(options.effective_policy());
+
+    let (program, next_node_id) = modules::load_and_link_program(
+        &name_str,
+        &src_str,
+        root_file_path,
+        &mut source_map,
+        &mut diags,
+    );
+    if diags.has_errors() {
+        return AnalysisSnapshot {
+            source_map,
+            diagnostics: diags,
+            root_program,
+            linked_program: None,
+            resolution: None,
+            checked: None,
+        };
+    }
+
+    let program = monomorph::monomorphize_program(program, next_node_id, &mut diags);
+    if diags.has_errors() {
+        return AnalysisSnapshot {
+            source_map,
+            diagnostics: diags,
+            root_program,
+            linked_program: Some(program),
+            resolution: None,
+            checked: None,
+        };
+    }
+
+    let resolution = resolve_program(&program, &mut diags);
+    let checked = check_program(&program, &resolution, &mut diags);
+
+    if !diags.has_errors() {
+        let ir = lower_program(name_str, &program, &resolution, &checked);
+        if let Err(errs) = verify_module(&ir) {
+            for err in errs {
+                diags.push(Diagnostic::error("E0901", err.to_string(), Span::DUMMY));
+            }
+        } else {
+            check_ownership(&ir, &mut diags);
+            check_effects(&ir, options.profile, &mut diags);
+        }
+    }
+
+    AnalysisSnapshot {
+        source_map,
+        diagnostics: diags,
+        root_program,
+        linked_program: Some(program),
+        resolution: Some(resolution),
+        checked: Some(checked),
+    }
+}
+
 impl CompilationOutput {
     pub fn succeeded(&self) -> bool {
         !self.diagnostics.has_errors()

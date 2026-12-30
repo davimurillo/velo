@@ -8,6 +8,16 @@
 
 ---
 
+## `v0.6.0-dev` (En Progreso — Hito M26 Verificado)
+
+### M26 — Política Formal de Seguridad (`SECURITY.md`) y Servidor Oficial `velo lsp` Cero Dependencias (`VELO-SPEC-029`)
+- Se añadieron políticas de seguridad bilingües en la raíz ([`SECURITY.md`](SECURITY.md) y [`SECURITY.es.md`](SECURITY.es.md)) declarando transparentemente garantías verificadas, límites actuales (auditoría FIPS 140-3, fronteras `unsafe`/`ffi.unsafe`, hashing determinista FNV-1a) y reporte privado de vulnerabilidades.
+- Se expuso `velo_driver::AnalysisSnapshot` y `analyze_source_with_path` en `compiler/driver/src/lib.rs` reutilizando el pipeline estático real del compilador sin ejecutar código de usuario ni duplicar fases.
+- Se implementó el servidor oficial **LSP 3.17** **`velo lsp`** (`compiler/cli/src/json.rs` + `compiler/cli/src/lsp.rs`) con cero crates Rust externos y `#![forbid(unsafe_code)]`: JSON-RPC 2.0 `Content-Length` sobre `stdio`, `textDocument/publishDiagnostics` en vivo, `textDocument/hover` con tipos inferidos, `effects` y comentarios `///`, `textDocument/definition`, `textDocument/completion` contextual (`RoundingMode::*`, `std::*`, `std::crypto::*`, `.`, símbolos locales, tipos y palabras clave), `textDocument/formatting` canónico (`velo-fmt`) y `textDocument/documentSymbol` jerárquico.
+- Se añadieron guías bilingües para Neovim, Helix, Zed y VS Code ([`editors/README.md`](editors/README.md) y [`editors/README.es.md`](editors/README.es.md)) y se verificaron sesiones `velo lsp` reales en vivo en `AT-33a..d` + pruebas unitarias JSON de `velo-cli` (**150/150** pruebas del workspace en verde, 0 advertencias de Clippy).
+
+---
+
 ## `v0.5.0` (Verificado — Hitos M22–M25)
 
 ### M25 — Bóveda Financiera Poscuántica, Interop en Vivo OpenSSL 3.6.2, Benchmarks PQC y Lanzamiento `v0.5.0` (`VELO-SPEC-028`)
