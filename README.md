@@ -70,11 +70,11 @@
 - **Pure-VELO Post-Quantum Cryptography Suite & Financial Vault (`M22–M25`, `VELO-SPEC-025`–`028` — `v0.5.0`):**
   - [`std::sha3`](standard_library/core/sha3.velo) (NIST **FIPS 202** `Keccak-f[1600]`, `sha3_256`, `sha3_512`, `shake128`, `shake256`), [`std::crypto::aead`](standard_library/core/aead.velo) (**RFC 8439 `AEAD_CHACHA20_POLY1305`** with branchless 26-bit limb Poly1305), [`std::crypto::pqc`](standard_library/core/pqc.velo) (NIST **FIPS 203 `ML-KEM-768`**: `ek` 1,184 B / `dk` 2,400 B / `ct` 1,088 B / `ss` 32 B + **`VPQ\x01`** sealed envelopes `pqc_seal`/`pqc_open`), and [`std::crypto::pqc_dsa`](standard_library/core/pqc_dsa.velo) (NIST **FIPS 204 `ML-DSA-65`** digital signatures: `pk` 1,952 B / `sk` 4,032 B / `sig` 3,309 B with Montgomery NTT over $q=8380417$, domain context separation, deterministic & hedged CSPRNG signing) — all written 100% in pure VELO with zero external crypto dependencies.
   - Features division-free branchless Barrett/Montgomery field arithmetic and compression/decompose, in-place NTT/InvNTT, FIPS 203 §7.2/§7.3 & FIPS 204 canonical validation (`InvalidFormat = 5`), constant-time implicit rejection & verification (`ct_eq` + `ct_select_*`), volatile `zeroize` on intermediate secrets, Move-only key types (`E0402`), and Default-Deny `effects [crypto.random]` (`--allow-random`) — cross-verified with **live OpenSSL 3.6.2 wire-interoperability** (`openssl pkeyutl -decap` / `-verify`) across both WASM/WASI and LLVM Native (`O0`/`O1`), showcased end-to-end in [`examples/pqc_financial_vault.velo`](examples/pqc_financial_vault.velo).
-- **Integrated Toolchain (`velo`) & Official LSP (`M26`, `VELO-SPEC-029`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [path] [-o <out.md>]`**, `lock [--check]`, **`lsp`** (zero-dependency LSP 3.17 server over `stdio` with live diagnostics, compiler-backed hover, go-to-definition, context-aware completions, canonical `velo-fmt` formatting, and document symbols for VS Code, Neovim, Zed, and Helix — see [`editors/README.md`](editors/README.md)), and `doctor`.
+- **Integrated Toolchain (`velo`), Official LSP (`M26`, `VELO-SPEC-029`) & `velo test` v2 (`M27`, `VELO-SPEC-030`):** `new`, `init`, `check`, `build`, `run`, **`test`** (property-based testing via pure-VELO [`std::testing`](standard_library/core/testing.velo) with deterministic SplitMix64 `Rng`, exact base-10 `Decimal` / `Int64` / `Bytes` automatic minimal counterexample shrinking, `--seed <u64>`, `--filter <substr>`, isolated per-test ephemeral `--mock-fs` / `--mock-fs-file`, deterministic `--mock-random`, and `--mock-all` across WASM and LLVM Native under strict Default Deny), `fmt [--check]`, **`doc [path] [-o <out.md>]`**, `lock [--check]`, **`lsp`** (zero-dependency LSP 3.17 server over `stdio` for VS Code, Neovim, Zed, and Helix — see [`editors/README.md`](editors/README.md)), and `doctor`.
 - **Dual Official Backends with Bit-for-Bit Parity:**
   - `wasm32-wasi` *(default)*: standalone ~10.6 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` / `pub extern "C" fn` exports and `"env"` host imports ready for browser HTML/JS and Node.js (see [`examples/web/`](examples/web/index.html) and [`examples/interop/`](examples/interop/level2_exports.velo)).
   - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_4` `0x0000_0400` over `#![no_std]` `velo-rt-decimal`).
-- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **150/150** workspace tests passing, 0 Clippy warnings).
+- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **154/154** workspace tests passing, 0 Clippy warnings).
 
 ---
 
@@ -121,6 +121,8 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --allow-random examples/pqc_ml_dsa_65.velo
 ./target/debug/velo run --allow-fs /tmp --env VELO_VAULT=1 --allow-random \
   examples/pqc_financial_vault.velo -- /tmp/velo_vault.vpq
+./target/debug/velo run examples/property_testing_financial.velo
+./target/debug/velo test --mock-all --seed 2026 examples/property_testing_financial.velo
 
 # Run the exact same programs natively via LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
@@ -142,6 +144,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native --allow-random examples/pqc_ml_dsa_65.velo
 ./target/debug/velo run --target native --allow-fs /tmp --env VELO_VAULT=1 --allow-random \
   examples/pqc_financial_vault.velo -- /tmp/velo_vault.vpq
+./target/debug/velo test --target native --mock-all --seed 2026 examples/property_testing_financial.velo
 
 # Level-1 & Level-2 C-ABI & WebAssembly Interoperability (`M11`, `M16`)
 ./target/debug/velo run --target native --profile systems \

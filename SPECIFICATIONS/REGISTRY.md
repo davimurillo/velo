@@ -65,6 +65,7 @@
 | `VELO-SPEC-027` | 0.5.0 | Firmas Digitales Poscuánticas: `std::crypto::pqc_dsa` `ML-DSA-65` (NIST FIPS 204) en VELO Puro (Hito M24) | `VERIFIED` | `SPECIFICATIONS/SECURITY/VELO-SPEC-027-pqc-ml-dsa-65.md` |
 | `VELO-SPEC-028` | 0.5.0 | Bóveda Financiera Poscuántica, Interop en Vivo OpenSSL 3.6.2, Benchmarks PQC y Cierre `v0.5.0` (Hito M25) | `VERIFIED` | `SPECIFICATIONS/SECURITY/VELO-SPEC-028-pqc-financial-vault-and-v0-5-release.md` |
 | `VELO-SPEC-029` | 0.6.0 | Política de Seguridad (`SECURITY.md`) y Servidor de Lenguaje `velo lsp` (LSP 3.17 Cero Dependencias) (Hito M26) | `VERIFIED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-029-lsp-and-security-policy.md` |
+| `VELO-SPEC-030` | 0.6.0 | `velo test` v2: Property-Based Testing con Shrinking (`std::testing`) y Efectos Mockeables Deterministas (Hito M27) | `VERIFIED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-030-testing-v2-property-and-mock-effects.md` |
 
 ---
 
@@ -140,8 +141,9 @@
 
 ---
 
-## 8. Matriz de Funcionalidades (`VELO v0.6.0-dev` — Hito M26 Verificado)
+## 8. Matriz de Funcionalidades (`VELO v0.6.0-dev` — Hitos M26–M27 Verificados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
 | Política formal de seguridad bilingüe (`SECURITY.md` / `SECURITY.es.md`), servidor oficial **`velo lsp`** (LSP 3.17 cero dependencias sobre `stdio` con `AnalysisSnapshot` en `velo-driver`, `publishDiagnostics`, `hover`, `definition`, `completion`, `formatting` vía `velo-fmt` y `documentSymbol`) y guías de editores (`editors/README.{md,es.md}`) | `VELO-SPEC-029` | `VERIFIED` | Unitaria `velo-cli` (`json::tests`) + `AT-33a..d` (proceso `velo lsp` en vivo sobre `stdin`/`stdout`, `initialize`→`didOpen`→`didChange` con `E0305`/`E0501`→reparación→`shutdown`/`exit`, `hover` con tipo inferido/`effects`/`///`, `definition`, `documentSymbol`, `completion` `RoundingMode::`/`std::crypto::`, `formatting`, resiliencia ante sintaxis incompleta, `velo --help`/`doctor` y políticas `SECURITY.{md,es.md}`) |
+| **`velo test` v2** y **`std::testing`** en VELO puro: PRNG determinista SplitMix64 (`Rng`), generadores y shrinking automático hacia contraejemplo mínimo (`check_i64`, `check_i64_pair`, `check_decimal` exacto sin `Float64`, `check_bytes`), `--seed <u64>`, `--filter <substr>`, sandbox de archivos efímero aislado por caso (`--mock-fs`, `--mock-fs-file`), CSPRNG determinista mockeable exclusivo de pruebas (`--mock-random`, `--mock-all`), paridad *Default Deny* en runner nativo y fix de tabla `funcref` WASM ante `call_indirect` sin closures | `VELO-SPEC-030` | `VERIFIED` | `AT-34a..d` (paridad bit-a-bit WASM vs LLVM Nativo para `Rng`/`check_*`/shrinking a `50`/`7`/`-50`/`(0,25)`/`1.25`/`[0xff]`, reproducción `--seed` + `--filter` + cero fuga `HOME` + rechazo de `--mock-*` en `velo run`, *Default Deny* sin flags en WASM y Nativo, aislamiento y bloqueo anti-escape `--mock-fs`, paridad bit-a-bit `--mock-random` con `Rng::new` y `ML-KEM-768`, ejemplo insignia `examples/property_testing_financial.velo`, `velo fmt --check` y completado `std::testing` en `velo lsp`) |

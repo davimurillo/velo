@@ -8,7 +8,13 @@
 
 ---
 
-## `v0.6.0-dev` (En Progreso — Hito M26 Verificado)
+## `v0.6.0-dev` (En Progreso — Hitos M26–M27 Verificados)
+
+### M27 — `velo test` v2: Property-Based Testing en VELO Puro (`std::testing`) y Efectos Mockeables Deterministas (`VELO-SPEC-030`)
+- Se añadió el módulo en VELO puro **`std::testing`** (`standard_library/core/testing.velo`, 14.º módulo `std::*`, integrado en el autocompletado de `velo lsp`) con PRNG determinista SplitMix64 **`Rng`**, generadores con sesgo a valores frontera (`Int64`, `Decimal` financiero exacto sin `Float64`, `Bytes`, `String` ASCII) y **shrinking automático** hasta el contraejemplo mínimo (`check_i64`, `check_i64_pair`, `check_decimal`, `check_bytes`), junto a `test_seed` y reportes estructurados en `stderr` (`assert_*_prop`).
+- Se amplió **`velo test`** (`compiler/driver`, `compiler/cli`, `compiler/codegen`, `runtime/ffi`) con `--seed <u64>`, `--filter <substr>`, sandbox de sistema de archivos efímero aislado por caso de prueba (`--mock-fs`, `--mock-fs-file <rel=data>` con validación anti-escape y limpieza automática), CSPRNG determinista SplitMix64 exclusivo de pruebas (`--mock-random`, idéntico bit-a-bit entre WASM/WASI, LLVM Nativo y `std::testing::Rng::new`), `--mock-all`, sugerencia de reproducción ante fallo (`reproduce with: velo test --seed <N>`) y rechazo estricto de `--mock-*`/`--seed` en `velo run`.
+- Se cerró la paridad *Default Deny* en `velo test --target native` (enrutando pruebas nativas mediante `run_native_with_caps` con `__VELO_SANDBOX=1`) y se corrigió la emisión de la tabla `funcref` WASM (Sección 4 en `wasm_bin.rs`/`codegen`) cuando existe `call_indirect` en módulos con cero *closures* instanciados.
+- Se añadió [`examples/property_testing_financial.velo`](examples/property_testing_financial.velo) y se verificó extremo a extremo en WASM/WASI y LLVM Nativo en `AT-34a..d` (**154/154** pruebas del workspace en verde, 0 advertencias de Clippy).
 
 ### M26 — Política Formal de Seguridad (`SECURITY.md`) y Servidor Oficial `velo lsp` Cero Dependencias (`VELO-SPEC-029`)
 - Se añadieron políticas de seguridad bilingües en la raíz ([`SECURITY.md`](SECURITY.md) y [`SECURITY.es.md`](SECURITY.es.md)) declarando transparentemente garantías verificadas, límites actuales (auditoría FIPS 140-3, fronteras `unsafe`/`ffi.unsafe`, hashing determinista FNV-1a) y reporte privado de vulnerabilidades.

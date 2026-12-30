@@ -512,6 +512,7 @@ impl LspServer {
                 ("text", "CSV and deterministic text utilities"),
                 ("hash", "Pure-VELO FIPS 180-4 SHA-256"),
                 ("sha3", "Pure-VELO NIST FIPS 202 SHA-3 & SHAKE"),
+                ("testing", "Property-based testing (Rng, shrinking, test_seed)"),
                 ("fs", "Default-Deny file system operations"),
                 ("io", "Standard error and stdin operations"),
                 ("env", "Sandboxed CLI args and environment variables"),

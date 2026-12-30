@@ -8,7 +8,13 @@
 
 ---
 
-## `v0.6.0-dev` (In Progress — Milestone M26 Verified)
+## `v0.6.0-dev` (In Progress — Milestones M26–M27 Verified)
+
+### M27 — `velo test` v2: Pure-VELO Property-Based Testing (`std::testing`) & Deterministic Mockable Effects (`VELO-SPEC-030`)
+- Added pure-VELO **`std::testing`** (`standard_library/core/testing.velo`, 14th `std::*` module; also surfaced in `velo lsp` completions) providing deterministic SplitMix64 **`Rng`**, boundary-biased generators (`Int64`, exact base-10 financial `Decimal` with zero `Float64`, `Bytes`, ASCII `String`), and automatic minimal counterexample **shrinking** (`check_i64`, `check_i64_pair`, `check_decimal`, `check_bytes`) plus `test_seed` and structured `stderr` reporters (`assert_*_prop`).
+- Upgraded **`velo test`** (`compiler/driver`, `compiler/cli`, `compiler/codegen`, `runtime/ffi`) with `--seed <u64>`, `--filter <substr>`, per-test isolated ephemeral virtual filesystem sandboxes (`--mock-fs`, `--mock-fs-file <rel=data>` with path-escape validation and automatic teardown), deterministic SplitMix64 test CSPRNG (`--mock-random`, bit-exact across WASM/WASI, LLVM Native, and `std::testing::Rng::new`), `--mock-all`, failure replay hints (`reproduce with: velo test --seed <N>`), and strict rejection of `--mock-*`/`--seed` in `velo run`.
+- Closed Default-Deny parity in `velo test --target native` (routing native test execution through `run_native_with_caps` with `__VELO_SANDBOX=1`) and fixed WASM Section 4 `funcref` table emission (`wasm_bin.rs` / `codegen`) whenever `call_indirect` appears in a module with zero instantiated closures.
+- Added [`examples/property_testing_financial.velo`](examples/property_testing_financial.velo) and verified end-to-end across WASM/WASI and LLVM Native in `AT-34a..d` (**154/154** workspace tests passing, 0 Clippy warnings).
 
 ### M26 — Formal Security Policy (`SECURITY.md`) & Official Zero-Dependency `velo lsp` Server (`VELO-SPEC-029`)
 - Added transparent bilingual root security policies ([`SECURITY.md`](SECURITY.md) and [`SECURITY.es.md`](SECURITY.es.md)) documenting verified guarantees, explicit current non-guarantees (unaudited PQC / FIPS 140-3 guidance, `unsafe`/`ffi.unsafe` boundaries, deterministic FNV-1a HashMap notes), and private vulnerability reporting.

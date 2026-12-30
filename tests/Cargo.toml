@@ -120,6 +120,10 @@ path = "integration/pqc_v0_5_release_acceptance.rs"
 name = "lsp_and_security_acceptance"
 path = "integration/lsp_and_security_acceptance.rs"
 
+[[test]]
+name = "testing_v2_acceptance"
+path = "integration/testing_v2_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

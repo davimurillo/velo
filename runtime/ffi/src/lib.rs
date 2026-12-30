@@ -1540,6 +1540,39 @@ fn fill_os_random(buf: &mut [u8]) -> Result<(), AbiStatus> {
     f.read_exact(buf).map_err(|e| map_io_err(&e))
 }
 
+static MOCK_RNG_STATE: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn try_fill_mock_random(buf: &mut [u8]) -> bool {
+    if !sandbox_active() {
+        return false;
+    }
+    let Ok(seed_str) = std::env::var("__VELO_MOCK_RANDOM_SEED") else {
+        return false;
+    };
+    let Ok(seed) = seed_str.parse::<u64>() else {
+        return false;
+    };
+    let mut guard = MOCK_RNG_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let state = guard.get_or_insert(seed);
+    let mut off = 0usize;
+    while off < buf.len() {
+        let word = splitmix64_next(state);
+        let bytes = word.to_le_bytes();
+        let take = (buf.len() - off).min(8);
+        buf[off..off + take].copy_from_slice(&bytes[..take]);
+        off += take;
+    }
+    true
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn velo_abi_v0_4_crypto_random_bytes(
     len: i64,
@@ -1559,7 +1592,9 @@ pub unsafe extern "C" fn velo_abi_v0_4_crypto_random_bytes(
     }
     let n = len as usize;
     let mut buf = vec![0u8; n];
-    if let Err(st) = fill_os_random(&mut buf) {
+    if !try_fill_mock_random(&mut buf)
+        && let Err(st) = fill_os_random(&mut buf)
+    {
         unsafe {
             *out_vec = std::ptr::null_mut();
         }

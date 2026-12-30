@@ -390,6 +390,7 @@ pub struct WasmModule {
     func_type_indices: Vec<u32>,
     func_bodies: Vec<FuncBody>,
     table_funcs: Vec<u32>,
+    uses_indirect_table: bool,
     memory_min_pages: u32,
     globals: Vec<(ValType, bool, i32)>,
     exports: Vec<(String, u8, u32)>,
@@ -449,6 +450,11 @@ impl WasmModule {
         let slot = self.table_funcs.len() as u32;
         self.table_funcs.push(func_idx);
         slot
+    }
+
+    /// Ensures funcref table 0 is emitted even when `call_indirect` appears with 0 table entries.
+    pub fn require_indirect_table(&mut self) {
+        self.uses_indirect_table = true;
     }
 
     pub fn add_global_i32(&mut self, mutable: bool, init: i32) -> u32 {
@@ -517,7 +523,7 @@ impl WasmModule {
         }
 
         // Section 4: Table (funcref table 0 for first-class functions & closures)
-        if !self.table_funcs.is_empty() {
+        if !self.table_funcs.is_empty() || self.uses_indirect_table {
             let mut sec = Vec::new();
             encode_u32(1, &mut sec);
             sec.push(0x70); // funcref
