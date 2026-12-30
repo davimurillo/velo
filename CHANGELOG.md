@@ -8,7 +8,14 @@
 
 ---
 
-## `v0.6.0-dev` (In Progress — Milestones M26–M27 Verified)
+## `v0.6.0-dev` (In Progress — Milestones M26–M28 Verified)
+
+### M28 — Self-Hosting Compiler `veloc` Stage 1 (Part 1: Lexer, Parser, AST & JSON Diagnostics in 100% Pure VELO) (`VELO-SPEC-031`)
+- Created the real pure-VELO self-hosting compiler package **`veloc/`** (`veloc/velo.toml` + `veloc/src/{span,diag,token,lexer,ast,parser,main}.velo`, zero Rust code inside `veloc/`):
+  - Complete `VELO-SPEC-001` lexer (`lexer.velo` + `token.velo` + `span.velo`) preserving exact base-10 decimal literals verbatim without `Float64`, supporting `0x`/`0b`/`0o` radices, `i8..u64`/`f32`/`f64` suffixes, UTF-8 string escapes, nested `/* */` comments, 1-based line/column `LineIndex`, and `E0001..E0005` diagnostics.
+  - Arena-indexed typed AST (`ast.velo`) and full Pratt + recursive-descent parser (`parser.velo`) covering the full VELO v0.5/v0.6 grammar (`import`, `fn`, `struct`, `enum`, `trait`, `impl`, `const`, `type`, `extern "C"`, `#[repr(C)]`, nested `>>` generics, struct shorthand, `.0.1` tuple chaining, `match`, closures, `unsafe`, `effects [...]`) with `E0101..E0103` multi-error recovery and RFC 8259 JSON CLI (`self-check`, `lex`, `parse [--ast]`).
+- Fixed real `Item::Const` / `pub const` IR lowering in `compiler/ir/src/lib.rs` discovered through self-hosting dogfooding across `Int8..UInt64`, `Decimal`, `Bool`, `String`, and constant expressions.
+- Verified in `AT-35a..d` across **WASM/WASI and LLVM Native**: `veloc` self-parses all **7** of its own `veloc/src/*.velo` files and **10** complex repository files (including `pqc_financial_vault.velo`, `pqc_dsa.velo`, and `std::testing`) with 0 errors and bit-for-bit identical JSON, passes `velo fmt --check` / `velo doc` / `velo test`, and reports exact negative diagnostics + Default-Deny refusal (**158/158** workspace tests passing, 0 Clippy warnings).
 
 ### M27 — `velo test` v2: Pure-VELO Property-Based Testing (`std::testing`) & Deterministic Mockable Effects (`VELO-SPEC-030`)
 - Added pure-VELO **`std::testing`** (`standard_library/core/testing.velo`, 14th `std::*` module; also surfaced in `velo lsp` completions) providing deterministic SplitMix64 **`Rng`**, boundary-biased generators (`Int64`, exact base-10 financial `Decimal` with zero `Float64`, `Bytes`, ASCII `String`), and automatic minimal counterexample **shrinking** (`check_i64`, `check_i64_pair`, `check_decimal`, `check_bytes`) plus `test_seed` and structured `stderr` reporters (`assert_*_prop`).

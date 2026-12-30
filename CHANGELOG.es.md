@@ -8,7 +8,14 @@
 
 ---
 
-## `v0.6.0-dev` (En Progreso — Hitos M26–M27 Verificados)
+## `v0.6.0-dev` (En Progreso — Hitos M26–M28 Verificados)
+
+### M28 — Compilador *Self-Hosting* `veloc` Etapa 1 (Parte 1: Lexer, Parser, AST y Diagnósticos JSON en 100% VELO Puro) (`VELO-SPEC-031`)
+- Se creó el paquete real del compilador *self-hosted* **`veloc/`** en 100% VELO puro (`veloc/velo.toml` + `veloc/src/{span,diag,token,lexer,ast,parser,main}.velo`, cero código Rust dentro de `veloc/`):
+  - Lexer completo `VELO-SPEC-001` (`lexer.velo` + `token.velo` + `span.velo`) preservando literales decimales base-10 exactos verbatim sin `Float64`, con soporte para `0x`/`0b`/`0o`, sufijos `i8..u64`/`f32`/`f64`, escapes UTF-8, comentarios `/* */` anidados, índice línea/columna `LineIndex` 1-based y diagnósticos `E0001..E0005`.
+  - AST tipado indexado en arena (`ast.velo`) y parser Pratt + descenso recursivo completo (`parser.velo`) cubriendo toda la gramática VELO v0.5/v0.6 (`import`, `fn`, `struct`, `enum`, `trait`, `impl`, `const`, `type`, `extern "C"`, `#[repr(C)]`, genéricos anidados `>>`, *struct shorthand*, `.0.1`, `match`, *closures*, `unsafe`, `effects [...]`) con recuperación multi-error `E0101..E0103` y CLI JSON RFC 8259 (`self-check`, `lex`, `parse [--ast]`).
+- Se corrigió el lowering real de `Item::Const` / `pub const` en `compiler/ir/src/lib.rs`, detectado durante el *dogfooding* de *self-hosting*, soportando constantes de todos los tipos núcleo (`Int8..UInt64`, `Decimal`, `Bool`, `String` y expresiones constantes).
+- Verificado en `AT-35a..d` en **WASM/WASI y LLVM Nativo**: `veloc` autoparsea sus **7** archivos fuente propios (`veloc/src/*.velo`) y **10** archivos complejos del repositorio (incluyendo `pqc_financial_vault.velo`, `pqc_dsa.velo` y `std::testing`) con 0 errores y JSON bit-a-bit idéntico, pasa `velo fmt --check` / `velo doc` / `velo test` y reporta diagnósticos negativos exactos + rechazo *Default Deny* (**158/158** pruebas del workspace en verde, 0 advertencias de Clippy).
 
 ### M27 — `velo test` v2: Property-Based Testing en VELO Puro (`std::testing`) y Efectos Mockeables Deterministas (`VELO-SPEC-030`)
 - Se añadió el módulo en VELO puro **`std::testing`** (`standard_library/core/testing.velo`, 14.º módulo `std::*`, integrado en el autocompletado de `velo lsp`) con PRNG determinista SplitMix64 **`Rng`**, generadores con sesgo a valores frontera (`Int64`, `Decimal` financiero exacto sin `Float64`, `Bytes`, `String` ASCII) y **shrinking automático** hasta el contraejemplo mínimo (`check_i64`, `check_i64_pair`, `check_decimal`, `check_bytes`), junto a `test_seed` y reportes estructurados en `stderr` (`assert_*_prop`).

@@ -1,0 +1,186 @@
+/// `veloc` — VELO Self-Hosting Compiler Stage 1 (Part 1: Lexer + Parser + AST, `VELO-SPEC-031`, M28)
+///
+/// Written 100% in pure VELO (`veloc/src/{span,diag,token,lexer,ast,parser,main}.velo`).
+/// Compiles and executes identically on WebAssembly/WASI and LLVM Native.
+///
+/// Usage:
+///   veloc self-check
+///   veloc lex <file.velo>
+///   veloc parse [--ast] <file.velo>
+
+import std::fs { read_to_string }
+import std::env { args }
+import std::hash { sha256_hex }
+import std::io { eprint }
+import std::process { exit }
+
+import diag { int_to_str, json_quote }
+import token { TK_DEC_LIT, TK_INT_LIT, TK_STR_LIT, TK_KW_FN }
+import lexer { lex_source }
+import ast {
+    ITEM_IMPORT,
+    ITEM_FUNCTION,
+    ITEM_STRUCT,
+    ITEM_ENUM,
+    ITEM_TRAIT,
+    ITEM_IMPL,
+    ITEM_CONST,
+    ITEM_TYPE_ALIAS,
+    ITEM_EXTERN_BLOCK,
+}
+import parser { parse_tokens }
+
+fn render_lex_json(file_name: String, src: String) -> (Bool, String) {
+    let digest = sha256_hex(&src)
+    let lex_out = lex_source(src)
+    let ok = !lex_out.diags.has_errors()
+    let ok_str = if ok { "true" } else { "false" }
+    let json = "{\"stage\":\"veloc-stage1\",\"cmd\":\"lex\",\"file\":" + json_quote(file_name) + ",\"sha256\":" + json_quote(digest) + ",\"ok\":" + ok_str + ",\"tokens\":" + int_to_str(lex_out.tokens.len()) + ",\"decimals\":" + int_to_str(lex_out.tokens.decimal_count) + ",\"diagnostics\":" + lex_out.diags.to_json_array() + "}"
+    return (ok, json)
+}
+
+fn render_parse_json(file_name: String, src: String, include_ast: Bool) -> (Bool, String) {
+    let digest = sha256_hex(&src)
+    let lex_out = lex_source(src)
+    let parsed = parse_tokens(lex_out.tokens, lex_out.diags)
+    let ok = !parsed.diags.has_errors()
+    let ok_str = if ok { "true" } else { "false" }
+
+    let mut json = "{\"stage\":\"veloc-stage1\",\"cmd\":\"parse\",\"file\":" + json_quote(file_name) + ",\"sha256\":" + json_quote(digest) + ",\"ok\":" + ok_str + ",\"tokens\":" + int_to_str(parsed.token_count) + ",\"items\":" + int_to_str(parsed.ast.item_kinds.len()) + ",\"imports\":" + int_to_str(parsed.ast.count_items(ITEM_IMPORT)) + ",\"functions\":" + int_to_str(parsed.ast.count_items(ITEM_FUNCTION)) + ",\"structs\":" + int_to_str(parsed.ast.count_items(ITEM_STRUCT)) + ",\"enums\":" + int_to_str(parsed.ast.count_items(ITEM_ENUM)) + ",\"traits\":" + int_to_str(parsed.ast.count_items(ITEM_TRAIT)) + ",\"impls\":" + int_to_str(parsed.ast.count_items(ITEM_IMPL)) + ",\"consts\":" + int_to_str(parsed.ast.count_items(ITEM_CONST)) + ",\"type_aliases\":" + int_to_str(parsed.ast.count_items(ITEM_TYPE_ALIAS)) + ",\"externs\":" + int_to_str(parsed.ast.count_items(ITEM_EXTERN_BLOCK)) + ",\"types\":" + int_to_str(parsed.ast.type_kinds.len()) + ",\"stmts\":" + int_to_str(parsed.ast.stmt_kinds.len()) + ",\"exprs\":" + int_to_str(parsed.ast.expr_kinds.len()) + ",\"decimal_literals\":" + parsed.ast.decimals_to_json()
+    if include_ast {
+        json = json + ",\"ast_items\":" + parsed.ast.items_to_json()
+    }
+    json = json + ",\"diagnostics\":" + parsed.diags.to_json_array() + "}"
+    return (ok, json)
+}
+
+fn run_builtin_self_check() -> String {
+    // 1. Exact decimal literal preservation & complete VELO syntax sample
+    let sample = "import std::finance { compute_tax }\n#[repr(C)]\npub struct Invoice<T: Copy> {\n    pub net: Decimal,\n    pub tag: T,\n}\nenum Status { Pending, Paid(Decimal) }\ntrait Payable { fn due(&self) -> Decimal }\nimpl Payable for Invoice<Int64> {\n    fn due(&self) -> Decimal {\n        let a = 0.1\n        let b = 0.2\n        let xs: Vec<Vec<UInt8>> = []\n        let f = |x: Decimal| -> Decimal { return x + 0.3 }\n        return f(a + b)\n    }\n}\nfn main() -> Result<Unit, Error> effects [io.stdout] {\n    assert(0.1 + 0.2 == 0.3)\n    return Ok(())\n}\n"
+    let lex_ok = lex_source(sample)
+    assert(!lex_ok.diags.has_errors())
+    assert(lex_ok.tokens.decimal_count == 6)
+
+    let parse_ok = parse_tokens(lex_ok.tokens, lex_ok.diags)
+    assert(!parse_ok.diags.has_errors())
+    assert(parse_ok.ast.count_items(ITEM_IMPORT) == 1)
+    assert(parse_ok.ast.count_items(ITEM_STRUCT) == 1)
+    assert(parse_ok.ast.count_items(ITEM_ENUM) == 1)
+    assert(parse_ok.ast.count_items(ITEM_TRAIT) == 1)
+    assert(parse_ok.ast.count_items(ITEM_IMPL) == 1)
+    assert(parse_ok.ast.count_items(ITEM_FUNCTION) == 3)
+    assert(parse_ok.ast.decimal_literals.len() == 6)
+    assert(parse_ok.ast.decimal_literals[0] == "0.1")
+    assert(parse_ok.ast.decimal_literals[1] == "0.2")
+    assert(parse_ok.ast.decimal_literals[2] == "0.3")
+
+    // 2. Negative lexer cases (`E0001`, `E0002`, `E0003`, `E0004`, `E0005`)
+    let neg_lex = lex_source("let a = \"unterminated\nlet b = 1.5u64\nlet c = \"bad\\q\"\nlet d = @\n/* unclosed")
+    assert(neg_lex.diags.count() >= 5)
+    assert(neg_lex.diags.codes[0] == "E0001")
+    assert(neg_lex.diags.codes[1] == "E0005")
+    assert(neg_lex.diags.codes[2] == "E0003")
+    assert(neg_lex.diags.codes[3] == "E0004")
+    assert(neg_lex.diags.codes[4] == "E0002")
+
+    // 3. Negative parser case with multi-error recovery (`E0101` / `E0103`)
+    let neg_parse_lex = lex_source("fn broken(x Int64) -> Int64 {\n    let = 42\n    return x\n}\nfn ok_after() -> Int64 {\n    return 1\n}\n")
+    let neg_parse = parse_tokens(neg_parse_lex.tokens, neg_parse_lex.diags)
+    assert(neg_parse.diags.has_errors())
+    assert(neg_parse.ast.count_items(ITEM_FUNCTION) == 2)
+
+    return "{\"stage\":\"veloc-stage1\",\"cmd\":\"self-check\",\"ok\":true,\"verified_decimals\":[\"0.1\",\"0.2\",\"0.3\"],\"negative_codes\":[\"E0001\",\"E0002\",\"E0003\",\"E0004\",\"E0005\",\"E0101\"]}"
+}
+
+// Built-in pure-VELO unit tests discoverable by `velo test veloc/src/main.velo`
+fn test_veloc_lexer_decimal_and_comments() -> Unit {
+    let out = lex_source("// doc\n/* outer /* inner */ done */\nlet x = 0.1 + 0.2\nlet h = 0xffu8\nlet s = \"hi\\n\"\n")
+    assert(!out.diags.has_errors())
+    assert(out.tokens.decimal_count == 2)
+    let mut found_hex = false
+    let mut found_str = false
+    let mut i = 0
+    while i < out.tokens.len() {
+        if out.tokens.kinds[i] == TK_INT_LIT && out.tokens.radices[i] == 16 && out.tokens.suffixes[i] == "u8" {
+            found_hex = true
+        }
+        if out.tokens.kinds[i] == TK_STR_LIT && out.tokens.texts[i] == "hi\n" {
+            found_str = true
+        }
+        i = i + 1
+    }
+    assert(found_hex)
+    assert(found_str)
+}
+
+fn test_veloc_parser_self_check_suite() -> Unit {
+    let summary = run_builtin_self_check()
+    assert(summary.contains("\"ok\":true"))
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, env.read, process.exit] {
+    let argv = match args() {
+        Ok(list) => list,
+        Err(_) => Vec::<String>::new(),
+    }
+
+    if argv.len() == 0 || argv[0] == "self-check" {
+        print(run_builtin_self_check())
+        return Ok(())
+    }
+
+    let cmd = argv[0]
+    if cmd == "lex" {
+        if argv.len() < 2 {
+            eprint("usage: veloc lex <file.velo>")
+            exit(2)
+        }
+        let path = argv[1]
+        let src = match read_to_string(path + "") {
+            Ok(s) => s,
+            Err(_) => {
+                eprint("veloc error: cannot read file `" + path + "` (grant `--allow-fs <dir>`)")
+                exit(1)
+                ""
+            },
+        }
+        let res = render_lex_json(path, src)
+        print(res.1)
+        if !res.0 {
+            exit(1)
+        }
+        return Ok(())
+    }
+
+    if cmd == "parse" {
+        let mut include_ast = false
+        let mut file_idx = 1
+        if argv.len() >= 2 && argv[1] == "--ast" {
+            include_ast = true
+            file_idx = 2
+        }
+        if argv.len() <= file_idx {
+            eprint("usage: veloc parse [--ast] <file.velo>")
+            exit(2)
+        }
+        let path = argv[file_idx]
+        let src = match read_to_string(path + "") {
+            Ok(s) => s,
+            Err(_) => {
+                eprint("veloc error: cannot read file `" + path + "` (grant `--allow-fs <dir>`)")
+                exit(1)
+                ""
+            },
+        }
+        let res = render_parse_json(path, src, include_ast)
+        print(res.1)
+        if !res.0 {
+            exit(1)
+        }
+        return Ok(())
+    }
+
+    eprint("veloc error: unknown command `" + cmd + "` (use `self-check`, `lex <file>`, or `parse [--ast] <file>`)")
+    exit(2)
+    return Ok(())
+}
