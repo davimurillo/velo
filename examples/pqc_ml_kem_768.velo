@@ -1,0 +1,100 @@
+// VELO M22 Reference Example (`VELO-SPEC-025`):
+// Pure-VELO Post-Quantum Cryptography:
+// - `std::sha3`: NIST FIPS 202 SHA3-256, SHA3-512, SHAKE128, SHAKE256
+// - `std::crypto::pqc`: NIST FIPS 203 `ML-KEM-768` (Kyber-768) Key Encapsulation
+//   verified bit-for-bit against official NIST FIPS 203 / OpenSSL 3.6.2 test vectors,
+//   including constant-time implicit rejection and OS/WASI CSPRNG round-trip.
+
+import std::hash { bytes_to_hex, sha256_bytes }
+import std::sha3 { sha3_256_hex, sha3_512_hex, shake128, shake256 }
+import std::crypto { ct_eq, zeroize }
+import std::crypto::pqc {
+    MlKem768KeyPair,
+    MlKem768Encap,
+    ml_kem_768_keygen_derand,
+    ml_kem_768_encaps_derand,
+    ml_kem_768_decaps,
+    ml_kem_768_keygen,
+    ml_kem_768_encaps,
+}
+
+fn seq_bytes(start: Int64, len: Int64) -> Bytes {
+    let mut out = Bytes::new()
+    let mut i = 0
+    while i < len {
+        out.push(UInt8::try_from_i64(start + i).unwrap())
+        i = i + 1
+    }
+    return out
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
+    // 1. NIST FIPS 202 SHA-3 & SHAKE verification ("abc")
+    let msg = "abc".as_bytes()
+    let h256 = sha3_256_hex(msg.as_slice())
+    assert(h256 == "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532")
+    let h512 = sha3_512_hex(msg.as_slice())
+    assert(h512 == "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0")
+    let xof128 = shake128(msg.as_slice(), 32)?
+    assert(bytes_to_hex(xof128.as_slice()) == "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8")
+    let xof256 = shake256(msg.as_slice(), 32)?
+    assert(bytes_to_hex(xof256.as_slice()) == "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739")
+    print(h256)
+
+    // 2. Deterministic NIST FIPS 203 ML-KEM-768 KAT (bit-exact with OpenSSL 3.6.2)
+    let d = seq_bytes(0, 32)
+    let z = seq_bytes(32, 32)
+    let m = seq_bytes(64, 32)
+
+    let kp = ml_kem_768_keygen_derand(d.as_slice(), z.as_slice())?
+    assert(kp.ek.len() == 1184)
+    assert(kp.dk.len() == 2400)
+    let ek_sha = sha256_bytes(kp.ek.as_slice())
+    let dk_sha = sha256_bytes(kp.dk.as_slice())
+    assert(bytes_to_hex(ek_sha.as_slice()) == "0b7934c83125c788995e2ba6bd761e33046b3e40571be53e023309a29f398cc9")
+    assert(bytes_to_hex(dk_sha.as_slice()) == "dac268bde6a8dd238e9887117d6b664e7a7a9350ad6b7c08a948e504809572a5")
+
+    let enc = ml_kem_768_encaps_derand(kp.ek.as_slice(), m.as_slice())?
+    assert(enc.ciphertext.len() == 1088)
+    assert(enc.shared_secret.len() == 32)
+    let ct_sha = sha256_bytes(enc.ciphertext.as_slice())
+    assert(bytes_to_hex(ct_sha.as_slice()) == "dbf4e9aa48b078ad46ec1c9c47bda8c2d2fec9d0e7a21bd48d2238a2abedb856")
+    assert(bytes_to_hex(enc.shared_secret.as_slice()) == "9cddd089ffe70e3996e76f7c8d06746df34d07e8657bc0fcf2bb0e1c3084aea1")
+
+    let dec_ss = ml_kem_768_decaps(kp.dk.as_slice(), enc.ciphertext.as_slice())?
+    assert(ct_eq(enc.shared_secret.as_slice(), dec_ss.as_slice()))
+    print(bytes_to_hex(dec_ss.as_slice()))
+
+    // 3. Constant-time implicit rejection on 1-bit ciphertext tamper (FIPS 203 Alg. 18)
+    let mut tampered = Bytes::new()
+    let mut i = 0
+    while i < enc.ciphertext.len() {
+        tampered.push(enc.ciphertext[i])
+        i = i + 1
+    }
+    tampered[0] = tampered[0] ^ 0x01u8
+    let rej_ss = ml_kem_768_decaps(kp.dk.as_slice(), tampered.as_slice())?
+    assert(!ct_eq(enc.shared_secret.as_slice(), rej_ss.as_slice()))
+    assert(bytes_to_hex(rej_ss.as_slice()) == "dcfc80c6db46ff7028e3a4398651c063ae7a42c107a6dc8cb07141861698ab92")
+    print(bytes_to_hex(rej_ss.as_slice()))
+
+    // 4. Live OS/WASI CSPRNG ML-KEM-768 key exchange (requires `--allow-random`)
+    match ml_kem_768_keygen() {
+        Ok(live_kp) => {
+            let mut kp_mut = live_kp
+            let mut live_enc = ml_kem_768_encaps(kp_mut.ek.as_slice())?
+            let mut live_ss = ml_kem_768_decaps(kp_mut.dk.as_slice(), live_enc.ciphertext.as_slice())?
+            assert(ct_eq(live_enc.shared_secret.as_slice(), live_ss.as_slice()))
+            zeroize(kp_mut.dk.as_mut_slice())
+            zeroize(live_enc.shared_secret.as_mut_slice())
+            zeroize(live_ss.as_mut_slice())
+            print("live_pqc_ok")
+        }
+        Err(err) => {
+            assert(err.code() == 14)
+            print("csprng_default_deny_ok")
+        }
+    }
+
+    return Ok(())
+}

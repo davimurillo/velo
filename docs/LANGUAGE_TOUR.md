@@ -366,7 +366,34 @@ fn systems_demo() -> Result<Unit, Error> effects [sys.unsafe] {
 
 ---
 
-## 15. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
+## 15. Post-Quantum Cryptography: `std::sha3` (FIPS 202) & `std::crypto::pqc` `ML-KEM-768` (FIPS 203) (`VELO-SPEC-025`)
+
+- **Pure-VELO NIST FIPS 202 (`std::sha3`):** `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128`, and `shake256` built directly on `Keccak-f[1600]` (`UInt64` + `.rotate_left`).
+- **Pure-VELO NIST FIPS 203 (`std::crypto::pqc`):** `ML-KEM-768` (`ek` 1,184 B, `dk` 2,400 B, `ciphertext` 1,088 B, `shared_secret` 32 B) with Move-only key structs (`MlKem768KeyPair`, `MlKem768Encap` → `E0402`), branchless Barrett reduction and compression, FIPS 203 §7.2/§7.3 validation (`InvalidFormat = 5`), constant-time implicit rejection (`ct_eq` + `ct_select_u8`), volatile `zeroize`, and Default-Deny `effects [crypto.random]` (`--allow-random`).
+
+```velo
+import std::sha3 { sha3_256_hex }
+import std::crypto { ct_eq, zeroize }
+import std::crypto::pqc { ml_kem_768_keygen, ml_kem_768_encaps, ml_kem_768_decaps }
+
+fn pqc_exchange() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
+    let mut alice = ml_kem_768_keygen()?
+    let mut bob = ml_kem_768_encaps(alice.ek.as_slice())?
+    let mut alice_ss = ml_kem_768_decaps(alice.dk.as_slice(), bob.ciphertext.as_slice())?
+
+    assert(ct_eq(bob.shared_secret.as_slice(), alice_ss.as_slice()))
+    print(sha3_256_hex(alice_ss.as_slice()))
+
+    zeroize(alice.dk.as_mut_slice())
+    zeroize(bob.shared_secret.as_mut_slice())
+    zeroize(alice_ss.as_mut_slice())
+    return Ok(())
+}
+```
+
+---
+
+## 16. Ownership, Borrowing (NLL), `Result<T, E>`, and Default-Deny Effects
 
 - **Immutability by default:** `let` is immutable (`E0401`); use `let mut` for mutation.
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).

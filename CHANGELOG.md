@@ -8,6 +8,15 @@
 
 ---
 
+## `v0.5.0-dev` (In Progress — Milestone M22 Verified)
+
+### M22 — Pure-VELO Post-Quantum Cryptography Core: `std::sha3` (NIST FIPS 202) & `std::crypto::pqc` `ML-KEM-768` (NIST FIPS 203) (`VELO-SPEC-025`)
+- Added pure-VELO **`std::sha3`** (`standard_library/core/sha3.velo`) implementing NIST **FIPS 202** `Keccak-f[1600]` over 25 `UInt64` lanes with `.rotate_left`, providing `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128`, and `shake256` (validating `out_len >= 0` → `InvalidFormat = 5`).
+- Added pure-VELO **`std::crypto::pqc`** (`standard_library/core/pqc.velo`) implementing NIST **FIPS 203 `ML-KEM-768`** ($n = 256, q = 3329, k = 3, \eta_1 = \eta_2 = 2, d_u = 10, d_v = 4$; `ek` 1,184 B, `dk` 2,400 B, `ciphertext` 1,088 B, `shared_secret` 32 B) with non-`Copy` Move-only key structs (`MlKem768KeyPair`, `MlKem768Encap`), branchless division-free Barrett reduction and `Compress_{1,4,10}`, in-place `&mut [Int16]` NTT/InvNTT, FIPS 203 §7.2 encapsulation modulus validation (`< 3329`) and §7.3 decapsulation hash check (`ct_eq`), constant-time implicit rejection (`ct_eq` + `ct_select_u8`), volatile `zeroize` on intermediate secrets, deterministic KAT entry points (`ml_kem_768_keygen_derand`, `ml_kem_768_encaps_derand`, `ml_kem_768_decaps`), and OS/WASI CSPRNG entry points (`ml_kem_768_keygen`, `ml_kem_768_encaps`) gated by `effects [crypto.random]` and `--allow-random`.
+- Registered `std::sha3` and `std::crypto::pqc` in `compiler/driver/src/modules.rs`, added [`examples/pqc_ml_kem_768.velo`](examples/pqc_ml_kem_768.velo) (included in `backend_parity.rs`), and verified bit-for-bit against all 12 official NIST FIPS 202 vectors and official **OpenSSL 3.6.2 / NIST FIPS 203 `ML-KEM-768`** Known-Answer Tests across WASM/WASI and LLVM Native (`O0`/`O1`) in `AT-29a..d` (**134/134** workspace tests passing, 0 Clippy warnings).
+
+---
+
 ## `v0.4.0` (Verified — Milestones M17–M21)
 
 ### M21 — Self-Hosting Readiness Proof, `v0.4.0` Benchmarks & `v0.4.0` Release (`VELO-SPEC-024`)

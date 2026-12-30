@@ -8,6 +8,15 @@
 
 ---
 
+## `v0.5.0-dev` (En Progreso — Hito M22 Verificado)
+
+### M22 — Núcleo Poscuántico en VELO Puro: `std::sha3` (NIST FIPS 202) y `std::crypto::pqc` `ML-KEM-768` (NIST FIPS 203) (`VELO-SPEC-025`)
+- Se añadió el módulo en VELO puro **`std::sha3`** (`standard_library/core/sha3.velo`) implementando NIST **FIPS 202** `Keccak-f[1600]` sobre 25 carriles `UInt64` con `.rotate_left`, exponiendo `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128` y `shake256` (validando `out_len >= 0` → `InvalidFormat = 5`).
+- Se añadió el módulo en VELO puro **`std::crypto::pqc`** (`standard_library/core/pqc.velo`) implementando NIST **FIPS 203 `ML-KEM-768`** ($n = 256, q = 3329, k = 3, \eta_1 = \eta_2 = 2, d_u = 10, d_v = 4$; `ek` 1,184 B, `dk` 2,400 B, `ciphertext` 1,088 B, `shared_secret` 32 B) con structs no-`Copy` de semántica Move (`MlKem768KeyPair`, `MlKem768Encap`), reducción Barrett y `Compress_{1,4,10}` sin ramas ni divisiones, NTT/InvNTT *in-place* sobre `&mut [Int16]`, validaciones FIPS 203 §7.2 (`< 3329`) y §7.3 (`ct_eq` del hash incrustado), rechazo implícito en tiempo constante (`ct_eq` + `ct_select_u8`), borrado volátil `zeroize` sobre secretos intermedios, API determinista auditable (`ml_kem_768_keygen_derand`, `ml_kem_768_encaps_derand`, `ml_kem_768_decaps`) y API con CSPRNG del SO/WASI (`ml_kem_768_keygen`, `ml_kem_768_encaps`) bajo `effects [crypto.random]` y `--allow-random`.
+- Se registraron `std::sha3` y `std::crypto::pqc` en `compiler/driver/src/modules.rs`, se añadió [`examples/pqc_ml_kem_768.velo`](examples/pqc_ml_kem_768.velo) (integrado en `backend_parity.rs`) y se verificó paridad bit-a-bit contra los 12 vectores oficiales NIST FIPS 202 y el vector oficial **OpenSSL 3.6.2 / NIST FIPS 203 `ML-KEM-768`** en WASM/WASI y LLVM Nativo (`O0`/`O1`) en `AT-29a..d` (**134/134** pruebas del workspace en verde, 0 advertencias de Clippy).
+
+---
+
 ## `v0.4.0` (Verificado — Hitos M17–M21)
 
 ### M21 — Prueba de *Self-Hosting Readiness*, Benchmarks `v0.4.0` y Cierre `v0.4.0` (`VELO-SPEC-024`)

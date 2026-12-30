@@ -2,7 +2,7 @@
   <img src="../docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.4.0`)
+# VELO — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.5.0-dev`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.
 
@@ -60,6 +60,7 @@
 | `VELO-SPEC-022` | 0.4.0 | E/S Real de Sistema (`std::fs`, `std::io`, `std::env`, `std::process`) y CSPRNG (`std::crypto`) bajo *Default Deny* (Hito M19) | `VERIFIED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-022-os-wasi-io-and-csprng.md` |
 | `VELO-SPEC-023` | 0.4.0 | Perfil `VELO SYSTEMS` (`unsafe`, `*const T`/`*mut T`, `Arena`) y Primitivas Criptográficas (`zeroize`, `ct_*`) (Hito M20) | `VERIFIED` | `SPECIFICATIONS/MEMORY_ENGINE/VELO-SPEC-023-systems-unsafe-pointers-arena-ct.md` |
 | `VELO-SPEC-024` | 0.4.0 | Prueba de Preparación para *Self-Hosting* en VELO Puro, Benchmarks y Cierre `v0.4.0` (Hito M21) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-024-self-hosting-readiness-and-v0-4-release.md` |
+| `VELO-SPEC-025` | 0.5.0 | Motor Poscuántico Base: `std::sha3` (FIPS 202) y `std::crypto::pqc` `ML-KEM-768` (FIPS 203) en VELO Puro (Hito M22) | `VERIFIED` | `SPECIFICATIONS/SECURITY/VELO-SPEC-025-pqc-sha3-and-ml-kem-768.md` |
 
 ---
 
@@ -121,3 +122,11 @@
 | E/S real de sistema (`std::fs`, `std::io`, `std::env`, `std::process`), CSPRNG (`std::crypto::random_bytes`) y sandbox *Default Deny* (`--allow-fs`, `--allow-env`, `--env`, `--allow-random`, `--`) | `VELO-SPEC-022` | `VERIFIED` | `AT-26a..d` (paridad bit-a-bit `stdout`/`stderr`/exit code WASM vs LLVM `O0`/`O1`, `NotFound (13)`/`PermissionDenied (14)`/`InvalidUtf8 (17)`/`InvalidFormat (5)`, bloqueo *Default Deny* + anti-*path-traversal* `../`, ocultamiento `__VELO_*`, CSPRNG `random_get`/`arc4random_buf` + SHA-256, `E0501`/`W0101`, `velo fmt --check`) + `standard_library/core/{fs,io,env,process,crypto}.velo` + `examples/os_io_and_csprng.velo` |
 | Perfil `VELO SYSTEMS` (`unsafe { ... }`, `*const T`/`*mut T`, `Arena` determinista con NLL y `.reset_zeroize()`) y primitivas criptográficas (`std::crypto::{zeroize, ct_eq, ct_select_u8/i16/u32}`) | `VELO-SPEC-023` | `VERIFIED` | `AT-27a..d` (paridad bit-a-bit WASM vs LLVM `O0`/`O1`, `unsafe` bajo `--profile systems` + `effects [sys.unsafe]`, punteros crudos sobre `Int64`/`UInt8`/`Decimal`/`struct`, `Arena` con alineaciones 1/4/8/16 y `OutOfMemory (15)`/`InvalidFormat (5)`, `zeroize` volátil + `ct_eq`/`ct_select_*`, `E0501`/`E0502`/`E0503`/`E0401`–`E0404`/`E0312`, `velo fmt --check`) + `standard_library/core/crypto.velo` + `examples/systems_arena_and_crypto.velo` |
 | Prueba de preparación para *self-hosting* en VELO puro, benchmarks `v0.4.0` y lanzamiento `VELO v0.4.0` | `VELO-SPEC-024` | `VERIFIED` | `AT-28a..c` (mini-compilador en VELO puro con lexer `Bytes`, parser recursivo `Box<Expr>`, `HashSet`/`HashMap`, `std::fs` + `--allow-fs`, SHA-256, `Arena::reset_zeroize`, paridad WASM vs LLVM `O0`/`O1`, `velo --version`/`doctor` `0.4.0`, `velo fmt --check`, `velo doc` sobre los 9 módulos `std::*`) + `examples/self_host_mini_compiler.velo` + `benchmarks/RESULTS.{md,es.md}` |
+
+---
+
+## 7. Matriz de Funcionalidades (`VELO v0.5.0-dev` — Hito M22 Verificado)
+
+| Componente | Especificación | Estado | Evidencia de pruebas |
+|---|---|---|---|
+| Motor Poscuántico en VELO puro: `std::sha3` (NIST FIPS 202: `Keccak-f[1600]`, `sha3_256`, `sha3_512`, `shake128`, `shake256`) y `std::crypto::pqc` (NIST FIPS 203 `ML-KEM-768` con NTT/InvNTT *in-place*, reducción Barrett sin ramas, validaciones §7.2/§7.3, rechazo implícito en tiempo constante `ct_eq`/`ct_select_u8` y borrado volátil `zeroize`) | `VELO-SPEC-025` | `VERIFIED` | `AT-29a..d` (12 vectores oficiales NIST FIPS 202, KAT oficial NIST FIPS 203 / OpenSSL 3.6.2 bit-a-bit en `ek` 1184B / `dk` 2400B / `ct` 1088B / `ss` 32B, rechazo implícito exacto ante alteración de 1 bit, intercambio en vivo OS/WASI CSPRNG bajo `--allow-random` vs `PermissionDenied (14)`, rechazos `InvalidFormat (5)` §7.2/§7.3, `E0501`/`E0402`/`W0101`, `velo fmt --check`, `velo doc` y paridad WASM vs LLVM `O0`/`O1`) + `standard_library/core/{sha3,pqc}.velo` + `examples/pqc_ml_kem_768.velo` |
