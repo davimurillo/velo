@@ -271,10 +271,12 @@ fn at_38a_veloc_stage2_all_13_modules_fmt_and_pure_tests() {
         "veloc/src/ast.velo",
         "veloc/src/parser.velo",
         "veloc/src/checker.velo",
+        "veloc/src/generics.velo",
         "veloc/src/ir.velo",
         "veloc/src/wasm_bin.velo",
         "veloc/src/codegen_rt_col.velo",
         "veloc/src/codegen_rt_wasi.velo",
+        "veloc/src/codegen_rt_sys.velo",
         "veloc/src/codegen_wasm.velo",
         "veloc/src/main.velo",
     ];
@@ -611,30 +613,22 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         "Int8 checked overflow must trap at runtime"
     );
 
-    for (name, bad_src) in [
-        ("trait_e0701", "trait T { fn f(&self) -> Int64 }\nfn main() -> Unit {}\n"),
-        (
-            "unsafe_e0701",
-            "fn main() -> Unit effects [sys.unsafe] {\n    unsafe { let _ = 1 }\n}\n",
-        ),
-        (
-            "closure_e0701",
-            "fn main() -> Unit {\n    let f = |x: Int64| -> Int64 { return x }\n}\n",
-        ),
-    ] {
-        let bp = base.join(format!("{name}.velo"));
-        let bw = base.join(format!("{name}.wasm"));
-        fs::write(&bp, bad_src).unwrap();
-        let (bc, bj) = run_veloc_both(
-            &wasm_bin,
-            &native_bin,
-            std::slice::from_ref(&base),
-            &["build", bp.to_str().unwrap(), "-o", bw.to_str().unwrap()],
-        );
-        assert_eq!(bc, 1, "{name}: expected Stage 3 boundary exit 1");
-        assert!(bj.contains("E0701"), "{name}: expected E0701, got {bj}");
-        assert!(!bw.exists(), "{name}: aborted build must not emit wasm");
-    }
+    let (name, bad_src) = (
+        "extern_pascal_e0601",
+        "extern \"Pascal\" {\n    fn p_add(a: Int64, b: Int64) -> Int64\n}\nfn main() -> Unit {}\n",
+    );
+    let bp = base.join(format!("{name}.velo"));
+    let bw = base.join(format!("{name}.wasm"));
+    fs::write(&bp, bad_src).unwrap();
+    let (bc, bj) = run_veloc_both(
+        &wasm_bin,
+        &native_bin,
+        std::slice::from_ref(&base),
+        &["build", bp.to_str().unwrap(), "-o", bw.to_str().unwrap()],
+    );
+    assert_eq!(bc, 1, "{name}: expected Stage 3 boundary exit 1");
+    assert!(bj.contains("E0601"), "{name}: expected E0601, got {bj}");
+    assert!(!bw.exists(), "{name}: aborted build must not emit wasm");
 
     let _ = fs::remove_dir_all(&base);
 }

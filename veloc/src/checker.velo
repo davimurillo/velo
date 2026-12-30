@@ -9,6 +9,17 @@
 /// - Direct & transitive Default-Deny effects checking (`E0501`).
 
 import diag { DiagBag, int_to_str }
+import generics {
+    parse_tparams_meta,
+    split_trait_bounds,
+    split_base_and_targs,
+    split_fn_type_str,
+    subst_type_expr,
+    unify_type_pat,
+    split_impl_name,
+    build_item_parent_map,
+    peel_ref,
+}
 import ast {
     Ast,
     ITEM_IMPORT,
@@ -310,6 +321,22 @@ fn extract_impl_owner(extra: String) -> String {
     return strip_type_args(sub_str(extra, 5, n))
 }
 
+fn extract_extern_abi(extra: String) -> String {
+    if !extra.starts_with("extern \"") {
+        return ""
+    }
+    let raw = extra.as_bytes()
+    let n = raw.len()
+    let mut i = 8
+    while i < n {
+        if raw[i] == 34u8 {
+            return sub_str(extra + "", 8, i)
+        }
+        i = i + 1
+    }
+    return ""
+}
+
 fn extract_import_alias(extra: String) -> String {
     if extra.starts_with("as ") {
         let n = extra.as_bytes().len()
@@ -383,6 +410,24 @@ fn types_compatible(expected: String, actual: String) -> Bool {
     if e.starts_with("Vec<") && a.starts_with("Vec<") {
         return types_compatible(extract_generic_inner(e + "", "Vec<"), extract_generic_inner(a + "", "Vec<"))
     }
+    if e.starts_with("Box<") && a.starts_with("Box<") {
+        return types_compatible(extract_generic_inner(e + "", "Box<"), extract_generic_inner(a + "", "Box<"))
+    }
+    if e.starts_with("fn(") && a.starts_with("fn(") {
+        let fp = split_fn_type_str(e + "")
+        let ap = split_fn_type_str(a + "")
+        if fp.0.len() != ap.0.len() {
+            return false
+        }
+        let mut i = 0
+        while i < fp.0.len() {
+            if !types_compatible(fp.0[i], ap.0[i]) {
+                return false
+            }
+            i = i + 1
+        }
+        return types_compatible(fp.1, ap.1)
+    }
     // Allow generic struct/enum base name match when caller/literal omits generic specialization
     if strip_type_args(e + "") == strip_type_args(a + "") && (e.contains("<") || a.contains("<")) {
         return true
@@ -409,6 +454,8 @@ struct Checker {
     ast: Ast,
     diags: DiagBag,
     deny_unused_result: Bool,
+    lang_profile: String,
+    in_unsafe: Bool,
 
     // Pre-sized metadata for unsuffixed integer literal unification
     unsuf_exprs: HashSet<Int64>,
@@ -421,6 +468,25 @@ struct Checker {
     fn_p_counts: Vec<Int64>,
     fn_p_names: Vec<String>,
     fn_p_types: Vec<String>,
+    fn_tparams: HashMap<String, String>,
+    fn_impl_owners: HashMap<String, String>,
+
+    // Trait & generic registries (`VELO-SPEC-015`, `VELO-SPEC-035`)
+    trait_names: HashSet<String>,
+    trait_m_keys: HashMap<String, Int64>,
+    trait_m_csv: HashMap<String, String>,
+    trait_m_recvs: Vec<String>,
+    trait_m_rets: Vec<String>,
+    trait_m_effs: Vec<String>,
+    trait_m_p_starts: Vec<Int64>,
+    trait_m_p_counts: Vec<Int64>,
+    trait_m_p_types: Vec<String>,
+    concrete_trait_impls: HashSet<String>,
+    cond_trait_traits: Vec<String>,
+    cond_trait_targets: Vec<String>,
+    cond_trait_tparams: Vec<String>,
+    struct_tparams: HashMap<String, String>,
+    enum_tparams: HashMap<String, String>,
 
     // Struct fields (`Struct.field` -> field type), enum variants, constants, aliases, external modules
     known_types: HashMap<String, Int64>,
@@ -431,17 +497,21 @@ struct Checker {
     imported_globals: HashMap<String, String>,
     imported_aliases: HashMap<String, String>,
 
-    // Lexical scope stack
+    // Lexical scope stack & closure capture tracking
     var_names: Vec<String>,
     var_types: Vec<String>,
     var_muts: Vec<Bool>,
     var_depths: Vec<Int64>,
     scope_depth: Int64,
+    closure_min_vars: Vec<Int64>,
 
     // Current enclosing function context
     current_ret: String,
     current_effs: String,
     current_self: String,
+    current_self_full: String,
+    active_tp_names: Vec<String>,
+    active_tp_bounds: Vec<String>,
 
     // Statistics
     checked_functions: Int64,
@@ -450,11 +520,14 @@ struct Checker {
 }
 
 impl Checker {
-    fn new(ast: Ast, parse_diags: DiagBag, deny_unused: Bool) -> Checker {
+    fn new(ast: Ast, parse_diags: DiagBag, deny_unused: Bool, lang_profile: String) -> Checker {
+        let eff_deny = deny_unused || lang_profile == "pro"
         return Checker {
             ast: ast,
             diags: parse_diags,
-            deny_unused_result: deny_unused,
+            deny_unused_result: eff_deny,
+            lang_profile: lang_profile,
+            in_unsafe: false,
             unsuf_exprs: HashSet::<Int64>::new(),
             fn_map: HashMap::<String, Int64>::new(),
             fn_rets: Vec::<String>::new(),
@@ -463,6 +536,23 @@ impl Checker {
             fn_p_counts: Vec::<Int64>::new(),
             fn_p_names: Vec::<String>::new(),
             fn_p_types: Vec::<String>::new(),
+            fn_tparams: HashMap::<String, String>::new(),
+            fn_impl_owners: HashMap::<String, String>::new(),
+            trait_names: HashSet::<String>::new(),
+            trait_m_keys: HashMap::<String, Int64>::new(),
+            trait_m_csv: HashMap::<String, String>::new(),
+            trait_m_recvs: Vec::<String>::new(),
+            trait_m_rets: Vec::<String>::new(),
+            trait_m_effs: Vec::<String>::new(),
+            trait_m_p_starts: Vec::<Int64>::new(),
+            trait_m_p_counts: Vec::<Int64>::new(),
+            trait_m_p_types: Vec::<String>::new(),
+            concrete_trait_impls: HashSet::<String>::new(),
+            cond_trait_traits: Vec::<String>::new(),
+            cond_trait_targets: Vec::<String>::new(),
+            cond_trait_tparams: Vec::<String>::new(),
+            struct_tparams: HashMap::<String, String>::new(),
+            enum_tparams: HashMap::<String, String>::new(),
             known_types: HashMap::<String, Int64>::new(),
             type_aliases: HashMap::<String, String>::new(),
             struct_fields: HashMap::<String, String>::new(),
@@ -475,9 +565,13 @@ impl Checker {
             var_muts: Vec::<Bool>::new(),
             var_depths: Vec::<Int64>::new(),
             scope_depth: 0,
+            closure_min_vars: Vec::<Int64>::new(),
             current_ret: "Unit",
             current_effs: "",
             current_self: "",
+            current_self_full: "",
+            active_tp_names: Vec::<String>::new(),
+            active_tp_bounds: Vec::<String>::new(),
             checked_functions: 0,
             checked_exprs: 0,
             checked_decimals: 0,
@@ -534,92 +628,95 @@ impl Checker {
         self.fn_map.insert(full_name, idx)
     }
 
-    fn register_own_ast_symbols(&mut self) -> Unit {
-        let n = self.ast.item_kinds.len()
-        let mut i = 0
-        while i < n {
-            let k = self.ast.item_kinds[i]
-            if k == ITEM_STRUCT {
-                let sname = self.ast.item_names[i]
-                self.known_types.insert(sname + "", 1)
-                let nf = self.ast.field_item_ids.len()
-                let mut fi = 0
-                while fi < nf {
-                    if self.ast.field_item_ids[fi] == i {
-                        let fk = sname + "." + self.ast.field_names[fi]
-                        let fv = norm_type(self.ast.field_types[fi])
-                        self.struct_fields.insert(fk, fv)
-                    }
-                    fi = fi + 1
-                }
-            } else if k == ITEM_ENUM {
-                let ename = self.ast.item_names[i]
-                self.known_types.insert(ename + "", 2)
-                let nf = self.ast.field_item_ids.len()
-                let mut vi = 0
-                while vi < nf {
-                    if self.ast.field_item_ids[vi] == i {
-                        let vname = self.ast.field_names[vi]
-                        self.enum_ctors.insert(ename + "::" + vname, ename + "")
-                        self.enum_ctors.insert(vname, ename + "")
-                    }
-                    vi = vi + 1
-                }
-            } else if k == ITEM_TYPE_ALIAS {
-                let an = self.ast.item_names[i]
-                let av = norm_type(self.ast.item_ret_types[i])
-                self.type_aliases.insert(an, av)
-            } else if k == ITEM_CONST {
-                let cn = self.ast.item_names[i]
-                let cv = norm_type(self.ast.item_ret_types[i])
-                self.const_types.insert(cn, cv)
-            } else if k == ITEM_FUNCTION {
-                let owner = extract_impl_owner(self.ast.item_extra[i])
-                let fname = self.ast.item_names[i]
-                let key = if owner != "" { owner + "::" + fname } else { fname }
-                let mut pts = Vec::<String>::new()
-                let np = self.ast.param_item_ids.len()
-                let mut pi = 0
-                while pi < np {
-                    if self.ast.param_item_ids[pi] == i {
-                        let pt = self.ast.param_types[pi]
-                        if pt != "Self" && pt != "&Self" && pt != "&mut Self" {
-                            pts.push(pt)
-                        }
-                    }
-                    pi = pi + 1
-                }
-                let ret_t = self.ast.item_ret_types[i]
-                let effs_s = self.ast.item_effects[i]
-                self.register_sig(key, pts, ret_t, effs_s)
-            }
-            i = i + 1
-        }
-    }
-
-    fn register_ast_symbols(&mut self, src_ast: &Ast, only_pub: Bool) -> Unit {
+    fn register_ast_common(&mut self, src_ast: &Ast, is_own: Bool, only_pub: Bool) -> Unit {
+        let parents = build_item_parent_map(
+        src_ast.item_kinds.as_slice(),
+        src_ast.item_param_counts.as_slice(),
+        ITEM_TRAIT,
+        ITEM_IMPL,
+        ITEM_FUNCTION,
+        )
         let n = src_ast.item_kinds.len()
         let mut i = 0
         while i < n {
             let k = src_ast.item_kinds[i]
             let is_pub = src_ast.item_is_pub[i]
-            if k == ITEM_STRUCT && (!only_pub || is_pub) {
+            if k == ITEM_TRAIT && (!only_pub || is_pub) {
+                let tname = src_ast.item_names[i]
+                let _ = self.trait_names.insert(tname + "")
+                let mut mlist = ""
+                let mut mi = 0
+                while mi < n {
+                    if parents[mi] == i && src_ast.item_kinds[mi] == ITEM_FUNCTION {
+                        let mname = src_ast.item_names[mi]
+                        let tkey = tname + "::" + mname
+                        if self.trait_m_keys.contains_key(tkey + "") {
+                            self.err_at(
+                            "E0202",
+                            "duplicate method `" + mname + "` in trait `" + tname + "`",
+                            src_ast.item_lines[mi],
+                            src_ast.item_cols[mi],
+                            )
+                        } else {
+                            let idx = self.trait_m_rets.len()
+                            let mut recv = ""
+                            let p_start = self.trait_m_p_types.len()
+                            let mut p_cnt = 0
+                            let np = src_ast.param_item_ids.len()
+                            let mut pi = 0
+                            while pi < np {
+                                if src_ast.param_item_ids[pi] == mi {
+                                    let pt = src_ast.param_types[pi]
+                                    if pt == "Self" || pt == "&Self" || pt == "&mut Self" {
+                                        recv = pt + ""
+                                    } else {
+                                        self.trait_m_p_types.push(norm_type(pt))
+                                        p_cnt = p_cnt + 1
+                                    }
+                                }
+                                pi = pi + 1
+                            }
+                            self.trait_m_recvs.push(recv)
+                            self.trait_m_rets.push(norm_type(src_ast.item_ret_types[mi]))
+                            self.trait_m_effs.push(src_ast.item_effects[mi])
+                            self.trait_m_p_starts.push(p_start)
+                            self.trait_m_p_counts.push(p_cnt)
+                            self.trait_m_keys.insert(tkey + "", idx)
+                            mlist = mlist + mname + ","
+                        }
+                    }
+                    mi = mi + 1
+                }
+                self.trait_m_csv.insert(tname + "", mlist)
+            } else if k == ITEM_STRUCT && (!only_pub || is_pub) {
                 let sname = src_ast.item_names[i]
-                self.known_types.insert(sname + "", 1)
+                let _ = self.known_types.insert(sname + "", 1)
+                let stp = parse_tparams_meta(src_ast.item_extra[i])
+                if stp.0.len() > 0 {
+                    self.struct_tparams.insert(sname + "", src_ast.item_extra[i])
+                }
                 let nf = src_ast.field_item_ids.len()
                 let mut fi = 0
+                let mut fcsv = ""
                 while fi < nf {
                     if src_ast.field_item_ids[fi] == i {
-                        self.struct_fields.insert(
-                        sname + "." + src_ast.field_names[fi],
-                        norm_type(src_ast.field_types[fi]),
-                        )
+                        let fn_i = src_ast.field_names[fi]
+                        let fk = sname + "." + fn_i
+                        let fv = norm_type(src_ast.field_types[fi])
+                        self.struct_fields.insert(fk, fv + "")
+                        if fcsv != "" { fcsv = fcsv + "," }
+                        fcsv = fcsv + fn_i + ":" + fv
                     }
                     fi = fi + 1
                 }
+                self.struct_fields.insert(sname + "", fcsv)
             } else if k == ITEM_ENUM && (!only_pub || is_pub) {
                 let ename = src_ast.item_names[i]
-                self.known_types.insert(ename + "", 2)
+                let _ = self.known_types.insert(ename + "", 2)
+                let etp = parse_tparams_meta(src_ast.item_extra[i])
+                if etp.0.len() > 0 {
+                    self.enum_tparams.insert(ename + "", src_ast.item_extra[i])
+                }
                 let nf = src_ast.field_item_ids.len()
                 let mut vi = 0
                 while vi < nf {
@@ -634,7 +731,49 @@ impl Checker {
                 self.type_aliases.insert(src_ast.item_names[i], norm_type(src_ast.item_ret_types[i]))
             } else if k == ITEM_CONST && (!only_pub || is_pub) {
                 self.const_types.insert(src_ast.item_names[i], norm_type(src_ast.item_ret_types[i]))
+            } else if k == ITEM_IMPL {
+                let sp = split_impl_name(src_ast.item_names[i])
+                let tr_name = sp.0
+                let target_full = sp.1
+                let target_base = strip_type_args(target_full + "")
+                let imp_tparams = src_ast.item_extra[i]
+                if tr_name != "" {
+                    if is_own && !self.trait_names.contains(tr_name + "") {
+                        self.err_at(
+                        "E0203",
+                        "undeclared trait `" + tr_name + "` in `impl`",
+                        src_ast.item_lines[i],
+                        src_ast.item_cols[i],
+                        )
+                    } else if imp_tparams == "" && !target_full.contains("<") {
+                        let ck = tr_name + ":" + target_base
+                        if self.concrete_trait_impls.contains(ck + "") {
+                            if is_own {
+                                self.err_at(
+                                "E0322",
+                                "duplicate implementation of trait `" + tr_name + "` for `" + target_base + "`",
+                                src_ast.item_lines[i],
+                                src_ast.item_cols[i],
+                                )
+                            }
+                        } else {
+                            let _ = self.concrete_trait_impls.insert(ck)
+                        }
+                    } else {
+                        self.cond_trait_traits.push(tr_name + "")
+                        self.cond_trait_targets.push(target_full + "")
+                        self.cond_trait_tparams.push(imp_tparams + "")
+                    }
+                    if is_own && self.trait_names.contains(tr_name + "") {
+                        self.validate_trait_impl(src_ast, i, tr_name + "", target_full + "", parents.as_slice())
+                    }
+                }
             } else if k == ITEM_FUNCTION {
+                let par = parents[i]
+                if par >= 0 && src_ast.item_kinds[par] == ITEM_TRAIT {
+                    i = i + 1
+                    continue
+                }
                 let owner = extract_impl_owner(src_ast.item_extra[i])
                 if !only_pub || is_pub || owner != "" {
                     let fname = src_ast.item_names[i]
@@ -651,11 +790,252 @@ impl Checker {
                         }
                         pi = pi + 1
                     }
-                    self.register_sig(key, pts, src_ast.item_ret_types[i], src_ast.item_effects[i])
+                    let ret_t = src_ast.item_ret_types[i]
+                    let mut effs_s = src_ast.item_effects[i]
+                    let extra_s = src_ast.item_extra[i] + ""
+                    if extra_s.starts_with("extern \"") {
+                        let abi = extract_extern_abi(extra_s + "")
+                        let il = src_ast.item_lines[i]
+                        let ic = src_ast.item_cols[i]
+                        if abi != "C" {
+                            self.err_at("E0601", "unsupported extern ABI `" + abi + "` (only `\"C\"` is supported)", il, ic)
+                        }
+                        let mut pki = 0
+                        while pki < pts.len() {
+                            if !self.is_ffi_safe_type(pts[pki] + "", false) {
+                                self.err_at("E0602", "type `" + pts[pki] + "` cannot cross `extern \"C\"` boundary", il, ic)
+                            }
+                            pki = pki + 1
+                        }
+                        if !self.is_ffi_safe_type(ret_t + "", true) {
+                            self.err_at("E0602", "return type `" + ret_t + "` cannot cross `extern \"C\"` boundary", il, ic)
+                        }
+                        if src_ast.item_bodies[i] < 0 {
+                            effs_s = "ffi.unsafe"
+                        }
+                    }
+                    self.register_sig(key + "", pts, ret_t, effs_s)
+                    let mut combined_tp = src_ast.item_extra[i]
+                    if par >= 0 && src_ast.item_kinds[par] == ITEM_IMPL {
+                        let sp_imp = split_impl_name(src_ast.item_names[par])
+                        self.fn_impl_owners.insert(key + "", sp_imp.1)
+                        if src_ast.item_extra[par] != "" {
+                            combined_tp = src_ast.item_extra[par]
+                        }
+                    }
+                    let parsed_tp = parse_tparams_meta(combined_tp + "")
+                    if parsed_tp.0.len() > 0 {
+                        self.fn_tparams.insert(key + "", combined_tp)
+                    }
                 }
             }
             i = i + 1
         }
+    }
+
+    fn validate_trait_impl(
+    &mut self,
+    src_ast: &Ast,
+    impl_idx: Int64,
+    tr_name: String,
+    target_full: String,
+    parents: &[Int64],
+    ) -> Unit {
+        let mut seen_methods = HashSet::<String>::new()
+        let n = src_ast.item_kinds.len()
+        let mut mi = 0
+        while mi < n {
+            if parents[mi] == impl_idx && src_ast.item_kinds[mi] == ITEM_FUNCTION {
+                let mname = src_ast.item_names[mi]
+                let ml = src_ast.item_lines[mi]
+                let mc = src_ast.item_cols[mi]
+                let _ = seen_methods.insert(mname + "")
+                let tkey = tr_name + "::" + mname
+                match self.trait_m_keys.get(tkey + "") {
+                    Some(tmid) => {
+                        let mut impl_recv = ""
+                        let mut impl_pts = Vec::<String>::new()
+                        let np = src_ast.param_item_ids.len()
+                        let mut pi = 0
+                        while pi < np {
+                            if src_ast.param_item_ids[pi] == mi {
+                                let pt = src_ast.param_types[pi]
+                                if pt == "Self" || pt == "&Self" || pt == "&mut Self" {
+                                    impl_recv = pt + ""
+                                } else {
+                                    impl_pts.push(norm_type(pt))
+                                }
+                            }
+                            pi = pi + 1
+                        }
+                        let req_recv = self.trait_m_recvs[tmid]
+                        if impl_recv != req_recv {
+                            self.err_at(
+                            "E0321",
+                            "method `" + mname + "` in `impl " + tr_name + " for " + target_full + "` has incompatible receiver",
+                            ml,
+                            mc,
+                            )
+                        }
+                        let req_pc = self.trait_m_p_counts[tmid]
+                        let req_ps = self.trait_m_p_starts[tmid]
+                        let empty_tp = Vec::<String>::new()
+                        if impl_pts.len() != req_pc {
+                            self.err_at(
+                            "E0321",
+                            "method `" + mname + "` in `impl " + tr_name + " for " + target_full + "` expects " + int_to_str(req_pc) + " parameter(s)",
+                            ml,
+                            mc,
+                            )
+                        } else {
+                            let mut pk = 0
+                            while pk < req_pc {
+                                let exp_p = subst_type_expr(self.trait_m_p_types[req_ps + pk], empty_tp.as_slice(), empty_tp.as_slice(), target_full + "")
+                                if !types_compatible(exp_p + "", impl_pts[pk]) {
+                                    self.err_at(
+                                    "E0321",
+                                    "method `" + mname + "` parameter type mismatch in `impl " + tr_name + " for " + target_full + "`",
+                                    ml,
+                                    mc,
+                                    )
+                                }
+                                pk = pk + 1
+                            }
+                        }
+                        let exp_ret = subst_type_expr(self.trait_m_rets[tmid], empty_tp.as_slice(), empty_tp.as_slice(), target_full + "")
+                        let impl_ret = norm_type(src_ast.item_ret_types[mi])
+                        if !types_compatible(exp_ret + "", impl_ret + "") {
+                            self.err_at(
+                            "E0321",
+                            "method `" + mname + "` return type in `impl " + tr_name + " for " + target_full + "` expected `" + exp_ret + "`, found `" + impl_ret + "`",
+                            ml,
+                            mc,
+                            )
+                        }
+                        let req_effs = self.trait_m_effs[tmid]
+                        let impl_effs = split_csv_effects(src_ast.item_effects[mi])
+                        let mut ei = 0
+                        while ei < impl_effs.len() {
+                            if !effect_subsumed(req_effs + "", impl_effs[ei]) {
+                                self.err_at(
+                                "E0321",
+                                "method `" + mname + "` declares effect `" + impl_effs[ei] + "` not allowed by trait `" + tr_name + "`",
+                                ml,
+                                mc,
+                                )
+                            }
+                            ei = ei + 1
+                        }
+                    },
+                    None => {
+                        self.err_at(
+                        "E0321",
+                        "method `" + mname + "` is not a member of trait `" + tr_name + "`",
+                        ml,
+                        mc,
+                        )
+                    },
+                }
+            }
+            mi = mi + 1
+        }
+        match self.trait_m_csv.get(tr_name + "") {
+            Some(csv) => {
+                let req_methods = split_csv_effects(csv + "")
+                let mut ri = 0
+                while ri < req_methods.len() {
+                    let rm = req_methods[ri]
+                    if rm != "" && !seen_methods.contains(rm + "") {
+                        self.err_at(
+                        "E0320",
+                        "missing required trait method `" + rm + "` in `impl " + tr_name + " for " + target_full + "`",
+                        src_ast.item_lines[impl_idx],
+                        src_ast.item_cols[impl_idx],
+                        )
+                    }
+                    ri = ri + 1
+                }
+            },
+            None => {},
+        }
+    }
+
+    fn satisfies_trait(&self, concrete_ty: String, trait_name: String, depth: Int64) -> Bool {
+        if depth > 32 {
+            return false
+        }
+        let ct = norm_type(concrete_ty)
+        if is_poison(ct + "") {
+            return true
+        }
+        let mut ti = 0
+        while ti < self.active_tp_names.len() {
+            if ct == self.active_tp_names[ti] {
+                let bnds = split_trait_bounds(self.active_tp_bounds[ti])
+                let mut bi = 0
+                while bi < bnds.len() {
+                    if bnds[bi] == trait_name {
+                        return true
+                    }
+                    bi = bi + 1
+                }
+            }
+            ti = ti + 1
+        }
+        let base = strip_type_args(ct + "")
+        if self.concrete_trait_impls.contains(trait_name + ":" + base) {
+            return true
+        }
+        let n_cond = self.cond_trait_traits.len()
+        let mut ci = 0
+        while ci < n_cond {
+            if self.cond_trait_traits[ci] == trait_name {
+                let tp = parse_tparams_meta(self.cond_trait_tparams[ci])
+                let mut bvals = Vec::<String>::new()
+                let mut k = 0
+                while k < tp.0.len() {
+                    bvals.push("")
+                    k = k + 1
+                }
+                if unify_type_pat(self.cond_trait_targets[ci], ct + "", tp.0.as_slice(), &mut bvals) {
+                    let mut all_ok = true
+                    k = 0
+                    while k < tp.0.len() {
+                        if bvals[k] == "" {
+                            all_ok = false
+                            break
+                        }
+                        let reqs = split_trait_bounds(tp.1[k])
+                        let mut ri = 0
+                        while ri < reqs.len() {
+                            if !self.satisfies_trait(bvals[k], reqs[ri], depth + 1) {
+                                all_ok = false
+                                break
+                            }
+                            ri = ri + 1
+                        }
+                        if !all_ok {
+                            break
+                        }
+                        k = k + 1
+                    }
+                    if all_ok {
+                        return true
+                    }
+                }
+            }
+            ci = ci + 1
+        }
+        return false
+    }
+
+    fn register_own_ast_symbols(&mut self) -> Unit {
+        let copy_ast = self.ast
+        self.register_ast_common(&copy_ast, true, false)
+    }
+
+    fn register_ast_symbols(&mut self, src_ast: &Ast, only_pub: Bool) -> Unit {
+        self.register_ast_common(src_ast, false, only_pub)
     }
 
     fn seed_core_types(&mut self) -> Unit {
@@ -683,6 +1063,10 @@ impl Checker {
         self.register_sig("UInt8::try_from_i64", ["Int64"], "Result<UInt8, Error>", "")
         self.register_sig("UInt8::try_from_u64", ["UInt64"], "Result<UInt8, Error>", "")
         self.register_sig("Error::from_code", ["Int64"], "Error", "")
+        self.register_sig0("Error::task_cancelled", "Error", "")
+        self.register_sig0("Error::task_failed", "Error", "")
+        self.register_sig0("TaskGroup::new", "TaskGroup<<any>>", "concurrency.task")
+        self.register_sig0("TaskGroup::collect_all", "TaskGroup<<any>>", "concurrency.task")
         self.register_sig("Arena::new", ["Int64"], "Result<Arena, Error>", "")
         self.register_sig0("Vec::new", "Vec<<any>>", "")
         self.register_sig0("Bytes::new", "Vec<UInt8>", "")
@@ -874,6 +1258,15 @@ impl Checker {
         if eff == "" {
             return
         }
+        if (eff == "sys.unsafe" || eff == "ffi.unsafe" || eff == "ffi" || eff == "hw" || eff.starts_with("hw.")) && self.lang_profile != "systems" {
+            let cur_prof = self.lang_profile + ""
+            self.err_at(
+            "E0502",
+            ctx + " uses `" + eff + "` which requires `--profile systems` (active profile: `" + cur_prof + "`)",
+            line,
+            col,
+            )
+        }
         if !effect_subsumed(self.current_effs + "", eff + "") {
             self.err_at(
             "E0501",
@@ -902,6 +1295,39 @@ impl Checker {
         }
         if is_unsuf && is_int_type(e + "") {
             return true
+        }
+        if e.starts_with("fn(") && a.starts_with("<fn:") && a.ends_with(">") {
+            let fn_name = sub_str(a + "", 4, a.as_bytes().len() - 1)
+            match self.fn_map.get(fn_name + "") {
+                Some(sig_idx) => {
+                    if self.fn_effs[sig_idx] != "" {
+                        let req_eff_s = self.fn_effs[sig_idx] + ""
+                        self.err_at(
+                        "E0501",
+                        "pure function value `" + e + "` cannot reference effectful function `" + fn_name + "` (`effects [" + req_eff_s + "]`)",
+                        line,
+                        col,
+                        )
+                    }
+                    let fp = split_fn_type_str(e + "")
+                    let p_cnt = self.fn_p_counts[sig_idx]
+                    let p_st = self.fn_p_starts[sig_idx]
+                    if fp.0.len() == p_cnt && types_compatible(fp.1, self.fn_rets[sig_idx]) {
+                        let mut ok = true
+                        let mut k = 0
+                        while k < p_cnt {
+                            if !types_compatible(fp.0[k], self.fn_p_types[p_st + k]) {
+                                ok = false
+                            }
+                            k = k + 1
+                        }
+                        if ok {
+                            return true
+                        }
+                    }
+                },
+                None => {},
+            }
         }
         if types_compatible(e + "", a + "") {
             return true
@@ -1124,8 +1550,11 @@ impl Checker {
 
         if k == STMT_UNSAFE {
             self.check_effect_required("sys.unsafe", "`unsafe` block", line, col)
+            let prev_unsafe = self.in_unsafe
+            self.in_unsafe = true
             let blk = self.ast.stmt_lhs[sid]
             self.check_block(blk)
+            self.in_unsafe = prev_unsafe
             return
         }
 
@@ -1158,18 +1587,40 @@ impl Checker {
         if full_path == "None" {
             return "Option<<unknown>>"
         }
-        match self.enum_ctors.get(full_path + "") {
-            Some(et) => { return et },
-            None => {},
-        }
         if full_path == "DecimalError" || full_path.starts_with("DecimalError::") {
             return "DecimalError"
         }
         if full_path == "Error" || full_path.starts_with("Error::") {
             return "Error"
         }
-        if self.fn_map.contains_key(full_path + "") {
-            return "<fn:" + full_path + ">"
+        if full_path == "Ptr::null" {
+            return "<ctor:*const <unknown>>"
+        }
+        if full_path == "Ptr::null_mut" {
+            return "<ctor:*mut <unknown>>"
+        }
+        if full_path.starts_with("Ptr::null::<") && full_path.ends_with(">") {
+            let inn = extract_generic_inner(full_path + "", "Ptr::null::<")
+            return "<ctor:*const " + norm_type(inn) + ">"
+        }
+        if full_path.starts_with("Ptr::null_mut::<") && full_path.ends_with(">") {
+            let inn = extract_generic_inner(full_path + "", "Ptr::null_mut::<")
+            return "<ctor:*mut " + norm_type(inn) + ">"
+        }
+        if full_path == "Box::new" {
+            return "<box_ctor:>"
+        }
+        if full_path.starts_with("Box::<") && full_path.ends_with(">::new") {
+            let n = full_path.as_bytes().len()
+            let inn = extract_generic_inner(sub_str(full_path + "", 0, n - 5), "Box::<")
+            return "<box_ctor:" + norm_type(inn) + ">"
+        }
+        if full_path.starts_with("TaskGroup::<") && (full_path.ends_with(">::new") || full_path.ends_with(">::collect_all")) {
+            let n = full_path.as_bytes().len()
+            self.check_effect_required("concurrency.task", "`TaskGroup`", line, col)
+            let tail_off = if full_path.ends_with(">::collect_all") { 14 } else { 6 }
+            let elem = trim_spaces(sub_str(full_path, 12, n - tail_off))
+            return "<ctor:TaskGroup<" + elem + ">>"
         }
         // Static generic constructors like `Vec::<Int64>::new`, `Money::<USD>::new`, `HashMap::<K, V>::new`
         if full_path.contains("::<") && full_path.ends_with(">::new") {
@@ -1191,18 +1642,195 @@ impl Checker {
                 let pair = trim_spaces(sub_str(full_path, 7, n - 6))
                 return "<ctor:Rate<" + pair + ">>"
             }
-            if full_path.starts_with("TaskGroup::<") {
-                let elem = trim_spaces(sub_str(full_path, 12, n - 6))
-                return "<ctor:TaskGroup<" + elem + ">>"
+        }
+        // Generic free fn turbofish `identity::<Decimal>` or `Base::<A, B>::member`
+        if full_path.contains("::<") {
+            let sp = split_base_and_targs(full_path + "")
+            if sp.1.len() > 0 && self.fn_map.contains_key(sp.0 + "") {
+                let mut csv = ""
+                let mut ti = 0
+                while ti < sp.1.len() {
+                    if ti > 0 { csv = csv + "," }
+                    csv = csv + sp.1[ti]
+                    ti = ti + 1
+                }
+                return "<gen_fn:" + sp.0 + "|" + csv + ">"
             }
-            if full_path.starts_with("Ptr::") {
-                return "<fn:Ptr::null>"
+            // Check `Base::<T...>::member`
+            let bs = full_path.as_bytes()
+            let bn = bs.len()
+            let mut last_cc = -1
+            let mut k = 0
+            while k + 1 < bn {
+                if bs[k] == 58u8 && bs[k + 1] == 58u8 {
+                    last_cc = k
+                }
+                k = k + 1
             }
+            if last_cc > 0 {
+                let head = sub_str(full_path + "", 0, last_cc)
+                let tail = sub_str(full_path + "", last_cc + 2, bn)
+                let hsp = split_base_and_targs(head + "")
+                if hsp.1.len() > 0 {
+                    let key = hsp.0 + "::" + tail
+                    let mut csv = ""
+                    let mut ti = 0
+                    while ti < hsp.1.len() {
+                        if ti > 0 { csv = csv + "," }
+                        csv = csv + hsp.1[ti]
+                        ti = ti + 1
+                    }
+                    if self.fn_map.contains_key(key + "") {
+                        return "<gen_fn:" + key + "|" + csv + ">"
+                    }
+                    if self.enum_ctors.contains_key(key + "") {
+                        return "<enum_ctor:" + hsp.0 + "<" + csv + ">::" + tail + ">"
+                    }
+                }
+            }
+        }
+        match self.enum_ctors.get(full_path + "") {
+            Some(et) => { return et },
+            None => {},
+        }
+        if self.fn_map.contains_key(full_path + "") {
+            return "<fn:" + full_path + ">"
         }
         // Aliased module access (`fin::compute_tax` -> look up suffix in known fns or unknown)
         let _ = line
         let _ = col
         return "<unknown>"
+    }
+
+    fn check_generic_fn_call(
+    &mut self,
+    sig_idx: Int64,
+    fn_key: String,
+    explicit_targs: &[String],
+    arg_start: Int64,
+    argc: Int64,
+    exp: String,
+    line: Int64,
+    col: Int64,
+    ) -> String {
+        let eff_csv = self.fn_effs[sig_idx]
+        self.check_effects_required_csv(eff_csv, fn_key + "", line, col)
+
+        let raw_tp = match self.fn_tparams.get(fn_key + "") { Some(v) => v, None => "" }
+        let tp = parse_tparams_meta(raw_tp + "")
+        let tp_names = tp.0
+        let tp_bounds = tp.1
+        let mut bvals = Vec::<String>::new()
+        let mut ti = 0
+        while ti < tp_names.len() {
+            bvals.push("")
+            ti = ti + 1
+        }
+        if explicit_targs.len() > 0 {
+            if explicit_targs.len() != tp_names.len() {
+                self.err_at(
+                "E0303",
+                "`" + fn_key + "` expects " + int_to_str(tp_names.len()) + " type argument(s), found " + int_to_str(explicit_targs.len()),
+                line,
+                col,
+                )
+            } else {
+                let sl = bvals.as_mut_slice()
+                ti = 0
+                while ti < explicit_targs.len() {
+                    sl[ti] = norm_type(explicit_targs[ti])
+                    ti = ti + 1
+                }
+            }
+        }
+
+        let exp_cnt = self.fn_p_counts[sig_idx]
+        let p_start = self.fn_p_starts[sig_idx]
+        if argc != exp_cnt {
+            self.err_at(
+            "E0303",
+            "`" + fn_key + "` expects " + int_to_str(exp_cnt) + " argument(s), found " + int_to_str(argc),
+            line,
+            col,
+            )
+            let mut j = 0
+            while j < argc {
+                let aid = self.ast.arg_exprs[arg_start + j]
+                let _ = self.check_expr(aid, "")
+                j = j + 1
+            }
+            return "<unknown>"
+        }
+
+        let owner_full = match self.fn_impl_owners.get(fn_key + "") { Some(v) => v, None => "" }
+        let mut arg_types = Vec::<String>::new()
+        let mut arg_unsuf = Vec::<Bool>::new()
+        let mut i = 0
+        while i < argc {
+            let aid = self.ast.arg_exprs[arg_start + i]
+            let raw_pt = self.fn_p_types[p_start + i]
+            let sub_pt = subst_type_expr(raw_pt + "", tp_names.as_slice(), bvals.as_slice(), owner_full + "")
+            let has_unb = sub_pt.contains("<") && bvals.len() > 0 && bvals[0] == ""
+            let gt = self.check_expr(aid, if has_unb { "" } else { sub_pt + "" })
+            arg_types.push(gt + "")
+            arg_unsuf.push(aid >= 0 && self.unsuf_exprs.contains(aid))
+            let _ = unify_type_pat(raw_pt + "", gt + "", tp_names.as_slice(), &mut bvals)
+            i = i + 1
+        }
+        if exp != "" {
+            let _ = unify_type_pat(self.fn_rets[sig_idx], exp + "", tp_names.as_slice(), &mut bvals)
+        }
+
+        let mut missing_tp = false
+        ti = 0
+        while ti < tp_names.len() {
+            if bvals[ti] == "" {
+                missing_tp = true
+            }
+            ti = ti + 1
+        }
+        if missing_tp {
+            self.err_at(
+            "E0324",
+            "cannot infer generic type argument(s) for `" + fn_key + "` (specify with `::<...>`) ",
+            line,
+            col,
+            )
+            return "<unknown>"
+        }
+
+        // Verify trait bounds (`E0323`)
+        ti = 0
+        while ti < tp_names.len() {
+            let reqs = split_trait_bounds(tp_bounds[ti])
+            let mut ri = 0
+            while ri < reqs.len() {
+                if !self.satisfies_trait(bvals[ti], reqs[ri], 0) {
+                    self.err_at(
+                    "E0323",
+                    "type `" + bvals[ti] + "` does not satisfy trait bound `" + reqs[ri] + "` required by `" + fn_key + "`",
+                    line,
+                    col,
+                    )
+                }
+                ri = ri + 1
+            }
+            ti = ti + 1
+        }
+
+        let concrete_self = if owner_full != "" {
+            subst_type_expr(owner_full + "", tp_names.as_slice(), bvals.as_slice(), "")
+        } else {
+            ""
+        }
+        i = 0
+        while i < argc {
+            let raw_pt = self.fn_p_types[p_start + i]
+            let sub_pt = subst_type_expr(raw_pt + "", tp_names.as_slice(), bvals.as_slice(), concrete_self + "")
+            let _ = self.check_assignable(sub_pt, arg_types[i], arg_unsuf[i], "`" + fn_key + "` argument", line, col)
+            i = i + 1
+        }
+        return subst_type_expr(self.fn_rets[sig_idx], tp_names.as_slice(), bvals.as_slice(), concrete_self + "")
     }
 
     fn check_fn_call_args(
@@ -1309,6 +1937,18 @@ impl Checker {
             let name = self.ast.expr_texts[eid]
             let idx = self.lookup_local(name + "")
             if idx >= 0 {
+                let cmn = self.closure_min_vars.len()
+                if cmn > 0 && idx < self.closure_min_vars[cmn - 1] {
+                    let cap_ty = self.var_types[idx]
+                    if cap_ty.starts_with("&") {
+                        self.err_at(
+                        "E0312",
+                        "closure cannot capture reference `" + name + ": " + cap_ty + "`",
+                        line,
+                        col,
+                        )
+                    }
+                }
                 return self.var_types[idx]
             }
             match self.const_types.get(name + "") {
@@ -1536,6 +2176,70 @@ impl Checker {
             let arg_start = self.ast.expr_extra[eid]
             let callee_ty = self.check_expr(callee_id, "")
 
+            if callee_ty.starts_with("<box_ctor:") && callee_ty.ends_with(">") {
+                let exp_inner = sub_str(callee_ty + "", 10, callee_ty.as_bytes().len() - 1)
+                if argc != 1 {
+                    self.err_at("E0303", "`Box::new` expects 1 argument, found " + int_to_str(argc), line, col)
+                    return "Box<<unknown>>"
+                }
+                let a0 = self.ast.arg_exprs[arg_start]
+                let got = self.check_expr(a0, exp_inner + "")
+                if exp_inner != "" {
+                    let u0 = a0 >= 0 && self.unsuf_exprs.contains(a0)
+                    let _ = self.check_assignable(exp_inner + "", got, u0, "`Box::new` value", line, col)
+                    return "Box<" + exp_inner + ">"
+                }
+                return "Box<" + got + ">"
+            }
+
+            if callee_ty.starts_with("<gen_fn:") && callee_ty.ends_with(">") {
+                let body_s = sub_str(callee_ty + "", 8, callee_ty.as_bytes().len() - 1)
+                let bs = body_s.as_bytes()
+                let mut bar = -1
+                let mut bi = 0
+                while bi < bs.len() {
+                    if bs[bi] == 124u8 {
+                        bar = bi
+                        break
+                    }
+                    bi = bi + 1
+                }
+                if bar >= 0 {
+                    let fkey = sub_str(body_s + "", 0, bar)
+                    let csv = sub_str(body_s + "", bar + 1, bs.len())
+                    let targs = split_top_level_comma(csv)
+                    match self.fn_map.get(fkey + "") {
+                        Some(sig_idx) => {
+                            return self.check_generic_fn_call(sig_idx, fkey, targs.as_slice(), arg_start, argc, exp + "", line, col)
+                        },
+                        None => {},
+                    }
+                }
+            }
+
+            if callee_ty.starts_with("<enum_ctor:") && callee_ty.ends_with(">") {
+                let body_s = sub_str(callee_ty + "", 11, callee_ty.as_bytes().len() - 1)
+                let mut i = 0
+                while i < argc {
+                    let aid = self.ast.arg_exprs[arg_start + i]
+                    let _ = self.check_expr(aid, "")
+                    i = i + 1
+                }
+                let bs = body_s.as_bytes()
+                let mut cc = -1
+                let mut bi = 0
+                while bi + 1 < bs.len() {
+                    if bs[bi] == 58u8 && bs[bi + 1] == 58u8 {
+                        cc = bi
+                    }
+                    bi = bi + 1
+                }
+                if cc > 0 {
+                    return sub_str(body_s + "", 0, cc)
+                }
+                return "<unknown>"
+            }
+
             if callee_ty.starts_with("<ctor:") && callee_ty.ends_with(">") {
                 let n = callee_ty.as_bytes().len()
                 let built = sub_str(callee_ty, 6, n - 1)
@@ -1582,7 +2286,13 @@ impl Checker {
                     return "Option<<unknown>>"
                 }
                 match self.fn_map.get(fname + "") {
-                    Some(sig_idx) => { return self.check_fn_call_args(sig_idx, arg_start, argc, fname, line, col) },
+                    Some(sig_idx) => {
+                        if self.fn_tparams.contains_key(fname + "") {
+                            let emp = Vec::<String>::new()
+                            return self.check_generic_fn_call(sig_idx, fname, emp.as_slice(), arg_start, argc, exp + "", line, col)
+                        }
+                        return self.check_fn_call_args(sig_idx, arg_start, argc, fname, line, col)
+                    },
                     None => {},
                 }
             }
@@ -1591,9 +2301,39 @@ impl Checker {
                 let n = callee_ty.as_bytes().len()
                 let fkey = sub_str(callee_ty + "", 4, n - 1)
                 match self.fn_map.get(fkey + "") {
-                    Some(sig_idx) => { return self.check_fn_call_args(sig_idx, arg_start, argc, fkey, line, col) },
+                    Some(sig_idx) => {
+                        if self.fn_tparams.contains_key(fkey + "") {
+                            let emp = Vec::<String>::new()
+                            return self.check_generic_fn_call(sig_idx, fkey, emp.as_slice(), arg_start, argc, exp + "", line, col)
+                        }
+                        return self.check_fn_call_args(sig_idx, arg_start, argc, fkey, line, col)
+                    },
                     None => {},
                 }
+            }
+
+            if callee_ty.starts_with("fn(") {
+                let fp = split_fn_type_str(callee_ty + "")
+                if argc != fp.0.len() {
+                    self.err_at(
+                    "E0303",
+                    "function call expects " + int_to_str(fp.0.len()) + " argument(s), found " + int_to_str(argc),
+                    line,
+                    col,
+                    )
+                }
+                let mut j = 0
+                while j < argc {
+                    let aid = self.ast.arg_exprs[arg_start + j]
+                    let expected_arg = if j < fp.0.len() { fp.0[j] } else { "" }
+                    let gt = self.check_expr(aid, expected_arg + "")
+                    if expected_arg != "" {
+                        let unsuf = aid >= 0 && self.unsuf_exprs.contains(aid)
+                        let _ = self.check_assignable(expected_arg, gt, unsuf, "function argument", line, col)
+                    }
+                    j = j + 1
+                }
+                return fp.1
             }
 
             let mut j = 0
@@ -1601,11 +2341,6 @@ impl Checker {
                 let aid = self.ast.arg_exprs[arg_start + j]
                 let _ = self.check_expr(aid, "")
                 j = j + 1
-            }
-            if callee_ty.starts_with("fn(") {
-                let arrow_pos = callee_ty.as_bytes().len()
-                let _ = arrow_pos
-                return "<unknown>"
             }
             return "<unknown>"
         }
@@ -1619,15 +2354,186 @@ impl Checker {
             let base_ty = deref_ref_type(recv_ty + "")
 
             // Mutating receiver methods require `let mut`
-            if mname == "push" || mname == "pop" || mname == "insert" || mname == "remove" || mname == "swap" || mname == "reset" || mname == "reset_zeroize" || mname == "as_mut_slice" || mname == "slice_mut" || mname == "set" || mname == "as_mut" {
+            if mname == "push" || mname == "pop" || mname == "insert" || mname == "remove" || mname == "swap" || mname == "reset" || mname == "reset_zeroize" || mname == "as_mut_slice" || mname == "slice_mut" || mname == "set" || mname == "as_mut" || mname == "as_mut_ptr" || mname == "alloc_bytes" || mname == "alloc_raw" || mname == "spawn" || mname == "spawn_with_cleanup" || mname == "cancel" {
                 self.check_root_mutable(recv_id, "call mutating method `" + mname + "` on")
             }
 
+            // Raw pointer methods (`*const T` / `*mut T`) with `unsafe` enforcement (`E0503`, `E0401`)
+            if base_ty.starts_with("*const ") || base_ty.starts_with("*mut ") {
+                let is_mut_p = base_ty.starts_with("*mut ")
+                let p_inner = norm_type(sub_str(base_ty + "", if is_mut_p { 5 } else { 7 }, base_ty.as_bytes().len()))
+                if mname == "is_null" {
+                    let mut j = 0
+                    while j < argc {
+                        let aid = self.ast.arg_exprs[arg_start + j]
+                        let _ = self.check_expr(aid, "")
+                        j = j + 1
+                    }
+                    return "Bool"
+                }
+                if mname == "as_const" {
+                    let mut j = 0
+                    while j < argc {
+                        let aid = self.ast.arg_exprs[arg_start + j]
+                        let _ = self.check_expr(aid, "")
+                        j = j + 1
+                    }
+                    return "*const " + p_inner
+                }
+                if mname == "read" || mname == "write" || mname == "offset" || mname == "add" || mname == "sub" {
+                    if !self.in_unsafe {
+                        self.err_at(
+                        "E0503",
+                        "raw pointer `." + mname + "()` requires an `unsafe { ... }` block",
+                        line,
+                        col,
+                        )
+                    }
+                    if mname == "read" {
+                        return p_inner
+                    }
+                    if mname == "write" {
+                        if !is_mut_p {
+                            self.err_at("E0401", "cannot `.write(...)` through immutable `*const` pointer", line, col)
+                        }
+                        if argc == 1 {
+                            let a0 = self.ast.arg_exprs[arg_start]
+                            let gt = self.check_expr(a0, p_inner + "")
+                            let u0 = a0 >= 0 && self.unsuf_exprs.contains(a0)
+                            let _ = self.check_assignable(p_inner, gt, u0, "pointer `.write`", line, col)
+                        }
+                        return "Unit"
+                    }
+                    if argc == 1 {
+                        let a0 = self.ast.arg_exprs[arg_start]
+                        let gt = self.check_expr(a0, "Int64")
+                        let u0 = a0 >= 0 && self.unsuf_exprs.contains(a0)
+                        let _ = self.check_assignable("Int64", gt, u0, "pointer `." + mname + "`", line, col)
+                    }
+                    return base_ty
+                }
+            }
+
+            // Bounded generic type-parameter method call (`T: Valued` -> `a.value()`)
+            let mut tp_i = 0
+            while tp_i < self.active_tp_names.len() {
+                if base_ty == self.active_tp_names[tp_i] {
+                    let bnds = split_trait_bounds(self.active_tp_bounds[tp_i])
+                    let mut bi = 0
+                    while bi < bnds.len() {
+                        match self.trait_m_keys.get(bnds[bi] + "::" + mname) {
+                            Some(tmid) => {
+                                let req_effs_t = self.trait_m_effs[tmid] + ""
+                                let ret_t_raw = self.trait_m_rets[tmid] + ""
+                                self.check_effects_required_csv(req_effs_t, bnds[bi] + "::" + mname, line, col)
+                                let mut j = 0
+                                while j < argc {
+                                    let aid = self.ast.arg_exprs[arg_start + j]
+                                    let _ = self.check_expr(aid, "")
+                                    j = j + 1
+                                }
+                                let emp_tp = Vec::<String>::new()
+                                return subst_type_expr(ret_t_raw, emp_tp.as_slice(), emp_tp.as_slice(), base_ty + "")
+                            },
+                            None => {},
+                        }
+                        bi = bi + 1
+                    }
+                }
+                tp_i = tp_i + 1
+            }
+
             // Check registered impl methods on `strip_type_args(base_ty)::mname`
-            let owner_key = strip_type_args(base_ty + "") + "::" + mname
+            let owner_base = strip_type_args(base_ty + "")
+            let owner_key = owner_base + "::" + mname
             match self.fn_map.get(owner_key) {
-                Some(sig_idx) => { return self.check_fn_call_args(sig_idx, arg_start, argc, owner_key, line, col) },
+                Some(sig_idx) => {
+                    if self.fn_tparams.contains_key(owner_key + "") {
+                        let sp_recv = split_base_and_targs(base_ty + "")
+                        return self.check_generic_fn_call(sig_idx, owner_key, sp_recv.1.as_slice(), arg_start, argc, exp + "", line, col)
+                    }
+                    return self.check_fn_call_args(sig_idx, arg_start, argc, owner_key, line, col)
+                },
                 None => {},
+            }
+
+            // Functional combinators (`.map`, `.filter`, `.fold`) on `Vec<T>`, `&[T]`, `&mut [T]`
+            if (base_ty.starts_with("Vec<") || base_ty.starts_with("&[") || base_ty.starts_with("&mut [")) && (mname == "map" || mname == "filter" || mname == "fold") {
+                let elem_ty = if base_ty.starts_with("Vec<") {
+                    extract_generic_inner(base_ty + "", "Vec<")
+                } else {
+                    extract_slice_elem(base_ty + "")
+                }
+                if mname == "filter" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let ft = self.check_expr(a0, "fn(" + elem_ty + ") -> Bool")
+                    let _ = self.check_assignable("fn(" + elem_ty + ") -> Bool", ft, false, "`.filter` predicate", line, col)
+                    return "Vec<" + elem_ty + ">"
+                }
+                if mname == "map" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let ft = self.check_expr(a0, "fn(" + elem_ty + ") -> <unknown>")
+                    if ft.starts_with("fn(") {
+                        let fp = split_fn_type_str(ft + "")
+                        return "Vec<" + fp.1 + ">"
+                    }
+                    if ft.starts_with("<fn:") && ft.ends_with(">") {
+                        let fnm = sub_str(ft + "", 4, ft.as_bytes().len() - 1)
+                        let _ = self.check_assignable("fn(" + elem_ty + ") -> <unknown>", ft + "", false, "`.map` mapper", line, col)
+                        match self.fn_map.get(fnm + "") {
+                            Some(sidx) => { return "Vec<" + self.fn_rets[sidx] + ">" },
+                            None => {},
+                        }
+                    }
+                    return "Vec<<unknown>>"
+                }
+                if mname == "fold" && argc == 2 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let a1 = self.ast.arg_exprs[arg_start + 1]
+                    let acc_ty = self.check_expr(a0, exp + "")
+                    let exp_fn = "fn(" + acc_ty + ", " + elem_ty + ") -> " + acc_ty
+                    let ft = self.check_expr(a1, exp_fn + "")
+                    let _ = self.check_assignable(exp_fn, ft, false, "`.fold` reducer", line, col)
+                    return acc_ty
+                }
+            }
+
+            // `Box<T>` methods
+            if base_ty.starts_with("Box<") {
+                let inner_b = extract_generic_inner(base_ty + "", "Box<")
+                if mname == "as_ref" { return "&" + inner_b }
+                if mname == "as_mut" { return "&mut " + inner_b }
+                if mname == "into_inner" { return inner_b }
+                if mname == "as_ptr" { return "*const " + inner_b }
+                if mname == "as_mut_ptr" { return "*mut " + inner_b }
+                if mname == "set" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let gt = self.check_expr(a0, inner_b + "")
+                    let u0 = a0 >= 0 && self.unsuf_exprs.contains(a0)
+                    let _ = self.check_assignable(inner_b, gt, u0, "`Box::set`", line, col)
+                    return "Unit"
+                }
+            }
+
+            // `Vec<T>` / slice `.as_ptr()` and `.as_mut_ptr()`
+            if (base_ty.starts_with("Vec<") || base_ty.starts_with("&[") || base_ty.starts_with("&mut [")) && (mname == "as_ptr" || mname == "as_mut_ptr") {
+                let elem_ty = if base_ty.starts_with("Vec<") {
+                    extract_generic_inner(base_ty + "", "Vec<")
+                } else {
+                    extract_slice_elem(base_ty + "")
+                }
+                return if mname == "as_mut_ptr" { "*mut " + elem_ty } else { "*const " + elem_ty }
+            }
+
+            // `Arena` `.alloc_raw`
+            if base_ty == "Arena" && mname == "alloc_raw" {
+                let mut j = 0
+                while j < argc {
+                    let aid = self.ast.arg_exprs[arg_start + j]
+                    let _ = self.check_expr(aid, "")
+                    j = j + 1
+                }
+                return "Result<*mut UInt8, Error>"
             }
 
             // Built-in core type methods (Decimal, Money, Int*, Vec, Slice, String, Option, Result, Arena)
@@ -1675,6 +2581,45 @@ impl Checker {
                         return "Result<Decimal, DecimalError>"
                     }
                 }
+            }
+
+            if base_ty.starts_with("TaskGroup<") {
+                self.check_effect_required("concurrency.task", "`TaskGroup." + mname + "()`", line, col)
+                let elem = extract_generic_inner(base_ty + "", "TaskGroup<")
+                if mname == "spawn" {
+                    if argc == 1 {
+                        let work_exp = "fn(CancelToken) -> Result<" + elem + ", Error>"
+                        let a0 = self.ast.arg_exprs[arg_start]
+                        let _ = self.check_expr(a0, work_exp)
+                    }
+                    return "Unit"
+                }
+                if mname == "spawn_with_cleanup" {
+                    if argc == 2 {
+                        let work_exp = "fn(CancelToken) -> Result<" + elem + ", Error>"
+                        let a0 = self.ast.arg_exprs[arg_start]
+                        let a1 = self.ast.arg_exprs[arg_start + 1]
+                        let _ = self.check_expr(a0, work_exp)
+                        let _ = self.check_expr(a1, "fn() -> Result<Unit, Error>")
+                    }
+                    return "Unit"
+                }
+                if mname == "cancel" { return "Unit" }
+                if mname == "len" { return "Int64" }
+                if mname == "run" { return "TaskReport<" + elem + ">" }
+            }
+            if base_ty == "CancelToken" {
+                if mname == "is_cancelled" { return "Bool" }
+                if mname == "check" { return "Result<Unit, Error>" }
+            }
+            if base_ty.starts_with("TaskReport<") {
+                let elem = extract_generic_inner(base_ty + "", "TaskReport<")
+                if mname == "is_ok" || mname == "is_err" { return "Bool" }
+                if mname == "results" { return "Result<Vec<" + elem + ">, Error>" }
+                if mname == "primary_error" { return "Option<Error>" }
+                if mname == "secondary_errors" { return "Vec<Error>" }
+                if mname == "completed_count" || mname == "cancelled_count" || mname == "cleanup_count" { return "Int64" }
+                if mname == "policy_name" { return "String" }
             }
 
             let mut j = 0
@@ -1773,10 +2718,23 @@ impl Checker {
             let fname = self.ast.expr_texts[eid]
             let recv_id = self.ast.expr_lhs[eid]
             let recv_ty = self.check_expr(recv_id, "")
-            let base_ty = strip_type_args(deref_ref_type(recv_ty))
+            let deref_r = deref_ref_type(recv_ty + "")
+            let sp_r = split_base_and_targs(deref_r + "")
+            let base_ty = sp_r.0
             if base_ty != "" {
                 match self.struct_fields.get(base_ty + "." + fname) {
-                    Some(ft) => { return ft },
+                    Some(ft) => {
+                        match self.struct_tparams.get(base_ty + "") {
+                            Some(raw_tp) => {
+                                if sp_r.1.len() > 0 {
+                                    let tp = parse_tparams_meta(raw_tp + "")
+                                    return norm_type(subst_type_expr(ft + "", tp.0.as_slice(), sp_r.1.as_slice(), ""))
+                                }
+                            },
+                            None => {},
+                        }
+                        return ft
+                    },
                     None => {},
                 }
             }
@@ -1887,19 +2845,102 @@ impl Checker {
         }
 
         if k == EXPR_STRUCT_LIT {
-            let sname = self.ast.expr_texts[eid]
+            let raw_sname = self.ast.expr_texts[eid]
             let f_cnt = self.ast.expr_lhs[eid]
             let f_start = self.ast.expr_extra[eid]
+            if raw_sname == "Self" && self.current_self_full != "" {
+                let mut i = 0
+                while i < f_cnt {
+                    let aid = self.ast.arg_exprs[f_start + i]
+                    let _ = self.check_expr(aid, "")
+                    i = i + 1
+                }
+                return self.current_self_full
+            }
+            let sp_s = split_base_and_targs(raw_sname + "")
+            let base_s = sp_s.0
+            match self.struct_tparams.get(base_s + "") {
+                Some(raw_tp) => {
+                    let tp = parse_tparams_meta(raw_tp + "")
+                    let mut bvals = Vec::<String>::new()
+                    let mut ti = 0
+                    while ti < tp.0.len() {
+                        bvals.push(if ti < sp_s.1.len() { norm_type(sp_s.1[ti]) } else { "" })
+                        ti = ti + 1
+                    }
+                    let f_names = split_csv_effects(self.ast.expr_ops[eid])
+                    let mut i = 0
+                    while i < f_cnt {
+                        let aid = self.ast.arg_exprs[f_start + i]
+                        let ft_pat = if i < f_names.len() {
+                            match self.struct_fields.get(base_s + "." + f_names[i]) { Some(v) => v, None => "" }
+                        } else {
+                            ""
+                        }
+                        let sub_ft = subst_type_expr(ft_pat + "", tp.0.as_slice(), bvals.as_slice(), "")
+                        let gt = self.check_expr(aid, sub_ft + "")
+                        if ft_pat != "" {
+                            let _ = unify_type_pat(ft_pat + "", gt + "", tp.0.as_slice(), &mut bvals)
+                        }
+                        i = i + 1
+                    }
+                    if exp != "" {
+                        let _ = unify_type_pat(base_s + "<" + tp.0[0] + ">", exp + "", tp.0.as_slice(), &mut bvals)
+                    }
+                    let mut missing = false
+                    let mut spec = base_s + "<"
+                    ti = 0
+                    while ti < tp.0.len() {
+                        if ti > 0 { spec = spec + ", " }
+                        if bvals[ti] == "" {
+                            missing = true
+                            spec = spec + "<unknown>"
+                        } else {
+                            spec = spec + bvals[ti]
+                        }
+                        ti = ti + 1
+                    }
+                    spec = spec + ">"
+                    if missing {
+                        self.err_at(
+                        "E0324",
+                        "cannot infer generic type argument(s) for struct `" + base_s + "`",
+                        line,
+                        col,
+                        )
+                    } else {
+                        ti = 0
+                        while ti < tp.0.len() {
+                            let reqs = split_trait_bounds(tp.1[ti])
+                            let mut ri = 0
+                            while ri < reqs.len() {
+                                if !self.satisfies_trait(bvals[ti], reqs[ri], 0) {
+                                    self.err_at(
+                                    "E0323",
+                                    "type `" + bvals[ti] + "` does not satisfy trait bound `" + reqs[ri] + "` on struct `" + base_s + "`",
+                                    line,
+                                    col,
+                                    )
+                                }
+                                ri = ri + 1
+                            }
+                            ti = ti + 1
+                        }
+                    }
+                    return spec
+                },
+                None => {},
+            }
             let mut i = 0
             while i < f_cnt {
                 let aid = self.ast.arg_exprs[f_start + i]
                 let _ = self.check_expr(aid, "")
                 i = i + 1
             }
-            if sname == "Self" && self.current_self != "" {
+            if raw_sname == "Self" && self.current_self != "" {
                 return self.current_self
             }
-            return sname
+            return raw_sname
         }
 
         if k == EXPR_IF {
@@ -1988,38 +3029,70 @@ impl Checker {
             let saved_ret = self.current_ret + ""
             let saved_effs = self.current_effs + ""
             let ann_ret = norm_type(self.ast.expr_texts[eid])
-            if ann_ret != "" && self.ast.expr_texts[eid] != "" {
-                self.current_ret = ann_ret
-            } else {
-                self.current_ret = "<unknown>"
+            let mut exp_ps = Vec::<String>::new()
+            let mut exp_r = ""
+            if exp.starts_with("fn(") {
+                let fp = split_fn_type_str(exp + "")
+                exp_ps = fp.0
+                exp_r = fp.1
             }
+            let want_ret = if ann_ret != "" && self.ast.expr_texts[eid] != "" {
+                ann_ret + ""
+            } else if exp_r != "" {
+                exp_r + ""
+            } else {
+                "<unknown>"
+            }
+            self.current_ret = want_ret + ""
             self.current_effs = ""
+            let n_vars_before = self.var_names.len()
+            self.closure_min_vars.push(n_vars_before)
             self.push_scope()
+            let mut p_csv = ""
             let mut i = 0
             while i < p_cnt {
                 let pname = self.ast.closure_param_names[p_start + i]
-                let pty = self.ast.closure_param_types[p_start + i]
+                let raw_pty = self.ast.closure_param_types[p_start + i]
+                let pty = if raw_pty != "" {
+                    norm_type(raw_pty + "")
+                } else if i < exp_ps.len() {
+                    norm_type(exp_ps[i])
+                } else {
+                    "<unknown>"
+                }
+                if i > 0 { p_csv = p_csv + ", " }
+                p_csv = p_csv + pty
                 if pname != "_" {
-                    self.bind_var(pname, if pty == "" { "<unknown>" } else { pty }, false)
+                    self.bind_var(pname, pty + "", false)
                 }
                 i = i + 1
             }
-            if is_block {
-                self.check_block(body_id)
+            let mut body_ret = if is_block {
+                self.check_block_val(body_id, if want_ret == "<unknown>" { "" } else { want_ret + "" })
             } else {
-                let _ = self.check_expr(body_id, "")
+                self.check_expr(body_id, if want_ret == "<unknown>" { "" } else { want_ret + "" })
+            }
+            if want_ret != "<unknown>" && !is_poison(want_ret + "") {
+                if !is_block || body_ret != "Unit" {
+                    let _ = self.check_assignable(want_ret + "", body_ret + "", false, "closure return", line, col)
+                }
+                body_ret = want_ret + ""
             }
             self.pop_scope()
+            let _ = self.closure_min_vars.pop()
             self.current_ret = saved_ret
             self.current_effs = saved_effs
-            return "fn(...)"
+            return "fn(" + p_csv + ") -> " + body_ret
         }
 
         if k == EXPR_UNSAFE {
             self.check_effect_required("sys.unsafe", "`unsafe` expression", line, col)
+            let prev_unsafe = self.in_unsafe
+            self.in_unsafe = true
             let blk = self.ast.expr_lhs[eid]
-            self.check_block(blk)
-            return "<unknown>"
+            let res_ty = self.check_block_val(blk, exp + "")
+            self.in_unsafe = prev_unsafe
+            return res_ty
         }
 
         if k == EXPR_BLOCK {
@@ -2034,11 +3107,54 @@ impl Checker {
     // Top-Level Driver
     // =========================================================================
 
+    fn is_ffi_safe_type(&self, raw_ty: String, allow_unit: Bool) -> Bool {
+        let t = norm_type(raw_ty + "")
+        if t == "Int64" || t == "Bool" || t == "Decimal" {
+            return true
+        }
+        if allow_unit && t == "Unit" {
+            return true
+        }
+        match self.struct_fields.get(t + "") {
+            Some(fcsv) => {
+                let parts = split_top_level_comma(fcsv + "")
+                let mut i = 0
+                while i < parts.len() {
+                    let item = parts[i]
+                    let bs = item.as_bytes()
+                    let mut colon = -1
+                    let mut k = 0
+                    while k < bs.len() {
+                        if bs[k] == 58u8 { colon = k; break }
+                        k = k + 1
+                    }
+                    if colon >= 0 {
+                        let ft = norm_type(sub_str(item + "", colon + 1, bs.len()))
+                        if ft != "Int64" && ft != "Bool" && ft != "Decimal" {
+                            return false
+                        }
+                    }
+                    i = i + 1
+                }
+                return true
+            },
+            None => {},
+        }
+        return false
+    }
+
     fn run_all(&mut self) -> Unit {
         self.seed_core_types()
         self.register_own_ast_symbols()
         self.process_root_imports()
 
+        let parents = build_item_parent_map(
+        self.ast.item_kinds.as_slice(),
+        self.ast.item_param_counts.as_slice(),
+        ITEM_TRAIT,
+        ITEM_IMPL,
+        ITEM_FUNCTION,
+        )
         let n = self.ast.item_kinds.len()
         let mut i = 0
         while i < n {
@@ -2053,12 +3169,57 @@ impl Checker {
                 let unsuf = val_id >= 0 && self.unsuf_exprs.contains(val_id)
                 let _ = self.check_assignable(cty, got, unsuf, "const `" + cname + "`", il, ic)
             } else if k == ITEM_FUNCTION {
+                let par = parents[i]
+                if par >= 0 && self.ast.item_kinds[par] == ITEM_TRAIT {
+                    i = i + 1
+                    continue
+                }
                 let body_id = self.ast.item_bodies[i]
                 if body_id >= 0 {
                     self.checked_functions = self.checked_functions + 1
                     self.current_ret = norm_type(self.ast.item_ret_types[i])
                     self.current_effs = self.ast.item_effects[i]
+                    let eff_list = split_csv_effects(self.current_effs + "")
+                    let mut ei = 0
+                    while ei < eff_list.len() {
+                        let ef = eff_list[ei]
+                        if (ef == "sys.unsafe" || ef == "ffi.unsafe" || ef == "ffi" || ef == "hw" || ef.starts_with("hw.")) && self.lang_profile != "systems" {
+                            let fn_nm = self.ast.item_names[i] + ""
+                            let cur_prof = self.lang_profile + ""
+                            let fl = self.ast.item_lines[i]
+                            let fc = self.ast.item_cols[i]
+                            self.err_at(
+                            "E0502",
+                            "effect `" + ef + "` in function `" + fn_nm + "` requires `--profile systems` (active profile: `" + cur_prof + "`)",
+                            fl,
+                            fc,
+                            )
+                        }
+                        ei = ei + 1
+                    }
                     self.current_self = extract_impl_owner(self.ast.item_extra[i])
+                    self.current_self_full = if par >= 0 && self.ast.item_kinds[par] == ITEM_IMPL {
+                        split_impl_name(self.ast.item_names[par]).1
+                    } else {
+                        self.current_self + ""
+                    }
+                    if self.current_self_full != "" {
+                        let emp_s = Vec::<String>::new()
+                        self.current_ret = subst_type_expr(
+                        self.current_ret + "",
+                        emp_s.as_slice(),
+                        emp_s.as_slice(),
+                        self.current_self_full + "",
+                        )
+                    }
+                    let mut raw_tp = self.ast.item_extra[i]
+                    if par >= 0 && self.ast.item_kinds[par] == ITEM_IMPL && self.ast.item_extra[par] != "" {
+                        raw_tp = self.ast.item_extra[par]
+                    }
+                    let parsed_tp = parse_tparams_meta(raw_tp + "")
+                    self.active_tp_names = parsed_tp.0
+                    self.active_tp_bounds = parsed_tp.1
+
                     self.push_scope()
                     let np = self.ast.param_item_ids.len()
                     let mut pi = 0
@@ -2066,13 +3227,13 @@ impl Checker {
                         if self.ast.param_item_ids[pi] == i {
                             let pname = self.ast.param_names[pi]
                             let mut pty = norm_type(self.ast.param_types[pi])
-                            if self.current_self != "" {
+                            if self.current_self_full != "" {
                                 if pty == "Self" {
-                                    pty = self.current_self + ""
+                                    pty = self.current_self_full + ""
                                 } else if pty == "&Self" {
-                                    pty = "&" + self.current_self
+                                    pty = "&" + self.current_self_full
                                 } else if pty == "&mut Self" {
-                                    pty = "&mut " + self.current_self
+                                    pty = "&mut " + self.current_self_full
                                 }
                             }
                             if pname != "_" {
@@ -2081,9 +3242,17 @@ impl Checker {
                         }
                         pi = pi + 1
                     }
-                    self.check_block(body_id)
+                    if self.current_ret != "Unit" {
+                        let exp_ret = self.current_ret + ""
+                        let _ = self.check_block_val(body_id, exp_ret)
+                    } else {
+                        self.check_block(body_id)
+                    }
                     self.pop_scope()
                     self.current_self = ""
+                    self.current_self_full = ""
+                    self.active_tp_names = Vec::<String>::new()
+                    self.active_tp_bounds = Vec::<String>::new()
                 }
             }
             i = i + 1
@@ -2091,14 +3260,15 @@ impl Checker {
     }
 }
 
-/// Checks an `Ast` (plus optional pre-loaded local imported `Ast`s) and emits deterministic diagnostics.
-pub fn check_ast_with_deps(
+/// Checks an `Ast` (plus optional pre-loaded local imported `Ast`s) with explicit profile.
+pub fn check_ast_with_profile(
 main_ast: Ast,
 parse_diags: DiagBag,
 dep_asts: &[Ast],
 deny_unused_result: Bool,
+lang_profile: String,
 ) -> CheckOutput {
-    let mut checker = Checker::new(main_ast, parse_diags, deny_unused_result)
+    let mut checker = Checker::new(main_ast, parse_diags, deny_unused_result, lang_profile)
     for dep in dep_asts {
         checker.register_ast_symbols(&dep, true)
     }
@@ -2109,4 +3279,14 @@ deny_unused_result: Bool,
         checked_exprs: checker.checked_exprs,
         checked_decimals: checker.checked_decimals,
     }
+}
+
+/// Checks an `Ast` (plus optional pre-loaded local imported `Ast`s) and emits deterministic diagnostics.
+pub fn check_ast_with_deps(
+main_ast: Ast,
+parse_diags: DiagBag,
+dep_asts: &[Ast],
+deny_unused_result: Bool,
+) -> CheckOutput {
+    return check_ast_with_profile(main_ast, parse_diags, dep_asts, deny_unused_result, "easy")
 }

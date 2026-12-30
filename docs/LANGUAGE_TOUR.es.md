@@ -410,9 +410,9 @@ fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.ran
 
 ---
 
-## 17. Compilador *Self-Hosting* `veloc` Etapa 1 y Etapa 2 (`VELO-SPEC-031`–`034`)
+## 17. Compilador *Self-Hosting* `veloc` Etapa 1–Etapa 3 (`VELO-SPEC-031`–`VELO-SPEC-036`)
 
-`veloc/` contiene los 13 módulos del compilador *self-hosting* escrito 100% en VELO puro (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `ir`, `wasm_bin`, `codegen_rt_col`, `codegen_rt_wasi`, `codegen_wasm`, `main`). La Etapa 1 parsea y verifica tipos, decimales y efectos; la Etapa 2 Parte 1 reduce a `VELO IR` tipada SSA/CFG + `verify_ir` (`E0901`) con codegen WASM entero exacto `BigU512`/`Decimal128`; y la Etapa 2 Parte 2 (`VELO-SPEC-034`) compila enteros de ancho fijo, `struct`/`impl`, `enum`/`match`, tuplas, `Option`, `Vec`, `Bytes`, `&[T]`/`&mut [T]`, `HashMap`, `HashSet`, WASI Preview 1 modular *Default Deny*, imports locales + `std::hash` en VELO puro hasta lograr **autocompilación de punto fijo bit-a-bit (`veloc2.wasm == veloc3.wasm`)** en Wasmtime:
+`veloc/` contiene los 16 módulos del compilador *self-hosting* escrito 100% en VELO puro (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `generics`, `checker`, `ir`, `wasm_bin`, `codegen_rt_col`, `codegen_rt_wasi`, `codegen_rt_sys`, `codegen_rt_task`, `codegen_wasm`, `main`). La Etapa 1 parsea y verifica tipos, decimales y efectos; la Etapa 2 reduce a `VELO IR` tipada SSA/CFG + `verify_ir` (`E0901`) con codegen WASM entero exacto `BigU512`/`Decimal128` (`VELO-SPEC-033`, `VELO-SPEC-034`); la Etapa 3 Parte 1 (`VELO-SPEC-035`) añade generics monomorfizados, `trait` e `impl Trait for Type` condicional, funciones `fn(...)` + *closures* capturantes (`call_indirect`) + `.filter`/`.map`/`.fold`, `Box<T>` con ADTs recursivos y `--profile systems` (`unsafe`, punteros crudos, `Arena`, `std::crypto`); y la Etapa 3 Parte 2 (`VELO-SPEC-036`) completa `extern "C"` FFI, concurrencia cooperativa `TaskGroup<T>`/`CancelToken`/`TaskReport<T>` y carga de módulos `std::*` en VELO puro manteniendo **autocompilación de punto fijo bit-a-bit (`veloc2.wasm == veloc3.wasm`)** en Wasmtime:
 
 ```zsh
 # Suite integrada de decimales exactos, verificador IR y emisor WASM
@@ -422,8 +422,9 @@ fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.ran
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check --deny unused-result examples/decimal_exact.velo
 
-# Etapa 2: emitir resumen de VELO IR verificada, compilar apps y ejecutar bootstrap de punto fijo (`veloc2.wasm == veloc3.wasm`)
+# Etapa 2 y Etapa 3: emitir VELO IR verificada, compilar apps (incluyendo `--profile systems`) y ejecutar bootstrap de punto fijo (`veloc2.wasm == veloc3.wasm`)
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- emit-ir examples/decimal_exact.velo
-./target/debug/velo run --allow-fs . --allow-fs /tmp --allow-env veloc/src/main.velo -- build examples/decimal_exact.velo -o /tmp/decimal_exact.wasm
-wasmtime /tmp/decimal_exact.wasm
+./target/debug/velo run --allow-fs . --allow-fs /tmp --allow-env veloc/src/main.velo -- build examples/generics_and_traits.velo -o /tmp/generics.wasm
+./target/debug/velo run --allow-fs . --allow-fs /tmp --allow-env veloc/src/main.velo -- build --profile systems examples/systems_arena_and_crypto.velo -o /tmp/systems.wasm
+wasmtime /tmp/generics.wasm
 ```

@@ -1,0 +1,549 @@
+/// `veloc` Stage 3 — Generic Type Parsing, Substitution, Mangling & Unification (`VELO-SPEC-015`, `VELO-SPEC-035`)
+///
+/// Pure-VELO utilities shared between `checker.velo` and `ir.velo` for deterministic
+/// monomorphization, trait-bound verification, and generic type inference.
+
+pub fn g_sub_str(s: String, start: Int64, end: Int64) -> String {
+    let raw = s.as_bytes()
+    let n = raw.len()
+    let lo = if start < 0 { 0 } else { start }
+    let hi = if end > n { n } else { end }
+    let mut buf = Bytes::new()
+    let mut i = lo
+    while i < hi {
+        buf.push(raw[i])
+        i = i + 1
+    }
+    return match String::from_utf8(buf) {
+        Ok(res) => res,
+        Err(_) => "",
+    }
+}
+
+pub fn g_split_csv(inner: String) -> Vec<String> {
+    let raw = inner.as_bytes()
+    let n = raw.len()
+    let mut parts = Vec::<String>::new()
+    let mut depth = 0
+    let mut start = 0
+    let mut i = 0
+    while i < n {
+        let b = raw[i]
+        if b == 60u8 || b == 40u8 || b == 91u8 {
+            depth = depth + 1
+        } else if b == 62u8 || b == 41u8 || b == 93u8 {
+            if depth > 0 {
+                depth = depth - 1
+            }
+        } else if b == 44u8 && depth == 0 {
+            let seg = g_sub_str(inner + "", start, i).trim()
+            if seg != "" {
+                parts.push(seg)
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start <= n {
+        let tail = g_sub_str(inner + "", start, n).trim()
+        if tail != "" {
+            parts.push(tail)
+        }
+    }
+    return parts
+}
+
+/// Extracts generic `<T:Bound1+Bound2, U>` parameter names and `+`-separated bound lists.
+pub fn parse_tparams_meta(extra: String) -> (Vec<String>, Vec<String>) {
+    let mut names = Vec::<String>::new()
+    let mut bounds = Vec::<String>::new()
+    let bs = extra.as_bytes()
+    let n = bs.len()
+    let mut lt = -1
+    let mut gt = -1
+    let mut i = 0
+    while i < n {
+        if bs[i] == 60u8 && lt < 0 {
+            lt = i
+        }
+        if bs[i] == 62u8 {
+            gt = i
+        }
+        i = i + 1
+    }
+    if lt < 0 || gt <= lt {
+        return (names, bounds)
+    }
+    let inner = g_sub_str(extra + "", lt + 1, gt)
+    let parts = g_split_csv(inner)
+    let mut pi = 0
+    while pi < parts.len() {
+        let item = parts[pi].trim()
+        let ib = item.as_bytes()
+        let mut colon = -1
+        let mut k = 0
+        while k < ib.len() {
+            if ib[k] == 58u8 {
+                colon = k
+                break
+            }
+            k = k + 1
+        }
+        if colon >= 0 {
+            names.push(g_sub_str(item + "", 0, colon).trim())
+            bounds.push(g_sub_str(item + "", colon + 1, ib.len()).trim())
+        } else if item != "" {
+            names.push(item)
+            bounds.push("")
+        }
+        pi = pi + 1
+    }
+    return (names, bounds)
+}
+
+/// Splits `+`-separated trait bounds (`Valued+Labelled` -> `["Valued", "Labelled"]`).
+pub fn split_trait_bounds(bounds_str: String) -> Vec<String> {
+    let mut out = Vec::<String>::new()
+    if bounds_str == "" {
+        return out
+    }
+    let bs = bounds_str.as_bytes()
+    let n = bs.len()
+    let mut start = 0
+    let mut i = 0
+    while i < n {
+        if bs[i] == 43u8 {
+            let seg = g_sub_str(bounds_str + "", start, i).trim()
+            if seg != "" {
+                out.push(seg)
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start <= n {
+        let tail = g_sub_str(bounds_str + "", start, n).trim()
+        if tail != "" {
+            out.push(tail)
+        }
+    }
+    return out
+}
+
+/// Splits `"Base<A, B>"` or `"Base::<A, B>"` into `("Base", ["A", "B"])`.
+pub fn split_base_and_targs(ty: String) -> (String, Vec<String>) {
+    let t = ty.trim()
+    let bs = t.as_bytes()
+    let n = bs.len()
+    let mut lt = -1
+    let mut i = 0
+    while i < n {
+        if bs[i] == 60u8 {
+            lt = i
+            break
+        }
+        i = i + 1
+    }
+    if lt < 0 || !t.ends_with(">") {
+        return (t, Vec::<String>::new())
+    }
+    let mut base_end = lt
+    if base_end >= 2 && bs[base_end - 1] == 58u8 && bs[base_end - 2] == 58u8 {
+        base_end = base_end - 2
+    }
+    let base = g_sub_str(t + "", 0, base_end).trim()
+    let inner = g_sub_str(t + "", lt + 1, n - 1)
+    return (base, g_split_csv(inner))
+}
+
+/// Strips `&`, `&mut`, or `::` qualifiers cleanly while preserving inner type expressions.
+pub fn peel_ref(ty: String) -> String {
+    let t = ty.trim()
+    if t.starts_with("&mut [") || t.starts_with("&[") {
+        return t
+    }
+    if t.starts_with("&mut ") {
+        return g_sub_str(t + "", 5, t.as_bytes().len()).trim()
+    }
+    if t.starts_with("&") {
+        return g_sub_str(t + "", 1, t.as_bytes().len()).trim()
+    }
+    return t
+}
+
+pub fn mangle_type_str(ty: String) -> String {
+    let t = ty.trim()
+    let bs = t.as_bytes()
+    let n = bs.len()
+    if t == "()" || t == "Unit" {
+        return "Unit"
+    }
+    if t.starts_with("&mut [") && t.ends_with("]") {
+        return "mutslice_" + mangle_type_str(g_sub_str(t + "", 6, n - 1))
+    }
+    if t.starts_with("&[") && t.ends_with("]") {
+        return "slice_" + mangle_type_str(g_sub_str(t + "", 2, n - 1))
+    }
+    if t.starts_with("&mut ") {
+        return "mutref_" + mangle_type_str(g_sub_str(t + "", 5, n))
+    }
+    if t.starts_with("&") {
+        return "ref_" + mangle_type_str(g_sub_str(t + "", 1, n))
+    }
+    if t.starts_with("*mut ") {
+        return "mutptr_" + mangle_type_str(g_sub_str(t + "", 5, n))
+    }
+    if t.starts_with("*const ") {
+        return "constptr_" + mangle_type_str(g_sub_str(t + "", 7, n))
+    }
+    if t.starts_with("(") && t.ends_with(")") {
+        let parts = g_split_csv(g_sub_str(t + "", 1, n - 1))
+        let mut out = "tup"
+        let mut i = 0
+        while i < parts.len() {
+            out = out + "_" + mangle_type_str(parts[i])
+            i = i + 1
+        }
+        return out
+    }
+    if t.starts_with("fn(") {
+        let p_res = split_fn_type_str(t + "")
+        let mut out = "fn"
+        let mut i = 0
+        while i < p_res.0.len() {
+            out = out + "_" + mangle_type_str(p_res.0[i])
+            i = i + 1
+        }
+        return out + "__to__" + mangle_type_str(p_res.1)
+    }
+    let sp = split_base_and_targs(t + "")
+    if sp.1.len() == 0 {
+        return sp.0
+    }
+    let mut out = sp.0
+    let mut i = 0
+    while i < sp.1.len() {
+        out = out + "__" + mangle_type_str(sp.1[i])
+        i = i + 1
+    }
+    return out
+}
+
+pub fn mangle_inst_name(base: String, targs: &[String]) -> String {
+    if targs.len() == 0 {
+        return base
+    }
+    let mut out = base
+    let mut i = 0
+    while i < targs.len() {
+        out = out + "__" + mangle_type_str(targs[i])
+        i = i + 1
+    }
+    return out
+}
+
+/// Parses `"fn(A, B) -> R"` (or `"fn(A)"`) into `(param_types, ret_type)`.
+pub fn split_fn_type_str(ty: String) -> (Vec<String>, String) {
+    let t = ty.trim()
+    let mut params = Vec::<String>::new()
+    if !t.starts_with("fn(") {
+        return (params, "Unit")
+    }
+    let bs = t.as_bytes()
+    let n = bs.len()
+    let mut depth = 0
+    let mut close_paren = -1
+    let mut i = 2
+    while i < n {
+        let b = bs[i]
+        if b == 40u8 {
+            depth = depth + 1
+        } else if b == 41u8 {
+            depth = depth - 1
+            if depth == 0 {
+                close_paren = i
+                break
+            }
+        }
+        i = i + 1
+    }
+    if close_paren < 0 {
+        return (params, "Unit")
+    }
+    let p_inner = g_sub_str(t + "", 3, close_paren)
+    params = g_split_csv(p_inner)
+    let rest = g_sub_str(t + "", close_paren + 1, n).trim()
+    let ret = if rest.starts_with("->") {
+        g_sub_str(rest + "", 2, rest.as_bytes().len()).trim()
+    } else {
+        "Unit"
+    }
+    return (params, ret)
+}
+
+/// Substitutes generic type parameters and `Self` throughout a VELO type expression.
+pub fn subst_type_expr(
+ty: String,
+tp_names: &[String],
+tp_vals: &[String],
+self_ty: String,
+) -> String {
+    let t = ty.trim()
+    let n = t.as_bytes().len()
+    if t == "" {
+        return ""
+    }
+    if t == "Self" && self_ty != "" {
+        return self_ty
+    }
+    let mut ti = 0
+    while ti < tp_names.len() && ti < tp_vals.len() {
+        if t == tp_names[ti] && tp_vals[ti] != "" {
+            return tp_vals[ti]
+        }
+        ti = ti + 1
+    }
+    if t.starts_with("&mut [") && t.ends_with("]") {
+        return "&mut [" + subst_type_expr(g_sub_str(t + "", 6, n - 1), tp_names, tp_vals, self_ty + "") + "]"
+    }
+    if t.starts_with("&[") && t.ends_with("]") {
+        return "&[" + subst_type_expr(g_sub_str(t + "", 2, n - 1), tp_names, tp_vals, self_ty + "") + "]"
+    }
+    if t.starts_with("&mut ") {
+        return "&mut " + subst_type_expr(g_sub_str(t + "", 5, n), tp_names, tp_vals, self_ty + "")
+    }
+    if t.starts_with("&") {
+        return "&" + subst_type_expr(g_sub_str(t + "", 1, n), tp_names, tp_vals, self_ty + "")
+    }
+    if t.starts_with("*mut ") {
+        return "*mut " + subst_type_expr(g_sub_str(t + "", 5, n), tp_names, tp_vals, self_ty + "")
+    }
+    if t.starts_with("*const ") {
+        return "*const " + subst_type_expr(g_sub_str(t + "", 7, n), tp_names, tp_vals, self_ty + "")
+    }
+    if t.starts_with("(") && t.ends_with(")") {
+        let parts = g_split_csv(g_sub_str(t + "", 1, n - 1))
+        if parts.len() == 0 {
+            return "()"
+        }
+        let mut out = "("
+        let mut i = 0
+        while i < parts.len() {
+            if i > 0 {
+                out = out + ", "
+            }
+            out = out + subst_type_expr(parts[i], tp_names, tp_vals, self_ty + "")
+            i = i + 1
+        }
+        return out + ")"
+    }
+    if t.starts_with("fn(") {
+        let fp = split_fn_type_str(t + "")
+        let mut out = "fn("
+        let mut i = 0
+        while i < fp.0.len() {
+            if i > 0 {
+                out = out + ", "
+            }
+            out = out + subst_type_expr(fp.0[i], tp_names, tp_vals, self_ty + "")
+            i = i + 1
+        }
+        return out + ") -> " + subst_type_expr(fp.1, tp_names, tp_vals, self_ty + "")
+    }
+    let sp = split_base_and_targs(t + "")
+    if sp.1.len() > 0 {
+        let mut out = sp.0 + "<"
+        let mut i = 0
+        while i < sp.1.len() {
+            if i > 0 {
+                out = out + ", "
+            }
+            out = out + subst_type_expr(sp.1[i], tp_names, tp_vals, self_ty + "")
+            i = i + 1
+        }
+        return out + ">"
+    }
+    return t
+}
+
+/// Unifies a generic pattern type (e.g. `&T`, `Pair<A, B>`, `T`) against a concrete type.
+pub fn unify_type_pat(
+pat: String,
+concrete: String,
+tp_names: &[String],
+bound_vals: &mut Vec<String>,
+) -> Bool {
+    let mut stack_p = Vec::<String>::new()
+    let mut stack_c = Vec::<String>::new()
+    stack_p.push(pat)
+    stack_c.push(concrete)
+
+    while stack_p.len() > 0 {
+        let p = stack_p.pop().unwrap().trim()
+        let c = stack_c.pop().unwrap().trim()
+        if c == "" || c == "<unknown>" || c == "<poison>" {
+            continue
+        }
+        let mut matched_tp = false
+        let mut ti = 0
+        while ti < tp_names.len() {
+            if p == tp_names[ti] {
+                if bound_vals[ti] == "" {
+                    let sl = bound_vals.as_mut_slice()
+                    sl[ti] = c + ""
+                } else if bound_vals[ti] != c {
+                    return false
+                }
+                matched_tp = true
+                break
+            }
+            ti = ti + 1
+        }
+        if matched_tp {
+            continue
+        }
+        if p.starts_with("&mut ") {
+            stack_p.push(g_sub_str(p + "", 5, p.as_bytes().len()))
+            stack_c.push(peel_ref(c + ""))
+            continue
+        }
+        if p.starts_with("&") && !p.starts_with("&[") && !p.starts_with("&mut [") {
+            stack_p.push(g_sub_str(p + "", 1, p.as_bytes().len()))
+            stack_c.push(peel_ref(c + ""))
+            continue
+        }
+        if p.starts_with("&mut [") && p.ends_with("]") && (c.starts_with("&mut [") || c.starts_with("&[")) && c.ends_with("]") {
+            stack_p.push(g_sub_str(p + "", 6, p.as_bytes().len() - 1))
+            stack_c.push(if c.starts_with("&mut [") { g_sub_str(c + "", 6, c.as_bytes().len() - 1) } else { g_sub_str(c + "", 2, c.as_bytes().len() - 1) })
+            continue
+        }
+        if p.starts_with("&[") && p.ends_with("]") && (c.starts_with("&[") || c.starts_with("&mut [")) && c.ends_with("]") {
+            stack_p.push(g_sub_str(p + "", 2, p.as_bytes().len() - 1))
+            stack_c.push(if c.starts_with("&mut [") { g_sub_str(c + "", 6, c.as_bytes().len() - 1) } else { g_sub_str(c + "", 2, c.as_bytes().len() - 1) })
+            continue
+        }
+        if p.starts_with("*mut ") && c.starts_with("*mut ") {
+            stack_p.push(g_sub_str(p + "", 5, p.as_bytes().len()))
+            stack_c.push(g_sub_str(c + "", 5, c.as_bytes().len()))
+            continue
+        }
+        if p.starts_with("*const ") && (c.starts_with("*const ") || c.starts_with("*mut ")) {
+            stack_p.push(g_sub_str(p + "", 7, p.as_bytes().len()))
+            stack_c.push(if c.starts_with("*mut ") { g_sub_str(c + "", 5, c.as_bytes().len()) } else { g_sub_str(c + "", 7, c.as_bytes().len()) })
+            continue
+        }
+        if p.starts_with("(") && p.ends_with(")") && c.starts_with("(") && c.ends_with(")") {
+            let ps = g_split_csv(g_sub_str(p + "", 1, p.as_bytes().len() - 1))
+            let cs = g_split_csv(g_sub_str(c + "", 1, c.as_bytes().len() - 1))
+            if ps.len() == cs.len() {
+                let mut i = 0
+                while i < ps.len() {
+                    stack_p.push(ps[i])
+                    stack_c.push(cs[i])
+                    i = i + 1
+                }
+            }
+            continue
+        }
+        if p.starts_with("fn(") && c.starts_with("fn(") {
+            let fp = split_fn_type_str(p + "")
+            let fc = split_fn_type_str(c + "")
+            if fp.0.len() == fc.0.len() {
+                let mut i = 0
+                while i < fp.0.len() {
+                    stack_p.push(fp.0[i])
+                    stack_c.push(fc.0[i])
+                    i = i + 1
+                }
+                stack_p.push(fp.1)
+                stack_c.push(fc.1)
+            }
+            continue
+        }
+        let sp_p = split_base_and_targs(p + "")
+        let sp_c = split_base_and_targs(c + "")
+        if sp_p.1.len() > 0 && sp_p.0 == sp_c.0 && sp_p.1.len() == sp_c.1.len() {
+            let mut i = 0
+            while i < sp_p.1.len() {
+                stack_p.push(sp_p.1[i])
+                stack_c.push(sp_c.1[i])
+                i = i + 1
+            }
+        }
+    }
+    return true
+}
+
+/// Splits `"Trait for Target"` -> `("Trait", "Target")`, or `"Target"` -> `("", "Target")`.
+pub fn split_impl_name(impl_name: String) -> (String, String) {
+    let bs = impl_name.as_bytes()
+    let n = bs.len()
+    let mut i = 0
+    while i + 5 <= n {
+        if bs[i] == 32u8 && bs[i + 1] == 102u8 && bs[i + 2] == 111u8 && bs[i + 3] == 114u8 && bs[i + 4] == 32u8 {
+            return (
+            g_sub_str(impl_name + "", 0, i).trim(),
+            g_sub_str(impl_name + "", i + 5, n).trim(),
+            )
+        }
+        i = i + 1
+    }
+    return ("", impl_name.trim())
+}
+
+/// Maps each AST item index to its enclosing `ITEM_TRAIT` / `ITEM_IMPL` index (or `-1`).
+pub fn build_item_parent_map(
+item_kinds: &[Int64],
+item_p_counts: &[Int64],
+trait_kind: Int64,
+impl_kind: Int64,
+fn_kind: Int64,
+) -> Vec<Int64> {
+    let n = item_kinds.len()
+    let mut parents = Vec::<Int64>::new()
+    let mut i = 0
+    while i < n {
+        parents.push(-1)
+        i = i + 1
+    }
+    let sl = parents.as_mut_slice()
+    i = 0
+    while i < n {
+        let k = item_kinds[i]
+        if k == trait_kind || k == impl_kind {
+            let mut rem = item_p_counts[i]
+            let mut j = i - 1
+            while j >= 0 && rem > 0 {
+                if item_kinds[j] == fn_kind && sl[j] == -1 {
+                    sl[j] = i
+                    rem = rem - 1
+                }
+                j = j - 1
+            }
+        }
+        i = i + 1
+    }
+    return parents
+}
+
+fn test_veloc_generics_subst_and_unify() -> Unit {
+    let tp = parse_tparams_meta("<T:Valued+Labelled, U:Valued>")
+    assert(tp.0.len() == 2)
+    assert(tp.0[0] == "T")
+    assert(tp.1[0] == "Valued+Labelled")
+    let bs = split_trait_bounds(tp.1[0] + "")
+    assert(bs.len() == 2 && bs[0] == "Valued" && bs[1] == "Labelled")
+
+    let tnames = ["A", "B"]
+    let tvals = ["Int64", "Decimal"]
+    assert(subst_type_expr("Pair<A, B>", tnames.as_slice(), tvals.as_slice(), "") == "Pair<Int64, Decimal>")
+    assert(subst_type_expr("&mut Self", tnames.as_slice(), tvals.as_slice(), "Pair<Int64, Decimal>") == "&mut Pair<Int64, Decimal>")
+    assert(mangle_inst_name("Pair", tvals.as_slice()) == "Pair__Int64__Decimal")
+
+    let mut bound: Vec<String> = ["", ""]
+    assert(unify_type_pat("&Pair<A, B>", "&Pair<Int64, Decimal>", tnames.as_slice(), &mut bound))
+    assert(bound[0] == "Int64" && bound[1] == "Decimal")
+
+    let sp = split_impl_name("Valued for Boxed<T>")
+    assert(sp.0 == "Valued" && sp.1 == "Boxed<T>")
+}

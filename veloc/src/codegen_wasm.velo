@@ -6,6 +6,7 @@
 
 import ir {
     IrModule,
+    IR_TY_INVALID,
     IR_TY_UNIT,
     IR_TY_BOOL,
     IR_TY_I64,
@@ -30,6 +31,10 @@ import ir {
     IR_TY_OPTION,
     IR_TY_MAP,
     IR_TY_SET,
+    IR_TY_FN,
+    IR_TY_BOX,
+    IR_TY_ARENA,
+    IR_TY_PTR,
     CMP_EQ,
     CMP_NE,
     CMP_LT,
@@ -154,6 +159,43 @@ import ir {
     IR_OP_ENV_ARGS,
     IR_OP_ENV_VAR,
     IR_OP_PROC_EXIT,
+    IR_OP_CRYPTO_RANDOM,
+    IR_OP_CRYPTO_ZEROIZE,
+    IR_OP_CRYPTO_CT_EQ,
+    IR_OP_CRYPTO_CT_SELECT,
+    IR_OP_ARENA_NEW,
+    IR_OP_ARENA_CAP,
+    IR_OP_ARENA_USED,
+    IR_OP_ARENA_RESET,
+    IR_OP_ARENA_ALLOC_BYTES,
+    IR_OP_ARENA_ALLOC_RAW,
+    IR_OP_BOX_NEW,
+    IR_OP_BOX_AS_REF,
+    IR_OP_BOX_GET,
+    IR_OP_BOX_SET,
+    IR_OP_PTR_NULL,
+    IR_OP_PTR_OF,
+    IR_OP_PTR_IS_NULL,
+    IR_OP_PTR_AS_CONST,
+    IR_OP_PTR_OFFSET,
+    IR_OP_PTR_READ,
+    IR_OP_PTR_WRITE,
+    IR_OP_MAKE_CLOSURE,
+    IR_OP_CALL_INDIRECT,
+    IR_OP_ERR_CODE,
+    IR_OP_TASK_GROUP_NEW,
+    IR_OP_TASK_GROUP_SPAWN,
+    IR_OP_TASK_GROUP_CANCEL,
+    IR_OP_TASK_GROUP_LEN,
+    IR_OP_TASK_GROUP_RUN,
+    IR_OP_TASK_TOKEN_IS_CANCELLED,
+    IR_OP_TASK_TOKEN_CHECK,
+    IR_OP_TASK_REPORT_IS_OK,
+    IR_OP_TASK_REPORT_RESULTS,
+    IR_OP_TASK_REPORT_PRIMARY_ERR,
+    IR_OP_TASK_REPORT_SEC_ERRS,
+    IR_OP_TASK_REPORT_COUNT,
+    IR_OP_TASK_REPORT_POLICY,
     IR_TERM_RETURN,
     IR_TERM_JUMP,
     IR_TERM_BRANCH,
@@ -180,6 +222,18 @@ import codegen_rt_wasi {
     init_wasi_rt,
     reserve_wasi_rt,
     emit_wasi_rt_bodies,
+}
+import codegen_rt_sys {
+    SysCoreRefs,
+    SysRtFuncs,
+    reserve_sys_rt,
+    emit_sys_rt_bodies,
+}
+import codegen_rt_task {
+    TaskCoreRefs,
+    TaskRtFuncs,
+    reserve_task_rt,
+    emit_task_rt_bodies,
 }
 
 // Linear memory scratch region strictly below static data at `0x0400`
@@ -217,7 +271,7 @@ const MAX_DEC_LO: Int64 = 687399551400673279
 const MAX_DEC_HI: Int64 = 5421010862427522170
 
 fn ir_val_type(ty: Int64) -> Int64 {
-    if ty == IR_TY_I64 || ty == IR_TY_U64 || ty == IR_TY_STR {
+    if ty == IR_TY_I64 || ty == IR_TY_U64 || ty == IR_TY_STR || ty == IR_TY_FN {
         return VAL_I64
     }
     return VAL_I32
@@ -2362,6 +2416,7 @@ fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
     let mut need_env_args = false
     let mut need_env_var = false
     let mut need_eprint = false
+    let mut need_random = false
     let n = ir.inst_ops.len()
     let mut i = 0
     while i < n {
@@ -2371,6 +2426,7 @@ fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
         else if op == IR_OP_IO_READ_LINE { need_stdin = true }
         else if op == IR_OP_ENV_ARGS { need_env_args = true }
         else if op == IR_OP_ENV_VAR { need_env_var = true }
+        else if op == IR_OP_CRYPTO_RANDOM { need_random = true }
         i = i + 1
     }
     return WasiNeeds {
@@ -2379,6 +2435,7 @@ fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
         need_env_args: need_env_args,
         need_env_var: need_env_var,
         need_eprint: need_eprint,
+        need_random: need_random,
     }
 }
 
@@ -2826,7 +2883,9 @@ dst: Int64,
         return true
     }
     if op == IR_OP_ENUM_NEW {
-        let bytes = 8 + extra * 8
+        let max_p = ir.max_enum_payloads(sub)
+        let cap_p = if extra > max_p { extra } else { max_p }
+        let bytes = 8 + cap_p * 8
         b.i32_const(bytes)
         b.call(rt.alloc)
         b.local_set(dst)
@@ -3103,6 +3162,335 @@ dst: Int64,
         if ir_val_type(ir.inst_tys[lhs]) == VAL_I64 { b.i32_wrap_i64() }
         b.call(rt.wasi_proc_exit)
         b.unreachable()
+        return true
+    }
+    return false
+}
+
+fn emit_ir_inst_stage3(
+b: &mut WasmFuncBody,
+ir: &IrModule,
+ii: Int64,
+rt: &RtFuncs,
+wasi: &WasiRtFuncs,
+sys: &SysRtFuncs,
+task: &TaskRtFuncs,
+fn_table_slots: &[Int64],
+sig_wasm_types: &[Int64],
+val_slots: &[Int64],
+dst: Int64,
+) -> Bool {
+    let op = ir.inst_ops[ii]
+    let ty = ir.inst_tys[ii]
+    let lhs = ir.inst_lhs[ii]
+    let rhs = ir.inst_rhs[ii]
+    let extra = ir.inst_extra[ii]
+
+    if op == IR_OP_CRYPTO_RANDOM {
+        b.local_get(val_slots[lhs])
+        b.call(wasi.crypto_random_bytes)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_CRYPTO_ZEROIZE {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 0)
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 4)
+        b.call(sys.crypto_zeroize)
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_CRYPTO_CT_EQ {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.call(sys.crypto_ct_eq)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_CRYPTO_CT_SELECT {
+        let av = ir.call_args[rhs]
+        let bv = ir.call_args[rhs + 1]
+        let aty = ir.inst_tys[av]
+        let bty = ir.inst_tys[bv]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[av])
+        b.widen_if_i32(ir_val_type(aty) == VAL_I32, is_signed_int_ty(aty))
+        b.local_get(val_slots[bv])
+        b.widen_if_i32(ir_val_type(bty) == VAL_I32, is_signed_int_ty(bty))
+        b.call(sys.crypto_ct_select)
+        b.narrow_if_i32(ir_val_type(ty) == VAL_I32, int_bits(ty), is_signed_int_ty(ty))
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ARENA_NEW {
+        b.local_get(val_slots[lhs])
+        b.call(sys.arena_new)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ARENA_CAP {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 4)
+        b.i64_extend_i32_u()
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ARENA_USED {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 8)
+        b.i64_extend_i32_u()
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ARENA_RESET {
+        b.local_get(val_slots[lhs])
+        b.i32_const(rhs)
+        b.call(sys.arena_reset)
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ARENA_ALLOC_BYTES {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.local_get(val_slots[extra])
+        b.call(sys.arena_alloc_bytes)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ARENA_ALLOC_RAW {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.i64_const(extra)
+        b.i64_mul()
+        b.i64_const(if extra >= 8 { 8 } else { 1 })
+        b.call(sys.arena_alloc_raw)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_BOX_NEW {
+        let pt = ir.inst_tys[lhs]
+        b.i32_const(8)
+        b.call(rt.alloc)
+        b.local_set(dst)
+        b.local_get(dst)
+        b.local_get(val_slots[lhs])
+        b.widen_if_i32(ir_val_type(pt) == VAL_I32, is_signed_int_ty(pt))
+        b.i64_store(3, 0)
+        return true
+    }
+    if op == IR_OP_BOX_AS_REF || op == IR_OP_BOX_GET {
+        b.local_get(val_slots[lhs])
+        b.i64_load(3, 0)
+        b.narrow_if_i32(ir_val_type(ty) == VAL_I32, int_bits(ty), is_signed_int_ty(ty))
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_BOX_SET {
+        let pt = ir.inst_tys[rhs]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.widen_if_i32(ir_val_type(pt) == VAL_I32, is_signed_int_ty(pt))
+        b.i64_store(3, 0)
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_PTR_NULL {
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_PTR_OF {
+        b.local_get(val_slots[lhs])
+        if extra == 1 {
+            b.i32_load(2, 0)
+        }
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_PTR_IS_NULL {
+        b.local_get(val_slots[lhs])
+        b.i32_eqz()
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_PTR_AS_CONST {
+        b.local_get(val_slots[lhs])
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_PTR_OFFSET {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.i32_wrap_i64()
+        b.i32_const(extra)
+        b.i32_mul()
+        b.i32_add()
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_PTR_READ {
+        b.local_get(val_slots[lhs])
+        b.i32_eqz()
+        b.if_(BLOCK_EMPTY)
+        b.i32_const(ABI_ASSERT_FAILED)
+        b.call(rt.trap)
+        b.end()
+        b.local_get(val_slots[lhs])
+        if extra == 1 {
+            b.i32_load8_u(0, 0)
+        } else {
+            b.i64_load(3, 0)
+            b.narrow_if_i32(ir_val_type(ty) == VAL_I32, int_bits(ty), is_signed_int_ty(ty))
+        }
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_PTR_WRITE {
+        let vt = ir.inst_tys[rhs]
+        b.local_get(val_slots[lhs])
+        b.i32_eqz()
+        b.if_(BLOCK_EMPTY)
+        b.i32_const(ABI_ASSERT_FAILED)
+        b.call(rt.trap)
+        b.end()
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        if extra == 1 {
+            b.i32_store8(0, 0)
+        } else {
+            b.widen_if_i32(ir_val_type(vt) == VAL_I32, is_signed_int_ty(vt))
+            b.i64_store(3, 0)
+        }
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_MAKE_CLOSURE {
+        let slot = fn_table_slots[lhs]
+        b.i64_const(slot)
+        b.i64_const(32)
+        b.i64_shl()
+        if rhs >= 0 {
+            b.local_get(val_slots[rhs])
+            b.i64_extend_i32_u()
+            b.i64_or()
+        }
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_CALL_INDIRECT {
+        let sig_id = ir.inst_subs[lhs]
+        b.local_get(val_slots[lhs])
+        b.i32_wrap_i64()
+        let mut ak = 0
+        while ak < extra {
+            b.local_get(val_slots[ir.call_args[rhs + ak]])
+            ak = ak + 1
+        }
+        b.local_get(val_slots[lhs])
+        b.i64_const(32)
+        b.i64_shr_u()
+        b.i32_wrap_i64()
+        b.call_indirect(sig_wasm_types[sig_id])
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ERR_CODE {
+        b.local_get(val_slots[lhs])
+        b.i64_extend_i32_s()
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_GROUP_NEW {
+        b.i32_const(lhs)
+        b.call(task.group_new)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_GROUP_SPAWN {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        if extra >= 0 {
+            b.local_get(val_slots[extra])
+        } else {
+            b.i64_const(0)
+        }
+        b.call(task.group_spawn)
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_GROUP_CANCEL {
+        b.local_get(val_slots[lhs])
+        b.call(task.group_cancel)
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_GROUP_LEN {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 12)
+        b.i64_extend_i32_s()
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_GROUP_RUN {
+        b.local_get(val_slots[lhs])
+        b.call(task.group_run)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_TOKEN_IS_CANCELLED {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_TOKEN_CHECK {
+        b.local_get(val_slots[lhs])
+        b.call(task.token_check)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_REPORT_IS_OK {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 4)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_REPORT_RESULTS {
+        b.local_get(val_slots[lhs])
+        b.call(task.report_results)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_REPORT_PRIMARY_ERR {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 12)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_REPORT_SEC_ERRS {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 16)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_REPORT_COUNT {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 20 + rhs * 4)
+        b.i64_extend_i32_s()
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_TASK_REPORT_POLICY {
+        b.local_get(val_slots[lhs])
+        b.call(task.report_policy)
+        b.local_set(dst)
         return true
     }
     return false
@@ -3422,6 +3810,9 @@ loc_base: Int64,
             ak = ak + 1
         }
         b.call(fn_wasm_map[lhs])
+        if ir.fn_extern_abi[lhs] != "" && ir.fn_ret_types[lhs] == IR_TY_UNIT {
+            b.i32_const(0)
+        }
         b.local_set(dst)
         return
     }
@@ -3465,7 +3856,11 @@ fi: Int64,
 rt: &RtFuncs,
 col: &ColRtFuncs,
 wasi: &WasiRtFuncs,
+sys: &SysRtFuncs,
+task: &TaskRtFuncs,
 fn_wasm_map: &[Int64],
+fn_table_slots: &[Int64],
+sig_wasm_types: &[Int64],
 str_ptrs: &[Int64],
 str_lens: &[Int64],
 ) -> WasmFuncBody {
@@ -3505,14 +3900,18 @@ str_lens: &[Int64],
         while k < b_ic {
             let iid = b_is + k
             if !emit_ir_inst_m31(&mut b, ir, iid, rt, col, wasi, val_slots.as_slice(), tmp64, val_slots[iid]) {
-                emit_ir_inst(&mut b, ir, iid, rt, fn_wasm_map, str_ptrs, str_lens, loc_slots.as_slice(), val_slots.as_slice(), loc_start)
+                if !emit_ir_inst_stage3(&mut b, ir, iid, rt, wasi, sys, task, fn_table_slots, sig_wasm_types, val_slots.as_slice(), val_slots[iid]) {
+                    emit_ir_inst(&mut b, ir, iid, rt, fn_wasm_map, str_ptrs, str_lens, loc_slots.as_slice(), val_slots.as_slice(), loc_start)
+                }
             }
             k = k + 1
         }
         let tk = ir.bb_term_kinds[bb_start]
         let tv = ir.bb_term_vals[bb_start]
         if tk == IR_TERM_RETURN {
-            b.local_get(val_slots[tv])
+            if !(ir.fn_extern_abi[fi] != "" && ir.fn_ret_types[fi] == IR_TY_UNIT) {
+                b.local_get(val_slots[tv])
+            }
             b.return_()
         } else if tk == IR_TERM_TRAP {
             b.i32_const(tv)
@@ -3552,7 +3951,9 @@ str_lens: &[Int64],
         while k < b_ic {
             let iid = b_is + k
             if !emit_ir_inst_m31(&mut b, ir, iid, rt, col, wasi, val_slots.as_slice(), tmp64, val_slots[iid]) {
-                emit_ir_inst(&mut b, ir, iid, rt, fn_wasm_map, str_ptrs, str_lens, loc_slots.as_slice(), val_slots.as_slice(), loc_start)
+                if !emit_ir_inst_stage3(&mut b, ir, iid, rt, wasi, sys, task, fn_table_slots, sig_wasm_types, val_slots.as_slice(), val_slots[iid]) {
+                    emit_ir_inst(&mut b, ir, iid, rt, fn_wasm_map, str_ptrs, str_lens, loc_slots.as_slice(), val_slots.as_slice(), loc_start)
+                }
             }
             k = k + 1
         }
@@ -3562,7 +3963,9 @@ str_lens: &[Int64],
         let t_then = ir.bb_term_then[abs_bb]
         let t_else = ir.bb_term_else[abs_bb]
         if tk == IR_TERM_RETURN {
-            b.local_get(val_slots[tv])
+            if !(ir.fn_extern_abi[fi] != "" && ir.fn_ret_types[fi] == IR_TY_UNIT) {
+                b.local_get(val_slots[tv])
+            }
             b.return_()
         } else if tk == IR_TERM_JUMP {
             b.i32_const(t_then - bb_start)
@@ -3613,7 +4016,10 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
 
     let sb_k = intern_static_bytes(&mut m, &mut pool, "__VELO_SANDBOX".as_bytes().as_slice())
     let ae_k = intern_static_bytes(&mut m, &mut pool, "__VELO_ALLOW_ENV".as_bytes().as_slice())
+    let ar_k = intern_static_bytes(&mut m, &mut pool, "__VELO_ALLOW_RANDOM".as_bytes().as_slice())
     let vp_k = intern_static_bytes(&mut m, &mut pool, "__VELO".as_bytes().as_slice())
+    let ff_s = intern_static_bytes(&mut m, &mut pool, "fail_fast".as_bytes().as_slice())
+    let ca_s = intern_static_bytes(&mut m, &mut pool, "collect_all".as_bytes().as_slice())
 
     let aligned = ((pool.next_offset + 15) >> 4) << 4
     let heap_start = if aligned < 0x1000 { 0x1000 } else { aligned }
@@ -3629,7 +4035,30 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     let pe_r = Vec::<Int64>::new()
     let fd_write_idx = m.add_import_func("wasi_snapshot_preview1", "fd_write", fw_p.as_slice(), fw_r.as_slice())
     let proc_exit_idx = m.add_import_func("wasi_snapshot_preview1", "proc_exit", pe_p.as_slice(), pe_r.as_slice())
-    let mut wasi = init_wasi_rt(&mut m, &needs, sb_k.0, sb_k.1, ae_k.0, ae_k.1, vp_k.0, vp_k.1)
+    let mut wasi = init_wasi_rt(&mut m, &needs, sb_k.0, sb_k.1, ae_k.0, ae_k.1, ar_k.0, ar_k.1, vp_k.0, vp_k.1)
+    let nf = ir.fn_names.len()
+    let mut import_wasm_idx = Vec::<Int64>::new()
+    let mut fi = 0
+    while fi < nf {
+        if ir.fn_extern_abi[fi] == "import:C" {
+            let mut ip_types = Vec::<Int64>::new()
+            let ps = ir.fn_p_starts[fi]
+            let pc = ir.fn_p_counts[fi]
+            let mut pi = 0
+            while pi < pc {
+                ip_types.push(ir_val_type(ir.param_types[ps + pi]))
+                pi = pi + 1
+            }
+            let mut ir_arr = Vec::<Int64>::new()
+            if ir.fn_ret_types[fi] != IR_TY_UNIT {
+                ir_arr.push(ir_val_type(ir.fn_ret_types[fi]))
+            }
+            import_wasm_idx.push(m.add_import_func("env", ir.fn_names[fi], ip_types.as_slice(), ir_arr.as_slice()))
+        } else {
+            import_wasm_idx.push(-1)
+        }
+        fi = fi + 1
+    }
     let heap_g = m.add_global_i32(true, heap_start)
 
     let rt = RtFuncs {
@@ -3675,6 +4104,8 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     }
     let col = reserve_col_rt(&mut m)
     reserve_wasi_rt(&mut m, &mut wasi, &needs)
+    let sys = reserve_sys_rt(&mut m)
+    let task = reserve_task_rt(&mut m)
 
     build_alloc(&mut m, &rt)
     build_mem_copy(&mut m, &rt)
@@ -3717,32 +4148,102 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     }
     emit_wasi_rt_bodies(&mut m, &wasi_core, &wasi, &needs, fd_write_idx)
 
-    // Reserve all IR functions
-    let nf = ir.fn_names.len()
+    let sys_core = SysCoreRefs {
+        alloc: rt.alloc,
+        res_ok: rt.res_ok,
+        res_err: rt.res_err,
+    }
+    emit_sys_rt_bodies(&mut m, &sys_core, &sys)
+
+    let task_core = TaskCoreRefs {
+        alloc: rt.alloc,
+        mem_copy: rt.mem_copy,
+        res_ok: rt.res_ok,
+        res_err: rt.res_err,
+        opt_some: col.opt_some,
+        opt_none: col.opt_none,
+        opt_unwrap: col.opt_unwrap,
+        vec_new: col.vec_new,
+        vec_push_64: col.vec_push_64,
+    }
+    let work_ty = m.intern_type([VAL_I32, VAL_I32].as_slice(), [VAL_I32].as_slice())
+    let clean_ty = m.intern_type([VAL_I32].as_slice(), [VAL_I32].as_slice())
+    emit_task_rt_bodies(&mut m, &task_core, &task, work_ty, clean_ty, ff_s.0, ff_s.1, ca_s.0, ca_s.1)
+
+    // Reserve all IR functions & build indirect-call function table + WASM types
     let mut fn_wasm_map = Vec::<Int64>::new()
-    let mut fi = 0
+    let mut fn_table_slots = Vec::<Int64>::new()
+    fi = 0
     while fi < nf {
-        let mut p_types = Vec::<Int64>::new()
-        let ps = ir.fn_p_starts[fi]
-        let pc = ir.fn_p_counts[fi]
-        let mut pi = 0
-        while pi < pc {
-            p_types.push(ir_val_type(ir.param_types[ps + pi]))
-            pi = pi + 1
+        if import_wasm_idx[fi] >= 0 {
+            fn_wasm_map.push(import_wasm_idx[fi])
+            fn_table_slots.push(-1)
+        } else {
+            let mut p_types = Vec::<Int64>::new()
+            let ps = ir.fn_p_starts[fi]
+            let pc = ir.fn_p_counts[fi]
+            let mut pi = 0
+            while pi < pc {
+                p_types.push(ir_val_type(ir.param_types[ps + pi]))
+                pi = pi + 1
+            }
+            let mut r_arr = Vec::<Int64>::new()
+            if !(ir.fn_extern_abi[fi] != "" && ir.fn_ret_types[fi] == IR_TY_UNIT) {
+                r_arr.push(ir_val_type(ir.fn_ret_types[fi]))
+            }
+            let widx = m.reserve_func(p_types.as_slice(), r_arr.as_slice())
+            fn_wasm_map.push(widx)
+            fn_table_slots.push(-1)
         }
-        let r_arr = [ir_val_type(ir.fn_ret_types[fi])]
-        let widx = m.reserve_func(p_types.as_slice(), r_arr.as_slice())
-        fn_wasm_map.push(widx)
         fi = fi + 1
     }
+
+    let n_sigs = ir.fn_sig_p_starts.len()
+    let mut sig_wasm_types = Vec::<Int64>::new()
+    let mut sgi = 0
+    while sgi < n_sigs {
+        let mut p_types = Vec::<Int64>::new()
+        p_types.push(VAL_I32)
+        let ps = ir.fn_sig_p_starts[sgi]
+        let pc = ir.fn_sig_p_counts[sgi]
+        let mut pi = 0
+        while pi < pc {
+            p_types.push(ir_val_type(ir.fn_sig_p_tys[ps + pi]))
+            pi = pi + 1
+        }
+        let raw_rt = ir.fn_sig_ret_tys[sgi]
+        let r_arr = [ir_val_type(if raw_rt == IR_TY_INVALID { IR_TY_I64 } else { raw_rt })]
+        sig_wasm_types.push(m.intern_type(p_types.as_slice(), r_arr.as_slice()))
+        sgi = sgi + 1
+    }
+
+    let n_insts = ir.inst_ops.len()
+    let mut ii = 0
+    let mut any_indirect = false
+    let tslot_sl = fn_table_slots.as_mut_slice()
+    while ii < n_insts {
+        let op = ir.inst_ops[ii]
+        if op == IR_OP_MAKE_CLOSURE {
+            let tf = ir.inst_lhs[ii]
+            if tslot_sl[tf] < 0 {
+                tslot_sl[tf] = m.add_table_func(fn_wasm_map[tf])
+            }
+        } else if op == IR_OP_CALL_INDIRECT || op == IR_OP_TASK_GROUP_RUN {
+            any_indirect = true
+        }
+        ii = ii + 1
+    }
+    m.require_indirect_table()
 
     let start_fn = m.reserve_func(Vec::<Int64>::new().as_slice(), Vec::<Int64>::new().as_slice())
 
     // Emit user function bodies
     fi = 0
     while fi < nf {
-        let body = compile_ir_function(ir, fi, &rt, &col, &wasi, fn_wasm_map.as_slice(), str_ptrs.as_slice(), str_lens.as_slice())
-        m.set_func_body(fn_wasm_map[fi], body)
+        if ir.fn_extern_abi[fi] != "import:C" {
+            let body = compile_ir_function(ir, fi, &rt, &col, &wasi, &sys, &task, fn_wasm_map.as_slice(), fn_table_slots.as_slice(), sig_wasm_types.as_slice(), str_ptrs.as_slice(), str_lens.as_slice())
+            m.set_func_body(fn_wasm_map[fi], body)
+        }
         fi = fi + 1
     }
 

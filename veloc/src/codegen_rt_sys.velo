@@ -1,0 +1,408 @@
+/// `veloc` Stage 3 — Pure-VELO WASM Runtime for `VELO SYSTEMS` (`Arena` & `std::crypto`)
+/// (`VELO-SPEC-023`, `VELO-SPEC-035`, M32).
+///
+/// Zero extra WASI imports required: deterministic 16-byte aligned `Arena` bump
+/// allocator and branchless constant-time `zeroize` / `ct_eq` / `ct_select`.
+
+import wasm_bin {
+    VAL_I32,
+    VAL_I64,
+    BLOCK_EMPTY,
+    WasmFuncBody,
+    WasmModuleBuilder,
+}
+
+const ABI_INVALID_FORMAT: Int64 = 5
+const ABI_OUT_OF_MEMORY: Int64 = 15
+
+pub struct SysCoreRefs {
+    pub alloc: Int64,
+    pub res_ok: Int64,
+    pub res_err: Int64,
+}
+
+pub struct SysRtFuncs {
+    pub arena_new: Int64,
+    pub arena_reset: Int64,
+    pub arena_alloc_bytes: Int64,
+    pub arena_alloc_raw: Int64,
+    pub crypto_zeroize: Int64,
+    pub crypto_ct_eq: Int64,
+    pub crypto_ct_select: Int64,
+}
+
+pub fn reserve_sys_rt(m: &mut WasmModuleBuilder) -> SysRtFuncs {
+    let emp = Vec::<Int64>::new()
+    let p_i64 = [VAL_I64]
+    let p_i32 = [VAL_I32]
+    let p_i32_i32 = [VAL_I32, VAL_I32]
+    let p_i32_i64_i64 = [VAL_I32, VAL_I64, VAL_I64]
+
+    return SysRtFuncs {
+        arena_new: m.reserve_func(p_i64.as_slice(), p_i32.as_slice()),
+        arena_reset: m.reserve_func(p_i32_i32.as_slice(), emp.as_slice()),
+        arena_alloc_bytes: m.reserve_func(p_i32_i64_i64.as_slice(), p_i32.as_slice()),
+        arena_alloc_raw: m.reserve_func(p_i32_i64_i64.as_slice(), p_i32.as_slice()),
+        crypto_zeroize: m.reserve_func(p_i32_i32.as_slice(), emp.as_slice()),
+        crypto_ct_eq: m.reserve_func(p_i32_i32.as_slice(), p_i32.as_slice()),
+        crypto_ct_select: m.reserve_func(p_i32_i64_i64.as_slice(), p_i64.as_slice()),
+    }
+}
+
+fn make_zeroize_raw() -> WasmFuncBody {
+    // params: 0=ptr(i32), 1=len(i32) -> writes 0x00 over [ptr..ptr+len)
+    let mut b = WasmFuncBody::new()
+    let i = 2 + b.add_local(VAL_I32)
+    b.i32_const(0)
+    b.local_set(i)
+    b.block(BLOCK_EMPTY)
+    b.loop_(BLOCK_EMPTY)
+    b.local_get(i)
+    b.local_get(1)
+    b.i32_ge_u()
+    b.br_if(1)
+    b.local_get(0)
+    b.local_get(i)
+    b.i32_add()
+    b.i32_const(0)
+    b.i32_store8(0, 0)
+    b.local_get(i)
+    b.i32_const(1)
+    b.i32_add()
+    b.local_set(i)
+    b.br(0)
+    b.end()
+    b.end()
+    return b
+}
+
+fn make_crypto_ct_eq() -> WasmFuncBody {
+    // params: 0=slice_a_hdr(i32), 1=slice_b_hdr(i32) -> i32 (1=equal, 0=diff)
+    let mut b = WasmFuncBody::new()
+    let ap = 2 + b.add_local(VAL_I32)
+    let al = 2 + b.add_local(VAL_I32)
+    let bp = 2 + b.add_local(VAL_I32)
+    let bl = 2 + b.add_local(VAL_I32)
+    let i = 2 + b.add_local(VAL_I32)
+    let diff = 2 + b.add_local(VAL_I32)
+
+    b.local_get(0)
+    b.i32_load(2, 0)
+    b.local_set(ap)
+    b.local_get(0)
+    b.i32_load(2, 4)
+    b.local_set(al)
+    b.local_get(1)
+    b.i32_load(2, 0)
+    b.local_set(bp)
+    b.local_get(1)
+    b.i32_load(2, 4)
+    b.local_set(bl)
+
+    b.local_get(al)
+    b.local_get(bl)
+    b.i32_ne()
+    b.if_(BLOCK_EMPTY)
+    b.i32_const(0)
+    b.return_()
+    b.end()
+
+    b.i32_const(0)
+    b.local_set(diff)
+    b.i32_const(0)
+    b.local_set(i)
+    b.block(BLOCK_EMPTY)
+    b.loop_(BLOCK_EMPTY)
+    b.local_get(i)
+    b.local_get(al)
+    b.i32_ge_u()
+    b.br_if(1)
+
+    b.local_get(diff)
+    b.local_get(ap)
+    b.local_get(i)
+    b.i32_add()
+    b.i32_load8_u(0, 0)
+    b.local_get(bp)
+    b.local_get(i)
+    b.i32_add()
+    b.i32_load8_u(0, 0)
+    b.i32_xor()
+    b.i32_or()
+    b.local_set(diff)
+
+    b.local_get(i)
+    b.i32_const(1)
+    b.i32_add()
+    b.local_set(i)
+    b.br(0)
+    b.end()
+    b.end()
+
+    // Branchless `diff == 0`
+    b.local_get(diff)
+    b.i32_const(0)
+    b.local_get(diff)
+    b.i32_sub()
+    b.i32_or()
+    b.i32_const(31)
+    b.i32_shr_u()
+    b.i32_const(1)
+    b.i32_xor()
+    return b
+}
+
+fn make_crypto_ct_select() -> WasmFuncBody {
+    // params: 0=choice(i32), 1=a(i64), 2=b(i64) -> i64
+    let mut b = WasmFuncBody::new()
+    let mask = 3 + b.add_local(VAL_I64)
+    b.i64_const(0)
+    b.local_get(0)
+    b.i32_const(0)
+    b.i32_ne()
+    b.i64_extend_i32_u()
+    b.i64_sub()
+    b.local_set(mask)
+
+    b.local_get(1)
+    b.local_get(mask)
+    b.i64_and()
+    b.local_get(2)
+    b.local_get(mask)
+    b.i64_const(-1)
+    b.i64_xor()
+    b.i64_and()
+    b.i64_or()
+    return b
+}
+
+fn make_arena_new(core: &SysCoreRefs) -> WasmFuncBody {
+    // param 0: cap(i64) -> Result<Arena, Error> (i32)
+    // Arena header (16B): [data_ptr: i32 @0, cap: i32 @4, used: i32 @8]
+    let mut b = WasmFuncBody::new()
+    let cap32 = 1 + b.add_local(VAL_I32)
+    let hdr = 1 + b.add_local(VAL_I32)
+    let raw = 1 + b.add_local(VAL_I32)
+    let aligned_data = 1 + b.add_local(VAL_I32)
+
+    b.local_get(0)
+    b.i64_const(0)
+    b.i64_lt_s()
+    b.local_get(0)
+    b.i64_const(67108864)
+    b.i64_gt_s()
+    b.i32_or()
+    b.if_(BLOCK_EMPTY)
+    b.i32_const(ABI_INVALID_FORMAT)
+    b.call(core.res_err)
+    b.return_()
+    b.end()
+
+    b.local_get(0)
+    b.i32_wrap_i64()
+    b.local_set(cap32)
+
+    b.i32_const(16)
+    b.call(core.alloc)
+    b.local_set(hdr)
+
+    b.local_get(cap32)
+    b.i32_const(16)
+    b.i32_add()
+    b.call(core.alloc)
+    b.local_set(raw)
+
+    b.local_get(raw)
+    b.i32_const(15)
+    b.i32_add()
+    b.i32_const(-16)
+    b.i32_and()
+    b.local_set(aligned_data)
+
+    b.local_get(hdr)
+    b.local_get(aligned_data)
+    b.i32_store(2, 0)
+    b.local_get(hdr)
+    b.local_get(cap32)
+    b.i32_store(2, 4)
+    b.local_get(hdr)
+    b.i32_const(0)
+    b.i32_store(2, 8)
+
+    b.local_get(hdr)
+    b.i64_extend_i32_u()
+    b.call(core.res_ok)
+    return b
+}
+
+fn make_arena_reset(sys: &SysRtFuncs) -> WasmFuncBody {
+    // params: 0=hdr(i32), 1=zeroize(i32)
+    let mut b = WasmFuncBody::new()
+    b.local_get(1)
+    b.i32_const(0)
+    b.i32_ne()
+    b.if_(BLOCK_EMPTY)
+    b.local_get(0)
+    b.i32_load(2, 0)
+    b.local_get(0)
+    b.i32_load(2, 8)
+    b.call(sys.crypto_zeroize)
+    b.end()
+
+    b.local_get(0)
+    b.i32_const(0)
+    b.i32_store(2, 8)
+    return b
+}
+
+fn make_arena_alloc(core: &SysCoreRefs, sys: &SysRtFuncs, as_slice: Bool) -> WasmFuncBody {
+    // params: 0=hdr(i32), 1=size(i64), 2=align(i64) -> Result<&mut [UInt8] | *mut UInt8, Error>
+    let mut b = WasmFuncBody::new()
+    let used = 3 + b.add_local(VAL_I64)
+    let cap = 3 + b.add_local(VAL_I64)
+    let mask = 3 + b.add_local(VAL_I64)
+    let aligned = 3 + b.add_local(VAL_I64)
+    let end = 3 + b.add_local(VAL_I64)
+    let ptr = 3 + b.add_local(VAL_I32)
+    let shdr = 3 + b.add_local(VAL_I32)
+
+    b.local_get(1)
+    b.i64_const(0)
+    b.i64_lt_s()
+    b.local_get(2)
+    b.i64_const(0)
+    b.i64_le_s()
+    b.i32_or()
+    b.local_get(2)
+    b.local_get(2)
+    b.i64_const(1)
+    b.i64_sub()
+    b.i64_and()
+    b.i64_const(0)
+    b.i64_ne()
+    b.i32_or()
+    b.if_(BLOCK_EMPTY)
+    b.i32_const(ABI_INVALID_FORMAT)
+    b.call(core.res_err)
+    b.return_()
+    b.end()
+
+    b.local_get(0)
+    b.i32_load(2, 8)
+    b.i64_extend_i32_u()
+    b.local_set(used)
+    b.local_get(0)
+    b.i32_load(2, 4)
+    b.i64_extend_i32_u()
+    b.local_set(cap)
+
+    b.local_get(2)
+    b.i64_const(1)
+    b.i64_sub()
+    b.local_set(mask)
+
+    b.local_get(used)
+    b.local_get(mask)
+    b.i64_add()
+    b.local_get(mask)
+    b.i64_const(-1)
+    b.i64_xor()
+    b.i64_and()
+    b.local_set(aligned)
+
+    b.local_get(aligned)
+    b.local_get(used)
+    b.i64_lt_u()
+    b.local_get(aligned)
+    b.local_get(cap)
+    b.i64_gt_u()
+    b.i32_or()
+    b.if_(BLOCK_EMPTY)
+    b.i32_const(ABI_OUT_OF_MEMORY)
+    b.call(core.res_err)
+    b.return_()
+    b.end()
+
+    b.local_get(cap)
+    b.local_get(aligned)
+    b.i64_sub()
+    b.local_get(1)
+    b.i64_lt_u()
+    b.if_(BLOCK_EMPTY)
+    b.i32_const(ABI_OUT_OF_MEMORY)
+    b.call(core.res_err)
+    b.return_()
+    b.end()
+
+    b.local_get(aligned)
+    b.local_get(1)
+    b.i64_add()
+    b.local_set(end)
+
+    b.local_get(0)
+    b.local_get(end)
+    b.i32_wrap_i64()
+    b.i32_store(2, 8)
+
+    b.local_get(0)
+    b.i32_load(2, 0)
+    b.local_get(aligned)
+    b.i32_wrap_i64()
+    b.i32_add()
+    b.local_set(ptr)
+
+    b.local_get(ptr)
+    b.local_get(1)
+    b.i32_wrap_i64()
+    b.call(sys.crypto_zeroize)
+
+    if as_slice {
+        // Allocate `Slice` 12-byte header `[data_ptr@0, len@4, elem_sz=1@8]` matching `codegen_rt_col.velo`
+        b.i32_const(12)
+        b.call(core.alloc)
+        b.local_set(shdr)
+        b.local_get(shdr)
+        b.local_get(ptr)
+        b.i32_store(2, 0)
+        b.local_get(shdr)
+        b.local_get(1)
+        b.i32_wrap_i64()
+        b.i32_store(2, 4)
+        b.local_get(shdr)
+        b.i32_const(1)
+        b.i32_store(2, 8)
+        b.local_get(shdr)
+        b.i64_extend_i32_u()
+        b.call(core.res_ok)
+    } else {
+        b.local_get(ptr)
+        b.i64_extend_i32_u()
+        b.call(core.res_ok)
+    }
+    return b
+}
+
+pub fn emit_sys_rt_bodies(m: &mut WasmModuleBuilder, core: &SysCoreRefs, sys: &SysRtFuncs) -> Unit {
+    m.set_func_body(sys.crypto_zeroize, make_zeroize_raw())
+    m.set_func_body(sys.crypto_ct_eq, make_crypto_ct_eq())
+    m.set_func_body(sys.crypto_ct_select, make_crypto_ct_select())
+    m.set_func_body(sys.arena_new, make_arena_new(core))
+    m.set_func_body(sys.arena_reset, make_arena_reset(sys))
+    m.set_func_body(sys.arena_alloc_bytes, make_arena_alloc(core, sys, true))
+    m.set_func_body(sys.arena_alloc_raw, make_arena_alloc(core, sys, false))
+}
+
+fn test_veloc_sys_rt_emission() -> Unit {
+    let mut m = WasmModuleBuilder::new(1)
+    let p_i32 = [VAL_I32]
+    let p_i64 = [VAL_I64]
+    let core = SysCoreRefs {
+        alloc: m.reserve_func(p_i32.as_slice(), p_i32.as_slice()),
+        res_ok: m.reserve_func(p_i64.as_slice(), p_i32.as_slice()),
+        res_err: m.reserve_func(p_i32.as_slice(), p_i32.as_slice()),
+    }
+    let sys = reserve_sys_rt(&mut m)
+    emit_sys_rt_bodies(&mut m, &core, &sys)
+    let wasm = m.finish()
+    assert(wasm.len() > 100)
+}

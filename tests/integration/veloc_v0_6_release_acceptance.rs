@@ -146,19 +146,29 @@ fn at_36a_veloc_self_check_multi_file_modules_and_flagship_examples() {
 
     // 3. Flagship repo examples + Benchmark 5 fixture pass `veloc check` identically on both backends
     let examples = [
-        ("examples/decimal_exact.velo", true),
-        ("examples/pqc_financial_vault.velo", true),
-        ("examples/property_testing_financial.velo", true),
-        ("examples/systems_arena_and_crypto.velo", false),
-        ("benchmarks/veloc_self_parse/bench_sample.velo", true),
+        ("examples/decimal_exact.velo", true, None),
+        ("examples/pqc_financial_vault.velo", true, None),
+        ("examples/property_testing_financial.velo", true, None),
+        (
+            "examples/systems_arena_and_crypto.velo",
+            false,
+            Some("systems"),
+        ),
+        ("benchmarks/veloc_self_parse/bench_sample.velo", true, None),
     ];
-    for (rel, expects_decimals) in examples {
+    for (rel, expects_decimals, lang_profile) in examples {
         let abs = root.join(rel);
+        let mut args = vec!["check"];
+        if let Some(p) = lang_profile {
+            args.push("--profile");
+            args.push(p);
+        }
+        args.push(abs.to_str().unwrap());
         let (code, json) = run_veloc_both(
             &wasm_bin,
             &native_bin,
             std::slice::from_ref(&root),
-            &["check", abs.to_str().unwrap()],
+            &args,
         );
         assert_eq!(code, 0, "veloc check failed on {rel}: {json}");
         assert!(json.contains("\"ok\":true"), "{rel}: {json}");
