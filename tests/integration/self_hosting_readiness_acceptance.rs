@@ -119,7 +119,7 @@ fn at_28b_pure_velo_mini_compiler_diagnostics_and_cli_v0_4_0_metadata() {
 
     let _ = fs::remove_dir_all(&sandbox);
 
-    // Verify CLI `--version` and `doctor` report v0.4.0 and VELO_ABI_V0_4
+    // Verify CLI `--version` and `doctor` report current release version and VELO_ABI_V0_4
     let ver = Command::new(velo_bin())
         .arg("--version")
         .output()
@@ -127,7 +127,7 @@ fn at_28b_pure_velo_mini_compiler_diagnostics_and_cli_v0_4_0_metadata() {
     assert!(ver.status.success());
     let ver_s = String::from_utf8_lossy(&ver.stdout);
     assert!(
-        ver_s.contains("velo 0.4.0") && ver_s.contains("ABI v0.4.0") && ver_s.contains("0x00000400"),
+        ver_s.contains(&format!("velo {}", env!("CARGO_PKG_VERSION"))) && ver_s.contains("ABI v0.4.0") && ver_s.contains("0x00000400"),
         "unexpected --version output: {ver_s}"
     );
 
@@ -138,7 +138,7 @@ fn at_28b_pure_velo_mini_compiler_diagnostics_and_cli_v0_4_0_metadata() {
     assert!(doc_out.status.success());
     let doc_s = String::from_utf8_lossy(&doc_out.stdout);
     assert!(
-        doc_s.contains("velo 0.4.0") && doc_s.contains("v0.4.0 (0x00000400)"),
+        doc_s.contains(&format!("velo {}", env!("CARGO_PKG_VERSION"))) && doc_s.contains("v0.4.0 (0x00000400)"),
         "unexpected doctor output: {doc_s}"
     );
 }

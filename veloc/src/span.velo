@@ -1,0 +1,77 @@
+/// `veloc` Stage 1 — Source Spans and Line/Column Index (`VELO-SPEC-031`, M28)
+///
+/// Maps UTF-8 byte offsets to exact 1-based line and column coordinates deterministically.
+
+/// Source location span carrying byte offsets and 1-based line/column start coordinates.
+pub struct Span {
+    pub start: Int64,
+    pub end: Int64,
+    pub line: Int64,
+    pub col: Int64,
+}
+
+/// Constructs a `Span`.
+pub fn span_new(start: Int64, end: Int64, line: Int64, col: Int64) -> Span {
+    return Span {
+        start: start,
+        end: end,
+        line: line,
+        col: col,
+    }
+}
+
+/// Precomputed byte-offset index of every line start for O(log L) coordinate lookup.
+pub struct LineIndex {
+    pub line_starts: Vec<Int64>,
+}
+
+impl LineIndex {
+    /// Scans UTF-8 source bytes and records the starting byte offset of every line.
+    pub fn build(src: &[UInt8]) -> LineIndex {
+        let mut starts = Vec::<Int64>::new()
+        starts.push(0)
+        let mut i = 0
+        let n = src.len()
+        while i < n {
+            if src[i] == 10u8 {
+                starts.push(i + 1)
+            }
+            i = i + 1
+        }
+        return LineIndex { line_starts: starts }
+    }
+
+    /// Returns the 1-based line number containing `offset`.
+    pub fn line_of(&self, offset: Int64) -> Int64 {
+        let n = self.line_starts.len()
+        if n == 0 {
+            return 1
+        }
+        let mut lo = 0
+        let mut hi = n - 1
+        let mut ans = 0
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2
+            if self.line_starts[mid] <= offset {
+                ans = mid
+                lo = mid + 1
+            } else {
+                if mid == 0 {
+                    break
+                }
+                hi = mid - 1
+            }
+        }
+        return ans + 1
+    }
+
+    /// Returns the 1-based column (byte offset within line) of `offset`.
+    pub fn col_of(&self, offset: Int64) -> Int64 {
+        let line_1 = self.line_of(offset)
+        let line_start = self.line_starts[line_1 - 1]
+        if offset < line_start {
+            return 1
+        }
+        return (offset - line_start) + 1
+    }
+}

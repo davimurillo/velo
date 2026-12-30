@@ -9,7 +9,7 @@
 //! minimal browser/Node.js WASI shims (`fd_write` + `proc_exit`).
 
 use crate::wasm_bin::{BlockType, FuncBody, ValType, WasmModule};
-use crate::wasm_runtime::{IO_NL_BYTE, RuntimeFuncs, StaticData};
+use crate::wasm_runtime::{IO_NL_BYTE, MOCK_RNG_INIT, MOCK_RNG_STATE, RuntimeFuncs, StaticData};
 use velo_ir::{InstKind, IrModule};
 use velo_rt_abi::AbiStatus;
 
@@ -1547,6 +1547,18 @@ fn build_crypto_random_bytes(m: &mut WasmModule, rt: &RuntimeFuncs, data: &Stati
     let n = 1 + b.add_local(ValType::I32);
     let vec = 1 + b.add_local(ValType::I32);
     let err = 1 + b.add_local(ValType::I32);
+    let sbx = 1 + b.add_local(ValType::I64);
+    let env_val = 1 + b.add_local(ValType::I64);
+    let vp = 1 + b.add_local(ValType::I32);
+    let vl = 1 + b.add_local(ValType::I32);
+    let j = 1 + b.add_local(ValType::I32);
+    let ch = 1 + b.add_local(ValType::I32);
+    let seed = 1 + b.add_local(ValType::I64);
+    let st = 1 + b.add_local(ValType::I64);
+    let word = 1 + b.add_local(ValType::I64);
+    let off = 1 + b.add_local(ValType::I32);
+    let k = 1 + b.add_local(ValType::I32);
+    let data_ptr = 1 + b.add_local(ValType::I32);
 
     // Reject len < 0 or len > 64 MiB
     b.local_get(0);
@@ -1593,6 +1605,179 @@ fn build_crypto_random_bytes(m: &mut WasmModule, rt: &RuntimeFuncs, data: &Stati
     b.i32_const(0);
     b.i32_gt_s();
     b.if_(BlockType::Empty);
+
+    // Check deterministic test harness override (`__VELO_SANDBOX=1` + `__VELO_MOCK_RANDOM_SEED=<u64>`)
+    b.i32_const(data.sandbox_key.0);
+    b.i32_const(data.sandbox_key.1);
+    b.call(rt.m19.wasi_env_lookup.unwrap());
+    b.local_set(sbx);
+
+    b.i32_const(data.mock_random_seed_key.0);
+    b.i32_const(data.mock_random_seed_key.1);
+    b.call(rt.m19.wasi_env_lookup.unwrap());
+    b.local_set(env_val);
+
+    b.local_get(sbx);
+    b.i64_const(-1);
+    b.i64_ne();
+    b.local_get(env_val);
+    b.i64_const(-1);
+    b.i64_ne();
+    b.i32_and();
+    b.if_(BlockType::Empty);
+    // Initialize SplitMix64 state once from decimal `__VELO_MOCK_RANDOM_SEED`
+    b.i32_const(MOCK_RNG_INIT);
+    b.i32_load(2, 0);
+    b.i32_eqz();
+    b.if_(BlockType::Empty);
+    b.local_get(env_val);
+    b.i32_wrap_i64();
+    b.local_set(vp);
+    b.local_get(env_val);
+    b.i64_const(32);
+    b.i64_shr_u();
+    b.i32_wrap_i64();
+    b.local_set(vl);
+    b.i64_const(0);
+    b.local_set(seed);
+    b.i32_const(0);
+    b.local_set(j);
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(j);
+    b.local_get(vl);
+    b.i32_ge_u();
+    b.br_if(1);
+    b.local_get(vp);
+    b.local_get(j);
+    b.i32_add();
+    b.i32_load8_u(0, 0);
+    b.local_set(ch);
+    b.local_get(ch);
+    b.i32_const(b'0' as i32);
+    b.i32_ge_u();
+    b.local_get(ch);
+    b.i32_const(b'9' as i32);
+    b.i32_le_u();
+    b.i32_and();
+    b.if_(BlockType::Empty);
+    b.local_get(seed);
+    b.i64_const(10);
+    b.i64_mul();
+    b.local_get(ch);
+    b.i32_const(b'0' as i32);
+    b.i32_sub();
+    b.i64_extend_i32_u();
+    b.i64_add();
+    b.local_set(seed);
+    b.end();
+    b.local_get(j);
+    b.i32_const(1);
+    b.i32_add();
+    b.local_set(j);
+    b.br(0);
+    b.end();
+    b.end();
+    b.i32_const(MOCK_RNG_STATE);
+    b.local_get(seed);
+    b.i64_store(3, 0);
+    b.i32_const(MOCK_RNG_INIT);
+    b.i32_const(1);
+    b.i32_store(2, 0);
+    b.end();
+
+    // Fill `vec.data[0..n]` using bit-exact SplitMix64 little-endian words
+    b.local_get(vec);
+    b.i32_load(2, 0);
+    b.local_set(data_ptr);
+    b.i32_const(0);
+    b.local_set(off);
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(off);
+    b.local_get(n);
+    b.i32_ge_s();
+    b.br_if(1);
+
+    // st = MOCK_RNG_STATE + 0x9e3779b97f4a7c15
+    b.i32_const(MOCK_RNG_STATE);
+    b.i64_load(3, 0);
+    b.i64_const(0x9e37_79b9_7f4a_7c15_u64 as i64);
+    b.i64_add();
+    b.local_set(st);
+    b.i32_const(MOCK_RNG_STATE);
+    b.local_get(st);
+    b.i64_store(3, 0);
+
+    // word = SplitMix64 finalize(st)
+    b.local_get(st);
+    b.local_get(st);
+    b.i64_const(30);
+    b.i64_shr_u();
+    b.i64_xor();
+    b.i64_const(0xbf58_476d_1ce4_e5b9_u64 as i64);
+    b.i64_mul();
+    b.local_set(word);
+
+    b.local_get(word);
+    b.local_get(word);
+    b.i64_const(27);
+    b.i64_shr_u();
+    b.i64_xor();
+    b.i64_const(0x94d0_49bb_1331_11eb_u64 as i64);
+    b.i64_mul();
+    b.local_set(word);
+
+    b.local_get(word);
+    b.local_get(word);
+    b.i64_const(31);
+    b.i64_shr_u();
+    b.i64_xor();
+    b.local_set(word);
+
+    b.i32_const(0);
+    b.local_set(k);
+    b.block(BlockType::Empty);
+    b.loop_(BlockType::Empty);
+    b.local_get(k);
+    b.i32_const(8);
+    b.i32_ge_s();
+    b.local_get(off);
+    b.local_get(n);
+    b.i32_ge_s();
+    b.i32_or();
+    b.br_if(1);
+
+    b.local_get(data_ptr);
+    b.local_get(off);
+    b.i32_add();
+    b.local_get(word);
+    b.i64_store8(0, 0);
+
+    b.local_get(word);
+    b.i64_const(8);
+    b.i64_shr_u();
+    b.local_set(word);
+
+    b.local_get(off);
+    b.i32_const(1);
+    b.i32_add();
+    b.local_set(off);
+
+    b.local_get(k);
+    b.i32_const(1);
+    b.i32_add();
+    b.local_set(k);
+    b.br(0);
+    b.end();
+    b.end();
+
+    b.br(0);
+    b.end();
+    b.end();
+
+    b.else_();
+    // Standard OS/WASI CSPRNG path
     b.local_get(vec);
     b.i32_load(2, 0);
     b.local_get(n);
@@ -1606,6 +1791,7 @@ fn build_crypto_random_bytes(m: &mut WasmModule, rt: &RuntimeFuncs, data: &Stati
     b.i32_const(AbiStatus::IoError as i32);
     b.call(rt.res_err);
     b.return_();
+    b.end();
     b.end();
 
     b.local_get(vec);

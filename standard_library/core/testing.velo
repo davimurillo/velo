@@ -1,0 +1,966 @@
+/// VELO Standard Library — `std::testing` (`VELO-SPEC-030`, M27)
+///
+/// Pure-VELO Property-Based Testing framework with deterministic SplitMix64 PRNG (`Rng`),
+/// boundary-biased generators for `Int64`, exact base-10 financial `Decimal`, and `Bytes`,
+/// automatic shrinking to minimal counterexamples, and `velo test --seed` integration.
+
+import std::io { eprint }
+import std::env { var }
+import std::hash { bytes_to_hex }
+
+/// Deterministic 64-bit SplitMix64 pseudo-random number generator.
+/// Matches the bit-exact SplitMix64 stream used by `velo test --mock-random --seed <N>`.
+pub struct Rng {
+    pub state: UInt64,
+}
+
+impl Rng {
+    /// Creates a new deterministic PRNG from a 64-bit seed.
+    pub fn new(seed: UInt64) -> Rng {
+        return Rng { state: seed }
+    }
+
+    /// Generates the next deterministic 64-bit unsigned integer (SplitMix64).
+    pub fn next_u64(&mut self) -> UInt64 {
+        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15u64)
+        let mut z = self.state
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111ebu64)
+        return z ^ (z >> 31)
+    }
+
+    /// Generates a deterministic boolean.
+    pub fn next_bool(&mut self) -> Bool {
+        return (self.next_u64() & 1u64) != 0u64
+    }
+
+    /// Generates an unbiased `Int64` uniformly distributed in `[min, max]` (inclusive).
+    /// Safe across the full `Int64` range without signed overflow.
+    pub fn next_i64_range(&mut self, min: Int64, max: Int64) -> Int64 {
+        if min >= max {
+            return min
+        }
+        let span = max.wrapping_to_u64().wrapping_sub(min.wrapping_to_u64())
+        if span == 0xffffffffffffffffu64 {
+            return self.next_u64().wrapping_to_i64()
+        }
+        let bound = span.wrapping_add(1u64)
+        let threshold = (0u64.wrapping_sub(bound)) % bound
+        let mut r = self.next_u64()
+        while r < threshold {
+            r = self.next_u64()
+        }
+        let offset = r % bound
+        return min.wrapping_to_u64().wrapping_add(offset).wrapping_to_i64()
+    }
+
+    /// Generates an exact base-10 `Decimal` with `scale` fractional digits (`0..=18`)
+    /// from integer minor units in `[min_units, max_units]`. Zero `Float64`.
+    pub fn next_decimal(&mut self, min_units: Int64, max_units: Int64, scale: Int64) -> Decimal {
+        let units = self.next_i64_range(min_units, max_units)
+        return decimal_from_units(units, scale)
+    }
+
+    /// Generates deterministic `Bytes` whose length is uniformly in `[min_len, max_len]`.
+    pub fn next_bytes(&mut self, min_len: Int64, max_len: Int64) -> Bytes {
+        let lo = if min_len < 0 { 0 } else { min_len }
+        let hi = if max_len < lo { lo } else { max_len }
+        let target_len = self.next_i64_range(lo, hi)
+        let mut out = Bytes::new()
+        let mut produced = 0
+        while produced < target_len {
+            let mut word = self.next_u64()
+            let mut b = 0
+            while b < 8 && produced < target_len {
+                out.push((word & 0xffu64).wrapping_to_u8())
+                word = word >> 8
+                produced = produced + 1
+                b = b + 1
+            }
+        }
+        return out
+    }
+
+    /// Generates a printable ASCII `String` (`0x21..=0x7E`) of length in `[min_len, max_len]`.
+    pub fn next_ascii_string(&mut self, min_len: Int64, max_len: Int64) -> String {
+        let lo = if min_len < 0 { 0 } else { min_len }
+        let hi = if max_len < lo { lo } else { max_len }
+        let target_len = self.next_i64_range(lo, hi)
+        let mut buf = Bytes::new()
+        let mut i = 0
+        while i < target_len {
+            let ch = self.next_i64_range(33, 126).wrapping_to_u8()
+            buf.push(ch)
+            i = i + 1
+        }
+        return match String::from_utf8(buf) {
+            Ok(s) => s,
+            Err(_) => "",
+        }
+    }
+
+    /// Derives an independent child `Rng` deterministically.
+    pub fn fork(&mut self) -> Rng {
+        return Rng { state: self.next_u64() }
+    }
+}
+
+/// Configuration for property-based test runs.
+pub struct PropConfig {
+    pub seed: UInt64,
+    pub cases: Int64,
+    pub max_shrinks: Int64,
+}
+
+impl PropConfig {
+    /// Creates a `PropConfig` with explicit `seed`, `cases`, and default `max_shrinks = 256`.
+    pub fn new(seed: UInt64, cases: Int64) -> PropConfig {
+        let n = if cases < 1 { 1 } else { cases }
+        return PropConfig {
+            seed: seed,
+            cases: n,
+            max_shrinks: 256,
+        }
+    }
+
+    /// Creates a `PropConfig` with explicit `seed`, `cases`, and `max_shrinks`.
+    pub fn with_shrinks(seed: UInt64, cases: Int64, max_shrinks: Int64) -> PropConfig {
+        let n = if cases < 1 { 1 } else { cases }
+        let s = if max_shrinks < 0 { 0 } else { max_shrinks }
+        return PropConfig {
+            seed: seed,
+            cases: n,
+            max_shrinks: s,
+        }
+    }
+}
+
+/// Structured outcome of `check_i64`.
+pub struct Int64PropReport {
+    pub passed: Bool,
+    pub cases_run: Int64,
+    pub seed: UInt64,
+    pub initial_counterexample: Int64,
+    pub minimal_counterexample: Int64,
+    pub shrink_steps: Int64,
+}
+
+/// Structured outcome of `check_i64_pair`.
+pub struct Int64PairPropReport {
+    pub passed: Bool,
+    pub cases_run: Int64,
+    pub seed: UInt64,
+    pub initial_a: Int64,
+    pub initial_b: Int64,
+    pub minimal_a: Int64,
+    pub minimal_b: Int64,
+    pub shrink_steps: Int64,
+}
+
+/// Structured outcome of `check_decimal`.
+pub struct DecimalPropReport {
+    pub passed: Bool,
+    pub cases_run: Int64,
+    pub seed: UInt64,
+    pub scale: Int64,
+    pub initial_units: Int64,
+    pub minimal_units: Int64,
+    pub initial_counterexample: Decimal,
+    pub minimal_counterexample: Decimal,
+    pub shrink_steps: Int64,
+}
+
+/// Structured outcome of `check_bytes`.
+pub struct BytesPropReport {
+    pub passed: Bool,
+    pub cases_run: Int64,
+    pub seed: UInt64,
+    pub initial_len: Int64,
+    pub minimal_counterexample: Bytes,
+    pub shrink_steps: Int64,
+}
+
+struct ShrinkI64Result {
+    value: Int64,
+    steps: Int64,
+}
+
+// =============================================================================
+// Pure Numeric, Decimal, and Formatting Helpers
+// =============================================================================
+
+fn clamp_scale(scale: Int64) -> Int64 {
+    if scale < 0 {
+        return 0
+    }
+    if scale > 18 {
+        return 18
+    }
+    return scale
+}
+
+fn pow10_i64(exp: Int64) -> Int64 {
+    let mut p = 1
+    let mut i = 0
+    while i < exp {
+        p = p * 10
+        i = i + 1
+    }
+    return p
+}
+
+fn pow10_u64(exp: Int64) -> UInt64 {
+    let mut p = 1u64
+    let mut i = 0
+    while i < exp {
+        p = p * 10u64
+        i = i + 1
+    }
+    return p
+}
+
+/// Converts exact integer minor `units` and `scale` (`0..=18`) into an exact base-10 `Decimal`.
+pub fn decimal_from_units(units: Int64, scale: Int64) -> Decimal {
+    let s = clamp_scale(scale)
+    let d = Decimal::from_i64(units)
+    if s == 0 {
+        return d
+    }
+    let divisor = Decimal::from_i64(pow10_i64(s))
+    return d.div_exact(divisor).unwrap()
+}
+
+/// Formats a `UInt64` into its exact base-10 ASCII string.
+pub fn format_u64(n: UInt64) -> String {
+    if n == 0u64 {
+        return "0"
+    }
+    let mut rev = Bytes::new()
+    let mut x = n
+    while x > 0u64 {
+        let digit = (x % 10u64).wrapping_to_u8()
+        rev.push(digit + 48u8)
+        x = x / 10u64
+    }
+    let mut out = Bytes::new()
+    let mut i = rev.len() - 1
+    while i >= 0 {
+        out.push(rev[i])
+        i = i - 1
+    }
+    return match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(_) => "0",
+    }
+}
+
+/// Formats an `Int64` into its exact base-10 ASCII string (safe for `Int64::MIN`).
+pub fn format_i64(n: Int64) -> String {
+    if n == 0 {
+        return "0"
+    }
+    if n < 0 {
+        let abs_u = 0u64.wrapping_sub(n.wrapping_to_u64())
+        return "-" + format_u64(abs_u)
+    }
+    return format_u64(n.wrapping_to_u64())
+}
+
+/// Formats exact scaled integer minor units (`units / 10^scale`) as base-10 text (e.g. `125, 2 -> "1.25"`).
+pub fn format_scaled_i64(units: Int64, scale: Int64) -> String {
+    let s = clamp_scale(scale)
+    if s == 0 {
+        return format_i64(units)
+    }
+    let neg = units < 0
+    let abs_u = if neg { 0u64.wrapping_sub(units.wrapping_to_u64()) } else { units.wrapping_to_u64() }
+    let p10 = pow10_u64(s)
+    let whole = abs_u / p10
+    let frac = abs_u % p10
+    let frac_raw = format_u64(frac)
+    let frac_len = frac_raw.as_bytes().len()
+    let mut pad = ""
+    let mut z = frac_len
+    while z < s {
+        pad = pad + "0"
+        z = z + 1
+    }
+    let prefix = if neg && abs_u != 0u64 { "-" } else { "" }
+    return prefix + format_u64(whole) + "." + pad + frac_raw
+}
+
+/// Parses an unsigned base-10 ASCII string into `Option<UInt64>` with overflow protection.
+pub fn parse_u64_decimal(input: String) -> Option<UInt64> {
+    let trimmed = input.trim()
+    let raw = trimmed.as_bytes()
+    let n = raw.len()
+    if n == 0 {
+        return None
+    }
+    let mut acc = 0u64
+    let mut i = 0
+    while i < n {
+        let b = raw[i]
+        if b < 48u8 || b > 57u8 {
+            return None
+        }
+        let digit = UInt64::from_u8(b - 48u8)
+        if acc > 1844674407370955161u64 {
+            return None
+        }
+        if acc == 1844674407370955161u64 && digit > 5u64 {
+            return None
+        }
+        acc = acc * 10u64 + digit
+        i = i + 1
+    }
+    return Some(acc)
+}
+
+fn clamp_i64(x: Int64, lo: Int64, hi: Int64) -> Int64 {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+fn udist_i64(a: Int64, b: Int64) -> UInt64 {
+    if a <= b {
+        return b.wrapping_to_u64().wrapping_sub(a.wrapping_to_u64())
+    }
+    return a.wrapping_to_u64().wrapping_sub(b.wrapping_to_u64())
+}
+
+fn midpoint_i64(a: Int64, b: Int64) -> Int64 {
+    if a <= b {
+        let dist = b.wrapping_to_u64().wrapping_sub(a.wrapping_to_u64())
+        return a.wrapping_to_u64().wrapping_add(dist >> 1).wrapping_to_i64()
+    }
+    let dist = a.wrapping_to_u64().wrapping_sub(b.wrapping_to_u64())
+    return a.wrapping_to_u64().wrapping_sub(dist >> 1).wrapping_to_i64()
+}
+
+fn clone_bytes(src: &[UInt8]) -> Bytes {
+    let mut out = Bytes::new()
+    let mut i = 0
+    let n = src.len()
+    while i < n {
+        out.push(src[i])
+        i = i + 1
+    }
+    return out
+}
+
+fn slice_range_bytes(src: &[UInt8], start: Int64, end: Int64) -> Bytes {
+    let mut out = Bytes::new()
+    let mut i = start
+    while i < end {
+        out.push(src[i])
+        i = i + 1
+    }
+    return out
+}
+
+fn slice_without_byte(src: &[UInt8], skip_idx: Int64) -> Bytes {
+    let mut out = Bytes::new()
+    let mut i = 0
+    let n = src.len()
+    while i < n {
+        if i != skip_idx {
+            out.push(src[i])
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// =============================================================================
+// Shrinking Engines (100% Pure & Deterministic)
+// =============================================================================
+
+fn shrink_i64_internal(
+failing: Int64,
+min: Int64,
+max: Int64,
+max_steps: Int64,
+prop: fn(Int64) -> Bool,
+) -> ShrinkI64Result {
+    let target = clamp_i64(0, min, max)
+    let mut cur = failing
+    let mut steps = 0
+
+    if cur == target || max_steps <= 0 {
+        return ShrinkI64Result { value: cur, steps: 0 }
+    }
+
+    // Phase 1: check target directly (0 if in range, else closest bound to 0)
+    if !prop(target) {
+        return ShrinkI64Result { value: target, steps: 1 }
+    }
+
+    // Phase 2: binary-search shrink from passing `target` toward failing `cur`
+    let mut pass_bound = target
+    while steps < max_steps && udist_i64(pass_bound, cur) > 1u64 {
+        let mid = midpoint_i64(pass_bound, cur)
+        if mid == pass_bound || mid == cur {
+            break
+        }
+        if !prop(mid) {
+            cur = mid
+            steps = steps + 1
+        } else {
+            pass_bound = mid
+        }
+    }
+
+    // Phase 3: probe small offsets from `target` toward `cur` (catches periodic/non-monotonic predicates)
+    let dir = if cur > target { 1 } else { -1 }
+    let mut k = 1
+    while k <= 32 && steps < max_steps {
+        let dist = udist_i64(target, cur)
+        if dist <= k.wrapping_to_u64() {
+            break
+        }
+        let cand = target + dir * k
+        if cand >= min && cand <= max && !prop(cand) {
+            cur = cand
+            steps = steps + 1
+            break
+        }
+        k = k + 1
+    }
+
+    return ShrinkI64Result { value: cur, steps: steps }
+}
+
+fn shrink_pair_a(
+failing_a: Int64,
+fixed_b: Int64,
+min_a: Int64,
+max_a: Int64,
+max_steps: Int64,
+prop: fn(Int64, Int64) -> Bool,
+) -> ShrinkI64Result {
+    let target = clamp_i64(0, min_a, max_a)
+    let mut cur = failing_a
+    let mut steps = 0
+
+    if cur == target || max_steps <= 0 {
+        return ShrinkI64Result { value: cur, steps: 0 }
+    }
+    if !prop(target, fixed_b) {
+        return ShrinkI64Result { value: target, steps: 1 }
+    }
+    let mut pass_bound = target
+    while steps < max_steps && udist_i64(pass_bound, cur) > 1u64 {
+        let mid = midpoint_i64(pass_bound, cur)
+        if mid == pass_bound || mid == cur {
+            break
+        }
+        if !prop(mid, fixed_b) {
+            cur = mid
+            steps = steps + 1
+        } else {
+            pass_bound = mid
+        }
+    }
+    let dir = if cur > target { 1 } else { -1 }
+    let mut k = 1
+    while k <= 16 && steps < max_steps {
+        if udist_i64(target, cur) <= k.wrapping_to_u64() {
+            break
+        }
+        let cand = target + dir * k
+        if cand >= min_a && cand <= max_a && !prop(cand, fixed_b) {
+            cur = cand
+            steps = steps + 1
+            break
+        }
+        k = k + 1
+    }
+    return ShrinkI64Result { value: cur, steps: steps }
+}
+
+fn shrink_pair_b(
+fixed_a: Int64,
+failing_b: Int64,
+min_b: Int64,
+max_b: Int64,
+max_steps: Int64,
+prop: fn(Int64, Int64) -> Bool,
+) -> ShrinkI64Result {
+    let target = clamp_i64(0, min_b, max_b)
+    let mut cur = failing_b
+    let mut steps = 0
+
+    if cur == target || max_steps <= 0 {
+        return ShrinkI64Result { value: cur, steps: 0 }
+    }
+    if !prop(fixed_a, target) {
+        return ShrinkI64Result { value: target, steps: 1 }
+    }
+    let mut pass_bound = target
+    while steps < max_steps && udist_i64(pass_bound, cur) > 1u64 {
+        let mid = midpoint_i64(pass_bound, cur)
+        if mid == pass_bound || mid == cur {
+            break
+        }
+        if !prop(fixed_a, mid) {
+            cur = mid
+            steps = steps + 1
+        } else {
+            pass_bound = mid
+        }
+    }
+    let dir = if cur > target { 1 } else { -1 }
+    let mut k = 1
+    while k <= 16 && steps < max_steps {
+        if udist_i64(target, cur) <= k.wrapping_to_u64() {
+            break
+        }
+        let cand = target + dir * k
+        if cand >= min_b && cand <= max_b && !prop(fixed_a, cand) {
+            cur = cand
+            steps = steps + 1
+            break
+        }
+        k = k + 1
+    }
+    return ShrinkI64Result { value: cur, steps: steps }
+}
+
+fn shrink_decimal_units(
+failing_units: Int64,
+min_units: Int64,
+max_units: Int64,
+scale: Int64,
+max_steps: Int64,
+prop: fn(Decimal) -> Bool,
+) -> ShrinkI64Result {
+    let target = clamp_i64(0, min_units, max_units)
+    let mut cur = failing_units
+    let mut steps = 0
+
+    if cur == target || max_steps <= 0 {
+        return ShrinkI64Result { value: cur, steps: 0 }
+    }
+    if !prop(decimal_from_units(target, scale)) {
+        return ShrinkI64Result { value: target, steps: 1 }
+    }
+    let mut pass_bound = target
+    while steps < max_steps && udist_i64(pass_bound, cur) > 1u64 {
+        let mid = midpoint_i64(pass_bound, cur)
+        if mid == pass_bound || mid == cur {
+            break
+        }
+        if !prop(decimal_from_units(mid, scale)) {
+            cur = mid
+            steps = steps + 1
+        } else {
+            pass_bound = mid
+        }
+    }
+    let dir = if cur > target { 1 } else { -1 }
+    let mut k = 1
+    while k <= 16 && steps < max_steps {
+        if udist_i64(target, cur) <= k.wrapping_to_u64() {
+            break
+        }
+        let cand = target + dir * k
+        if cand >= min_units && cand <= max_units && !prop(decimal_from_units(cand, scale)) {
+            cur = cand
+            steps = steps + 1
+            break
+        }
+        k = k + 1
+    }
+    return ShrinkI64Result { value: cur, steps: steps }
+}
+
+// =============================================================================
+// Public Property Checkers (100% Pure — Zero Effects)
+// =============================================================================
+
+/// Tests `prop` across `cfg.cases` deterministic `Int64` inputs in `[min, max]` (boundary-biased).
+/// Automatically shrinks any failure to its minimal counterexample toward `clamp(0, min, max)`.
+pub fn check_i64(
+cfg: PropConfig,
+min: Int64,
+max: Int64,
+prop: fn(Int64) -> Bool,
+) -> Int64PropReport {
+    let lo = if min <= max { min } else { max }
+    let hi = if min <= max { max } else { min }
+    let mut rng = Rng::new(cfg.seed)
+    let mut i = 0
+    while i < cfg.cases {
+        let candidate = if i == 0 {
+            clamp_i64(0, lo, hi)
+        } else if i == 1 {
+            lo
+        } else if i == 2 {
+            hi
+        } else if i == 3 {
+            clamp_i64(1, lo, hi)
+        } else if i == 4 {
+            clamp_i64(-1, lo, hi)
+        } else {
+            rng.next_i64_range(lo, hi)
+        }
+        if !prop(candidate) {
+            let shrunk = shrink_i64_internal(candidate, lo, hi, cfg.max_shrinks, prop)
+            return Int64PropReport {
+                passed: false,
+                cases_run: i + 1,
+                seed: cfg.seed,
+                initial_counterexample: candidate,
+                minimal_counterexample: shrunk.value,
+                shrink_steps: shrunk.steps,
+            }
+        }
+        i = i + 1
+    }
+    return Int64PropReport {
+        passed: true,
+        cases_run: cfg.cases,
+        seed: cfg.seed,
+        initial_counterexample: 0,
+        minimal_counterexample: 0,
+        shrink_steps: 0,
+    }
+}
+
+/// Tests `prop(a, b)` across `cfg.cases` deterministic `(Int64, Int64)` pairs with joint shrinking.
+pub fn check_i64_pair(
+cfg: PropConfig,
+min_a: Int64,
+max_a: Int64,
+min_b: Int64,
+max_b: Int64,
+prop: fn(Int64, Int64) -> Bool,
+) -> Int64PairPropReport {
+    let lo_a = if min_a <= max_a { min_a } else { max_a }
+    let hi_a = if min_a <= max_a { max_a } else { min_a }
+    let lo_b = if min_b <= max_b { min_b } else { max_b }
+    let hi_b = if min_b <= max_b { max_b } else { min_b }
+    let mut rng = Rng::new(cfg.seed)
+    let mut i = 0
+    while i < cfg.cases {
+        let a = if i == 0 {
+            clamp_i64(0, lo_a, hi_a)
+        } else if i == 1 {
+            lo_a
+        } else if i == 2 {
+            hi_a
+        } else {
+            rng.next_i64_range(lo_a, hi_a)
+        }
+        let b = if i == 0 {
+            clamp_i64(0, lo_b, hi_b)
+        } else if i == 1 {
+            lo_b
+        } else if i == 2 {
+            hi_b
+        } else {
+            rng.next_i64_range(lo_b, hi_b)
+        }
+        if !prop(a, b) {
+            let mut cur_a = a
+            let mut cur_b = b
+            let mut total_steps = 0
+            let mut pass_num = 0
+            while pass_num < 2 && total_steps < cfg.max_shrinks {
+                let rem_a = cfg.max_shrinks - total_steps
+                let sa = shrink_pair_a(cur_a, cur_b, lo_a, hi_a, rem_a, prop)
+                cur_a = sa.value
+                total_steps = total_steps + sa.steps
+
+                let rem_b = cfg.max_shrinks - total_steps
+                let sb = shrink_pair_b(cur_a, cur_b, lo_b, hi_b, rem_b, prop)
+                cur_b = sb.value
+                total_steps = total_steps + sb.steps
+
+                if sa.steps == 0 && sb.steps == 0 {
+                    break
+                }
+                pass_num = pass_num + 1
+            }
+            return Int64PairPropReport {
+                passed: false,
+                cases_run: i + 1,
+                seed: cfg.seed,
+                initial_a: a,
+                initial_b: b,
+                minimal_a: cur_a,
+                minimal_b: cur_b,
+                shrink_steps: total_steps,
+            }
+        }
+        i = i + 1
+    }
+    return Int64PairPropReport {
+        passed: true,
+        cases_run: cfg.cases,
+        seed: cfg.seed,
+        initial_a: 0,
+        initial_b: 0,
+        minimal_a: 0,
+        minimal_b: 0,
+        shrink_steps: 0,
+    }
+}
+
+/// Tests `prop` across `cfg.cases` exact base-10 `Decimal` inputs (`units / 10^scale`).
+/// Generates and shrinks strictly in exact integer minor units — zero `Float64`.
+pub fn check_decimal(
+cfg: PropConfig,
+min_units: Int64,
+max_units: Int64,
+scale: Int64,
+prop: fn(Decimal) -> Bool,
+) -> DecimalPropReport {
+    let s = clamp_scale(scale)
+    let lo = if min_units <= max_units { min_units } else { max_units }
+    let hi = if min_units <= max_units { max_units } else { min_units }
+    let mut rng = Rng::new(cfg.seed)
+    let mut i = 0
+    while i < cfg.cases {
+        let units = if i == 0 {
+            clamp_i64(0, lo, hi)
+        } else if i == 1 {
+            lo
+        } else if i == 2 {
+            hi
+        } else if i == 3 {
+            clamp_i64(1, lo, hi)
+        } else if i == 4 {
+            clamp_i64(-1, lo, hi)
+        } else {
+            rng.next_i64_range(lo, hi)
+        }
+        let candidate = decimal_from_units(units, s)
+        if !prop(candidate) {
+            let shrunk = shrink_decimal_units(units, lo, hi, s, cfg.max_shrinks, prop)
+            let min_dec = decimal_from_units(shrunk.value, s)
+            return DecimalPropReport {
+                passed: false,
+                cases_run: i + 1,
+                seed: cfg.seed,
+                scale: s,
+                initial_units: units,
+                minimal_units: shrunk.value,
+                initial_counterexample: candidate,
+                minimal_counterexample: min_dec,
+                shrink_steps: shrunk.steps,
+            }
+        }
+        i = i + 1
+    }
+    return DecimalPropReport {
+        passed: true,
+        cases_run: cfg.cases,
+        seed: cfg.seed,
+        scale: s,
+        initial_units: 0,
+        minimal_units: 0,
+        initial_counterexample: 0.0,
+        minimal_counterexample: 0.0,
+        shrink_steps: 0,
+    }
+}
+
+/// Tests `prop` across `cfg.cases` deterministic `Bytes` buffers with automatic length + byte-value shrinking.
+pub fn check_bytes(
+cfg: PropConfig,
+min_len: Int64,
+max_len: Int64,
+prop: fn(Bytes) -> Bool,
+) -> BytesPropReport {
+    let lo = if min_len < 0 { 0 } else { min_len }
+    let hi = if max_len < lo { lo } else { max_len }
+    let mut rng = Rng::new(cfg.seed)
+    let mut i = 0
+    while i < cfg.cases {
+        let candidate = if i == 0 && lo == 0 {
+            Bytes::new()
+        } else {
+            rng.next_bytes(lo, hi)
+        }
+        if !prop(clone_bytes(candidate.as_slice())) {
+            let initial_len = candidate.len()
+            let mut cur = candidate
+            let mut steps = 0
+
+            // Phase 1a: try minimum length zero buffer immediately if lo == 0
+            if lo == 0 && cur.len() > 0 && steps < cfg.max_shrinks {
+                if !prop(Bytes::new()) {
+                    cur = Bytes::new()
+                    steps = steps + 1
+                }
+            }
+
+            // Phase 1b: binary bisection (first half / second half)
+            let mut bisecting = true
+            while bisecting && cur.len() > lo && cur.len() >= 2 && steps < cfg.max_shrinks {
+                bisecting = false
+                let half = cur.len() / 2
+                if half >= lo {
+                    let left = slice_range_bytes(cur.as_slice(), 0, half)
+                    if !prop(clone_bytes(left.as_slice())) {
+                        cur = left
+                        steps = steps + 1
+                        bisecting = true
+                    }
+                }
+                if !bisecting {
+                    let right_len = cur.len() - half
+                    if right_len >= lo {
+                        let right = slice_range_bytes(cur.as_slice(), half, cur.len())
+                        if !prop(clone_bytes(right.as_slice())) {
+                            cur = right
+                            steps = steps + 1
+                            bisecting = true
+                        }
+                    }
+                }
+            }
+
+            // Phase 1c: single-element deletion while len > lo
+            let mut removing = true
+            while removing && cur.len() > lo && steps < cfg.max_shrinks {
+                removing = false
+                let mut idx = 0
+                let cur_n = cur.len()
+                while idx < cur_n && steps < cfg.max_shrinks {
+                    let trial = slice_without_byte(cur.as_slice(), idx)
+                    if !prop(clone_bytes(trial.as_slice())) {
+                        cur = trial
+                        steps = steps + 1
+                        removing = true
+                        break
+                    }
+                    idx = idx + 1
+                }
+            }
+
+            // Phase 2: shrink each remaining byte value down toward 0x00u8
+            let mut pos = 0
+            while pos < cur.len() && steps < cfg.max_shrinks {
+                let orig_b = cur[pos]
+                if orig_b > 0u8 {
+                    let mut z_try = clone_bytes(cur.as_slice())
+                    z_try[pos] = 0u8
+                    if !prop(clone_bytes(z_try.as_slice())) {
+                        cur = z_try
+                        steps = steps + 1
+                    } else {
+                        let mut lo_b = 0
+                        let mut hi_b = Int64::from_u8(orig_b)
+                        while hi_b - lo_b > 1 && steps < cfg.max_shrinks {
+                            let mid_b = lo_b + (hi_b - lo_b) / 2
+                            let mut m_try = clone_bytes(cur.as_slice())
+                            m_try[pos] = mid_b.wrapping_to_u8()
+                            if !prop(clone_bytes(m_try.as_slice())) {
+                                cur = m_try
+                                hi_b = mid_b
+                                steps = steps + 1
+                            } else {
+                                lo_b = mid_b
+                            }
+                        }
+                    }
+                }
+                pos = pos + 1
+            }
+
+            return BytesPropReport {
+                passed: false,
+                cases_run: i + 1,
+                seed: cfg.seed,
+                initial_len: initial_len,
+                minimal_counterexample: cur,
+                shrink_steps: steps,
+            }
+        }
+        i = i + 1
+    }
+    return BytesPropReport {
+        passed: true,
+        cases_run: cfg.cases,
+        seed: cfg.seed,
+        initial_len: 0,
+        minimal_counterexample: Bytes::new(),
+        shrink_steps: 0,
+    }
+}
+
+// =============================================================================
+// Failure Formatting & Runner Integration Helpers
+// =============================================================================
+
+/// Formats a detailed human-readable failure report for `Int64PropReport`.
+pub fn format_i64_failure(name: String, r: &Int64PropReport) -> String {
+    return "property '" + name + "' FAILED after " + format_i64(r.cases_run) + " case(s) (seed=" + format_u64(r.seed) + "): minimal counterexample = " + format_i64(r.minimal_counterexample) + " (shrunk from " + format_i64(r.initial_counterexample) + " in " + format_i64(r.shrink_steps) + " step(s))"
+}
+
+/// Formats a detailed human-readable failure report for `Int64PairPropReport`.
+pub fn format_i64_pair_failure(name: String, r: &Int64PairPropReport) -> String {
+    return "property '" + name + "' FAILED after " + format_i64(r.cases_run) + " case(s) (seed=" + format_u64(r.seed) + "): minimal counterexample = (" + format_i64(r.minimal_a) + ", " + format_i64(r.minimal_b) + ") (shrunk from (" + format_i64(r.initial_a) + ", " + format_i64(r.initial_b) + ") in " + format_i64(r.shrink_steps) + " step(s))"
+}
+
+/// Formats a detailed human-readable failure report for `DecimalPropReport`.
+pub fn format_decimal_failure(name: String, r: &DecimalPropReport) -> String {
+    return "property '" + name + "' FAILED after " + format_i64(r.cases_run) + " case(s) (seed=" + format_u64(r.seed) + "): minimal counterexample = " + format_scaled_i64(r.minimal_units, r.scale) + " (shrunk from " + format_scaled_i64(r.initial_units, r.scale) + " in " + format_i64(r.shrink_steps) + " step(s))"
+}
+
+/// Formats a detailed human-readable failure report for `BytesPropReport`.
+pub fn format_bytes_failure(name: String, r: &BytesPropReport) -> String {
+    let hex = bytes_to_hex(r.minimal_counterexample.as_slice())
+    return "property '" + name + "' FAILED after " + format_i64(r.cases_run) + " case(s) (seed=" + format_u64(r.seed) + "): minimal counterexample = 0x" + hex + " (len " + format_i64(r.minimal_counterexample.len()) + ", shrunk from len " + format_i64(r.initial_len) + " in " + format_i64(r.shrink_steps) + " step(s))"
+}
+
+/// Reads the active `VELO_TEST_SEED` injected by `velo test --seed <N>`, falling back to `fallback`.
+pub fn test_seed(fallback: UInt64) -> UInt64 effects [env.read] {
+    return match var("VELO_TEST_SEED") {
+        Ok(raw) => match parse_u64_decimal(raw) {
+            Some(parsed) => parsed,
+            None => fallback,
+        },
+        Err(_) => fallback,
+    }
+}
+
+/// Emits the shrunken counterexample report to `stderr` and fails the test if `!r.passed`.
+pub fn assert_i64_prop(name: String, r: &Int64PropReport) -> Unit effects [io.stderr] {
+    if !r.passed {
+        eprint(format_i64_failure(name, r))
+        assert(false)
+    }
+}
+
+/// Emits the shrunken pair counterexample report to `stderr` and fails the test if `!r.passed`.
+pub fn assert_i64_pair_prop(name: String, r: &Int64PairPropReport) -> Unit effects [io.stderr] {
+    if !r.passed {
+        eprint(format_i64_pair_failure(name, r))
+        assert(false)
+    }
+}
+
+/// Emits the shrunken `Decimal` counterexample report to `stderr` and fails the test if `!r.passed`.
+pub fn assert_decimal_prop(name: String, r: &DecimalPropReport) -> Unit effects [io.stderr] {
+    if !r.passed {
+        eprint(format_decimal_failure(name, r))
+        assert(false)
+    }
+}
+
+/// Emits the shrunken `Bytes` counterexample report to `stderr` and fails the test if `!r.passed`.
+pub fn assert_bytes_prop(name: String, r: &BytesPropReport) -> Unit effects [io.stderr] {
+    if !r.passed {
+        eprint(format_bytes_failure(name, r))
+        assert(false)
+    }
+}

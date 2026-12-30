@@ -1,0 +1,52 @@
+// Reproducible VELO v0.5.0 Post-Quantum Cryptography Suite Benchmark
+// Measures end-to-end deterministic FIPS 203 ML-KEM-768 + RFC 8439 ChaCha20-Poly1305
+// + FIPS 204 ML-DSA-65 execution in pure VELO (WASM/WASI vs LLVM Native).
+
+import std::sha3 { sha3_256_hex }
+import std::crypto::pqc { ml_kem_768_keygen_derand, pqc_seal_derand, pqc_open }
+import std::crypto::pqc_dsa {
+    ml_dsa_65_keygen_derand,
+    ml_dsa_65_sign_deterministic,
+    ml_dsa_65_verify,
+}
+
+fn seq_bytes(start: Int64, len: Int64) -> Bytes {
+    let mut out = Bytes::new()
+    let mut i = 0
+    while i < len {
+        out.push(UInt8::try_from_i64((start + i) % 256).unwrap())
+        i = i + 1
+    }
+    return out
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let d = seq_bytes(0, 32)
+    let z = seq_bytes(32, 32)
+    let m = seq_bytes(64, 32)
+    let payload = seq_bytes(96, 1024)
+    let aad = "velo-bench-pqc-v0.5".as_bytes()
+    let ctx = "velo-bench-ctx".as_bytes()
+
+    // 1. ML-KEM-768 KeyGen + VPQ\x01 Seal (1 KB ChaCha20-Poly1305) + Open
+    let kem_kp = ml_kem_768_keygen_derand(d.as_slice(), z.as_slice())?
+    let env = pqc_seal_derand(kem_kp.ek.as_slice(), payload.as_slice(), aad.as_slice(), m.as_slice())?
+    let opened = pqc_open(kem_kp.dk.as_slice(), env.as_slice(), aad.as_slice())?
+    assert(opened.len() == 1024)
+
+    // 2. ML-DSA-65 KeyGen + Deterministic Sign + Verify
+    let dsa_kp = ml_dsa_65_keygen_derand(d.as_slice())?
+    let sig = ml_dsa_65_sign_deterministic(dsa_kp.sk.as_slice(), opened.as_slice(), ctx.as_slice())?
+    assert(ml_dsa_65_verify(dsa_kp.pk.as_slice(), opened.as_slice(), sig.as_slice(), ctx.as_slice())?)
+
+    // Print deterministic SHA3-256 checksum over (envelope || sig)
+    let mut check_buf = Bytes::new()
+    let mut i = 0
+    while i < 32 {
+        check_buf.push(env[i])
+        check_buf.push(sig[i])
+        i = i + 1
+    }
+    print(sha3_256_hex(check_buf.as_slice()))
+    return Ok(())
+}

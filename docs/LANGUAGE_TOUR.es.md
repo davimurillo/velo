@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Recorrido del Lenguaje VELO (`v0.4.0` — Verificado hasta M21)
+# Recorrido del Lenguaje VELO — Lenguaje Versátil de Ingeniería y Operaciones (`v0.6.0`)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 
@@ -366,27 +366,35 @@ fn systems_demo() -> Result<Unit, Error> effects [sys.unsafe] {
 
 ---
 
-## 15. Criptografía Poscuántica: `std::sha3` (FIPS 202) y `std::crypto::pqc` `ML-KEM-768` (FIPS 203) (`VELO-SPEC-025`)
+## 15. Suite de Criptografía Poscuántica: `std::sha3` (FIPS 202), `std::crypto::aead` (RFC 8439), `std::crypto::pqc` `ML-KEM-768` (FIPS 203) y `std::crypto::pqc_dsa` `ML-DSA-65` (FIPS 204) (`VELO-SPEC-025`–`027`)
 
 - **NIST FIPS 202 en VELO puro (`std::sha3`):** `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128` y `shake256` construidos directamente sobre `Keccak-f[1600]` (`UInt64` + `.rotate_left`).
-- **NIST FIPS 203 en VELO puro (`std::crypto::pqc`):** `ML-KEM-768` (`ek` 1,184 B, `dk` 2,400 B, `ciphertext` 1,088 B, `shared_secret` 32 B) con structs de clave con semántica Move (`MlKem768KeyPair`, `MlKem768Encap` → `E0402`), reducción Barrett y compresión sin ramas, validaciones FIPS 203 §7.2/§7.3 (`InvalidFormat = 5`), rechazo implícito en tiempo constante (`ct_eq` + `ct_select_u8`), borrado volátil `zeroize` y efecto *Default Deny* `effects [crypto.random]` (`--allow-random`).
+- **AEAD RFC 8439 en VELO puro (`std::crypto::aead`):** `chacha20_xor`, `poly1305_mac`, `chacha20_poly1305_encrypt` / `decrypt` y `chacha20_poly1305_seal` / `open` usando Poly1305 en extremidades de 26 bits sin ramas, `ct_eq`, `ct_select_u32` y borrado volátil `zeroize`.
+- **NIST FIPS 203 y Sobres `VPQ\x01` en VELO puro (`std::crypto::pqc`):** `ML-KEM-768` (`ek` 1,184 B, `dk` 2,400 B, `ciphertext` 1,088 B, `shared_secret` 32 B) más sobres autenticados extremo a extremo `pqc_seal` / `pqc_open` que vinculan cabecera, ciphertext KEM y AAD vía `SHAKE256` + `ChaCha20-Poly1305`, protegidos por `effects [crypto.random]` (`--allow-random`).
+- **Firmas Digitales NIST FIPS 204 en VELO puro (`std::crypto::pqc_dsa`):** `ML-DSA-65` (`pk` 1,952 B, `sk` 4,032 B, `signature` 3,309 B) con separación por contexto (`ctx <= 255 B`), firma determinista (`ml_dsa_65_sign_deterministic`) y protegida *hedged* con CSPRNG (`ml_dsa_65_sign`), más verificación en tiempo constante `ml_dsa_65_verify`.
 
 ```velo
-import std::sha3 { sha3_256_hex }
-import std::crypto { ct_eq, zeroize }
-import std::crypto::pqc { ml_kem_768_keygen, ml_kem_768_encaps, ml_kem_768_decaps }
+import std::crypto { zeroize }
+import std::crypto::pqc { ml_kem_768_keygen, pqc_seal, pqc_open }
+import std::crypto::pqc_dsa { ml_dsa_65_keygen, ml_dsa_65_sign, ml_dsa_65_verify }
 
-fn pqc_exchange() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
-    let mut alice = ml_kem_768_keygen()?
-    let mut bob = ml_kem_768_encaps(alice.ek.as_slice())?
-    let mut alice_ss = ml_kem_768_decaps(alice.dk.as_slice(), bob.ciphertext.as_slice())?
+fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
+    let mut recipient = ml_kem_768_keygen()?
+    let mut signer = ml_dsa_65_keygen()?
+    let payload = "TRANSFER|USD|12500.75|ACC-9001".as_bytes()
+    let aad = "tx-2026-0001".as_bytes()
+    let ctx = "velo-tx-v1".as_bytes()
 
-    assert(ct_eq(bob.shared_secret.as_slice(), alice_ss.as_slice()))
-    print(sha3_256_hex(alice_ss.as_slice()))
+    // Firma con ML-DSA-65 (FIPS 204) y sella con ML-KEM-768 + ChaCha20-Poly1305 (FIPS 203 + RFC 8439)
+    let sig = ml_dsa_65_sign(signer.sk.as_slice(), payload.as_slice(), ctx.as_slice())?
+    let envelope = pqc_seal(recipient.ek.as_slice(), payload.as_slice(), aad.as_slice())?
 
-    zeroize(alice.dk.as_mut_slice())
-    zeroize(bob.shared_secret.as_mut_slice())
-    zeroize(alice_ss.as_mut_slice())
+    let opened = pqc_open(recipient.dk.as_slice(), envelope.as_slice(), aad.as_slice())?
+    assert(ml_dsa_65_verify(signer.pk.as_slice(), opened.as_slice(), sig.as_slice(), ctx.as_slice())?)
+    print(String::from_utf8(opened)?)
+
+    zeroize(recipient.dk.as_mut_slice())
+    zeroize(signer.sk.as_mut_slice())
     return Ok(())
 }
 ```
@@ -399,3 +407,18 @@ fn pqc_exchange() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).
 - **Manejo obligatorio de `Result`:** Descartar un `Result` sin gestionarlo emite `W0101` (o error en `--profile pro` / `--deny unused-result`). Gestiónalo con `?`, `match`, `.unwrap()`, o descártalo explícitamente con `discard(expr)` / `.discard()`.
 - **Efectos *Default Deny*:** Los efectos secundarios (como `effects [io.stdout]`) deben declararse explícitamente y se verifican transitivamente entre funciones, métodos y módulos (`E0501`).
+
+---
+
+## 17. Compilador *Self-Hosting* `veloc` Etapa 1 (`VELO-SPEC-031`, `VELO-SPEC-032`)
+
+`veloc/` contiene el frontend y verificador semántico/decimal Etapa 1 escrito 100% en VELO puro (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `main`), ejecutándose de forma idéntica en WASM/WASI y LLVM Nativo:
+
+```zsh
+# Suite integrada de decimales exactos y diagnósticos negativos
+./target/debug/velo run veloc/src/main.velo
+
+# Verificación estática, decimal exacta, mutabilidad y efectos Default Deny multi-archivo vía `veloc`
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check --deny unused-result examples/decimal_exact.velo
+```

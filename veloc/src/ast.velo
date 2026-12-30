@@ -1,0 +1,406 @@
+/// `veloc` Stage 1 — Arena-Indexed Typed Abstract Syntax Tree (`VELO-SPEC-002`, `VELO-SPEC-031`, `VELO-SPEC-032`, M28–M29)
+///
+/// Flat Structure-of-Arrays arena AST preserving every top-level item, parameter,
+/// struct field / enum variant, effect clause, type node, block statement list,
+/// expression node, closure parameters, match bindings, and exact base-10 decimal literal
+/// with zero `Float64` conversion.
+
+import diag { int_to_str, json_quote }
+
+// Top-level item kinds
+pub const ITEM_IMPORT: Int64 = 1
+pub const ITEM_FUNCTION: Int64 = 2
+pub const ITEM_STRUCT: Int64 = 3
+pub const ITEM_ENUM: Int64 = 4
+pub const ITEM_TRAIT: Int64 = 5
+pub const ITEM_IMPL: Int64 = 6
+pub const ITEM_CONST: Int64 = 7
+pub const ITEM_TYPE_ALIAS: Int64 = 8
+pub const ITEM_EXTERN_BLOCK: Int64 = 9
+
+// Type node kinds
+pub const TY_PATH: Int64 = 1
+pub const TY_REF: Int64 = 2
+pub const TY_MUT_REF: Int64 = 3
+pub const TY_SLICE: Int64 = 4
+pub const TY_MUT_SLICE: Int64 = 5
+pub const TY_PTR_CONST: Int64 = 6
+pub const TY_PTR_MUT: Int64 = 7
+pub const TY_TUPLE: Int64 = 8
+pub const TY_FN: Int64 = 9
+pub const TY_INT_ARG: Int64 = 10
+
+// Statement node kinds
+pub const STMT_LET: Int64 = 1
+pub const STMT_RETURN: Int64 = 2
+pub const STMT_IF: Int64 = 3
+pub const STMT_WHILE: Int64 = 4
+pub const STMT_LOOP: Int64 = 5
+pub const STMT_FOR: Int64 = 6
+pub const STMT_BREAK: Int64 = 7
+pub const STMT_CONTINUE: Int64 = 8
+pub const STMT_DISCARD: Int64 = 9
+pub const STMT_ASSERT: Int64 = 10
+pub const STMT_UNSAFE: Int64 = 11
+pub const STMT_ASSIGN: Int64 = 12
+pub const STMT_EXPR: Int64 = 13
+pub const STMT_BLOCK: Int64 = 14
+
+// Expression node kinds
+pub const EXPR_INT: Int64 = 1
+pub const EXPR_DEC: Int64 = 2
+pub const EXPR_FLOAT: Int64 = 3
+pub const EXPR_STR: Int64 = 4
+pub const EXPR_BOOL: Int64 = 5
+pub const EXPR_IDENT: Int64 = 6
+pub const EXPR_PATH: Int64 = 7
+pub const EXPR_UNARY: Int64 = 8
+pub const EXPR_BINARY: Int64 = 9
+pub const EXPR_CALL: Int64 = 10
+pub const EXPR_METHOD: Int64 = 11
+pub const EXPR_FIELD: Int64 = 12
+pub const EXPR_TUPLE_INDEX: Int64 = 13
+pub const EXPR_INDEX: Int64 = 14
+pub const EXPR_SLICE: Int64 = 15
+pub const EXPR_TRY: Int64 = 16
+pub const EXPR_STRUCT_LIT: Int64 = 17
+pub const EXPR_ARRAY: Int64 = 18
+pub const EXPR_TUPLE: Int64 = 19
+pub const EXPR_IF: Int64 = 20
+pub const EXPR_MATCH: Int64 = 21
+pub const EXPR_CLOSURE: Int64 = 22
+pub const EXPR_UNSAFE: Int64 = 23
+pub const EXPR_BLOCK: Int64 = 24
+pub const EXPR_RANGE: Int64 = 25
+pub const EXPR_CAST: Int64 = 26
+pub const EXPR_ERROR: Int64 = 99
+
+/// Returns the canonical lowercase kind name for an item tag.
+pub fn item_kind_name(kind: Int64) -> String {
+    if kind == ITEM_IMPORT { return "import" }
+    if kind == ITEM_FUNCTION { return "fn" }
+    if kind == ITEM_STRUCT { return "struct" }
+    if kind == ITEM_ENUM { return "enum" }
+    if kind == ITEM_TRAIT { return "trait" }
+    if kind == ITEM_IMPL { return "impl" }
+    if kind == ITEM_CONST { return "const" }
+    if kind == ITEM_TYPE_ALIAS { return "type" }
+    if kind == ITEM_EXTERN_BLOCK { return "extern" }
+    return "unknown"
+}
+
+/// Complete arena-indexed Abstract Syntax Tree for one parsed `.velo` compilation unit.
+pub struct Ast {
+    // Top-level items
+    pub item_kinds: Vec<Int64>,
+    pub item_names: Vec<String>,
+    pub item_is_pub: Vec<Bool>,
+    pub item_lines: Vec<Int64>,
+    pub item_cols: Vec<Int64>,
+    pub item_ret_types: Vec<String>,
+    pub item_effects: Vec<String>,
+    pub item_param_counts: Vec<Int64>,
+    pub item_bodies: Vec<Int64>,
+    pub item_extra: Vec<String>,
+
+    // Function / method parameters linked to item index
+    pub param_item_ids: Vec<Int64>,
+    pub param_names: Vec<String>,
+    pub param_types: Vec<String>,
+
+    // Struct fields & enum variants linked to item index
+    pub field_item_ids: Vec<Int64>,
+    pub field_names: Vec<String>,
+    pub field_types: Vec<String>,
+
+    // Type arena
+    pub type_kinds: Vec<Int64>,
+    pub type_texts: Vec<String>,
+    pub type_lines: Vec<Int64>,
+
+    // Statement arena & contiguous block statement IDs
+    pub stmt_kinds: Vec<Int64>,
+    pub stmt_names: Vec<String>,
+    pub stmt_type_ann: Vec<String>,
+    pub stmt_lhs: Vec<Int64>,
+    pub stmt_rhs: Vec<Int64>,
+    pub stmt_extra: Vec<Int64>,
+    pub stmt_lines: Vec<Int64>,
+    pub stmt_cols: Vec<Int64>,
+    pub block_stmts: Vec<Int64>,
+
+    // Expression arena & contiguous child argument/arm IDs
+    pub expr_kinds: Vec<Int64>,
+    pub expr_texts: Vec<String>,
+    pub expr_ops: Vec<String>,
+    pub expr_lhs: Vec<Int64>,
+    pub expr_rhs: Vec<Int64>,
+    pub expr_extra: Vec<Int64>,
+    pub expr_lines: Vec<Int64>,
+    pub expr_cols: Vec<Int64>,
+    pub arg_exprs: Vec<Int64>,
+
+    // Closure parameter arena
+    pub closure_param_names: Vec<String>,
+    pub closure_param_types: Vec<String>,
+
+    // Match arm pattern bindings linked to arm slot in `arg_exprs`
+    pub arm_bind_arms: Vec<Int64>,
+    pub arm_bind_names: Vec<String>,
+    pub arm_bind_ctors: Vec<String>,
+
+    // Exact base-10 decimal literals captured verbatim (zero Float64)
+    pub decimal_literals: Vec<String>,
+}
+
+impl Ast {
+    /// Allocates an empty AST arena.
+    pub fn new() -> Ast {
+        return Ast {
+            item_kinds: Vec::<Int64>::new(),
+            item_names: Vec::<String>::new(),
+            item_is_pub: Vec::<Bool>::new(),
+            item_lines: Vec::<Int64>::new(),
+            item_cols: Vec::<Int64>::new(),
+            item_ret_types: Vec::<String>::new(),
+            item_effects: Vec::<String>::new(),
+            item_param_counts: Vec::<Int64>::new(),
+            item_bodies: Vec::<Int64>::new(),
+            item_extra: Vec::<String>::new(),
+            param_item_ids: Vec::<Int64>::new(),
+            param_names: Vec::<String>::new(),
+            param_types: Vec::<String>::new(),
+            field_item_ids: Vec::<Int64>::new(),
+            field_names: Vec::<String>::new(),
+            field_types: Vec::<String>::new(),
+            type_kinds: Vec::<Int64>::new(),
+            type_texts: Vec::<String>::new(),
+            type_lines: Vec::<Int64>::new(),
+            stmt_kinds: Vec::<Int64>::new(),
+            stmt_names: Vec::<String>::new(),
+            stmt_type_ann: Vec::<String>::new(),
+            stmt_lhs: Vec::<Int64>::new(),
+            stmt_rhs: Vec::<Int64>::new(),
+            stmt_extra: Vec::<Int64>::new(),
+            stmt_lines: Vec::<Int64>::new(),
+            stmt_cols: Vec::<Int64>::new(),
+            block_stmts: Vec::<Int64>::new(),
+            expr_kinds: Vec::<Int64>::new(),
+            expr_texts: Vec::<String>::new(),
+            expr_ops: Vec::<String>::new(),
+            expr_lhs: Vec::<Int64>::new(),
+            expr_rhs: Vec::<Int64>::new(),
+            expr_extra: Vec::<Int64>::new(),
+            expr_lines: Vec::<Int64>::new(),
+            expr_cols: Vec::<Int64>::new(),
+            arg_exprs: Vec::<Int64>::new(),
+            closure_param_names: Vec::<String>::new(),
+            closure_param_types: Vec::<String>::new(),
+            arm_bind_arms: Vec::<Int64>::new(),
+            arm_bind_names: Vec::<String>::new(),
+            arm_bind_ctors: Vec::<String>::new(),
+            decimal_literals: Vec::<String>::new(),
+        }
+    }
+
+    /// Registers a top-level item and returns its item ID.
+    pub fn add_item(
+    &mut self,
+    kind: Int64,
+    name: String,
+    is_pub: Bool,
+    line: Int64,
+    col: Int64,
+    ret_type: String,
+    eff_list: String,
+    param_count: Int64,
+    body_stmt: Int64,
+    extra: String,
+    ) -> Int64 {
+        let id = self.item_kinds.len()
+        self.item_kinds.push(kind)
+        self.item_names.push(name)
+        self.item_is_pub.push(is_pub)
+        self.item_lines.push(line)
+        self.item_cols.push(col)
+        self.item_ret_types.push(ret_type)
+        self.item_effects.push(eff_list)
+        self.item_param_counts.push(param_count)
+        self.item_bodies.push(body_stmt)
+        self.item_extra.push(extra)
+        return id
+    }
+
+    /// Attaches a parameter entry to `item_id`.
+    pub fn add_param(&mut self, item_id: Int64, name: String, ty_text: String) -> Unit {
+        self.param_item_ids.push(item_id)
+        self.param_names.push(name)
+        self.param_types.push(ty_text)
+    }
+
+    /// Attaches a struct field or enum variant entry to `item_id`.
+    pub fn add_field(&mut self, item_id: Int64, name: String, ty_text: String) -> Unit {
+        self.field_item_ids.push(item_id)
+        self.field_names.push(name)
+        self.field_types.push(ty_text)
+    }
+
+    /// Registers a type node and returns its type ID.
+    pub fn add_type(&mut self, kind: Int64, text: String, line: Int64) -> Int64 {
+        let id = self.type_kinds.len()
+        self.type_kinds.push(kind)
+        self.type_texts.push(text)
+        self.type_lines.push(line)
+        return id
+    }
+
+    /// Registers a statement node and returns its statement ID.
+    pub fn add_stmt(
+    &mut self,
+    kind: Int64,
+    name: String,
+    type_ann: String,
+    lhs: Int64,
+    rhs: Int64,
+    extra: Int64,
+    line: Int64,
+    col: Int64,
+    ) -> Int64 {
+        let id = self.stmt_kinds.len()
+        self.stmt_kinds.push(kind)
+        self.stmt_names.push(name)
+        self.stmt_type_ann.push(type_ann)
+        self.stmt_lhs.push(lhs)
+        self.stmt_rhs.push(rhs)
+        self.stmt_extra.push(extra)
+        self.stmt_lines.push(line)
+        self.stmt_cols.push(col)
+        return id
+    }
+
+    /// Appends a contiguous block statement ID slice and returns its start offset.
+    pub fn push_block_stmts(&mut self, ids: &[Int64]) -> Int64 {
+        let start = self.block_stmts.len()
+        let mut i = 0
+        let n = ids.len()
+        while i < n {
+            self.block_stmts.push(ids[i])
+            i = i + 1
+        }
+        return start
+    }
+
+    /// Appends a contiguous argument/element ID slice and returns its start offset.
+    pub fn push_arg_exprs(&mut self, ids: &[Int64]) -> Int64 {
+        let start = self.arg_exprs.len()
+        let mut i = 0
+        let n = ids.len()
+        while i < n {
+            self.arg_exprs.push(ids[i])
+            i = i + 1
+        }
+        return start
+    }
+
+    /// Appends closure parameter metadata and returns its index.
+    pub fn push_closure_param(&mut self, name: String, ty_text: String) -> Int64 {
+        let id = self.closure_param_names.len()
+        self.closure_param_names.push(name)
+        self.closure_param_types.push(ty_text)
+        return id
+    }
+
+    /// Records a pattern variable binding belonging to `arm_slot` in `arg_exprs`.
+    pub fn add_arm_binding(&mut self, arm_slot: Int64, name: String, ctor: String) -> Unit {
+        self.arm_bind_arms.push(arm_slot)
+        self.arm_bind_names.push(name)
+        self.arm_bind_ctors.push(ctor)
+    }
+
+    /// Registers an expression node with default `extra = -1`.
+    pub fn add_expr(
+    &mut self,
+    kind: Int64,
+    text: String,
+    op: String,
+    lhs: Int64,
+    rhs: Int64,
+    line: Int64,
+    col: Int64,
+    ) -> Int64 {
+        return self.add_expr_ext(kind, text, op, lhs, rhs, -1, line, col)
+    }
+
+    /// Registers an expression node with explicit `extra` link and returns its expression ID.
+    pub fn add_expr_ext(
+    &mut self,
+    kind: Int64,
+    text: String,
+    op: String,
+    lhs: Int64,
+    rhs: Int64,
+    extra: Int64,
+    line: Int64,
+    col: Int64,
+    ) -> Int64 {
+        let id = self.expr_kinds.len()
+        let dec_copy = if kind == EXPR_DEC { text + "" } else { "" }
+        self.expr_kinds.push(kind)
+        self.expr_texts.push(text)
+        self.expr_ops.push(op)
+        self.expr_lhs.push(lhs)
+        self.expr_rhs.push(rhs)
+        self.expr_extra.push(extra)
+        self.expr_lines.push(line)
+        self.expr_cols.push(col)
+        if kind == EXPR_DEC {
+            self.decimal_literals.push(dec_copy)
+        }
+        return id
+    }
+
+    /// Counts top-level items matching `kind`.
+    pub fn count_items(&self, kind: Int64) -> Int64 {
+        let mut c = 0
+        let mut i = 0
+        let n = self.item_kinds.len()
+        while i < n {
+            if self.item_kinds[i] == kind {
+                c = c + 1
+            }
+            i = i + 1
+        }
+        return c
+    }
+
+    /// Serializes all top-level items (kind, name, visibility, line, return type, effects) as JSON.
+    pub fn items_to_json(&self) -> String {
+        let mut out = "["
+        let mut i = 0
+        let n = self.item_kinds.len()
+        while i < n {
+            if i > 0 {
+                out = out + ","
+            }
+            let pub_str = if self.item_is_pub[i] { "true" } else { "false" }
+            out = out + "{\"kind\":" + json_quote(item_kind_name(self.item_kinds[i])) + ",\"name\":" + json_quote(self.item_names[i]) + ",\"pub\":" + pub_str + ",\"line\":" + int_to_str(self.item_lines[i]) + ",\"params\":" + int_to_str(self.item_param_counts[i]) + ",\"ret\":" + json_quote(self.item_ret_types[i]) + ",\"effects\":" + json_quote(self.item_effects[i]) + "}"
+            i = i + 1
+        }
+        return out + "]"
+    }
+
+    /// Serializes all exact base-10 decimal literals captured in the AST as JSON strings.
+    pub fn decimals_to_json(&self) -> String {
+        let mut out = "["
+        let mut i = 0
+        let n = self.decimal_literals.len()
+        while i < n {
+            if i > 0 {
+                out = out + ","
+            }
+            out = out + json_quote(self.decimal_literals[i])
+            i = i + 1
+        }
+        return out + "]"
+    }
+}

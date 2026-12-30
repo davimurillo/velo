@@ -27,6 +27,8 @@ const S5: i32 = 0x0240;
 const S6: i32 = 0x0280;
 const S7: i32 = 0x02C0;
 const POW10_TABLE: i32 = 0x0320;
+pub(crate) const MOCK_RNG_INIT: i32 = 0x03C0;
+pub(crate) const MOCK_RNG_STATE: i32 = 0x03C8;
 
 const FAST_LIM_ADD: i64 = 9_000_000_000;
 const FAST_LIM_MUL: i64 = 3_000_000_000;
@@ -128,6 +130,7 @@ pub struct StaticData {
     pub sandbox_key: (i32, i32),
     pub allow_env_key: (i32, i32),
     pub allow_random_key: (i32, i32),
+    pub mock_random_seed_key: (i32, i32),
     pub velo_prefix: (i32, i32),
 }
 
@@ -153,6 +156,7 @@ impl StaticData {
             sandbox_key: (0, 0),
             allow_env_key: (0, 0),
             allow_random_key: (0, 0),
+            mock_random_seed_key: (0, 0),
             velo_prefix: (0, 0),
         };
         s.true_lit = s.intern(module, b"true");
@@ -161,6 +165,7 @@ impl StaticData {
         s.sandbox_key = s.intern(module, b"__VELO_SANDBOX");
         s.allow_env_key = s.intern(module, b"__VELO_ALLOW_ENV");
         s.allow_random_key = s.intern(module, b"__VELO_ALLOW_RANDOM");
+        s.mock_random_seed_key = s.intern(module, b"__VELO_MOCK_RANDOM_SEED");
         s.velo_prefix = s.intern(module, b"__VELO_");
         s
     }

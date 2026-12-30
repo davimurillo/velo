@@ -1,0 +1,2054 @@
+/// `veloc` Stage 1 (Part 2) — Static Semantic, Type, Exact-Decimal, Mutability & Default-Deny Effect Checker
+/// (`VELO-SPEC-003`, `VELO-SPEC-004`, `VELO-SPEC-008`, `VELO-SPEC-032`, M29)
+///
+/// Written 100% in pure VELO. Consumes `Ast` directly and verifies:
+/// - Lexical scope & name resolution (`E0201`)
+/// - Strict static types with zero implicit conversions (`E0301`, `E0302`, `E0303`, `E0304`, `E0308`)
+/// - Native 128-bit base-10 Decimal & Money domain invariants (`E0305` prohibited `/`, `E0306` currency mismatch)
+/// - Immutability by default (`E0401`) & unused `Result` warnings (`W0101`)
+/// - Direct & transitive Default-Deny effects checking (`E0501`).
+
+import diag { DiagBag, int_to_str }
+import ast {
+    Ast,
+    ITEM_IMPORT,
+    ITEM_FUNCTION,
+    ITEM_STRUCT,
+    ITEM_ENUM,
+    ITEM_TRAIT,
+    ITEM_IMPL,
+    ITEM_CONST,
+    ITEM_TYPE_ALIAS,
+    STMT_LET,
+    STMT_RETURN,
+    STMT_IF,
+    STMT_WHILE,
+    STMT_LOOP,
+    STMT_FOR,
+    STMT_BREAK,
+    STMT_CONTINUE,
+    STMT_DISCARD,
+    STMT_ASSERT,
+    STMT_UNSAFE,
+    STMT_ASSIGN,
+    STMT_EXPR,
+    STMT_BLOCK,
+    EXPR_INT,
+    EXPR_DEC,
+    EXPR_FLOAT,
+    EXPR_STR,
+    EXPR_BOOL,
+    EXPR_IDENT,
+    EXPR_PATH,
+    EXPR_UNARY,
+    EXPR_BINARY,
+    EXPR_CALL,
+    EXPR_METHOD,
+    EXPR_FIELD,
+    EXPR_TUPLE_INDEX,
+    EXPR_INDEX,
+    EXPR_SLICE,
+    EXPR_TRY,
+    EXPR_STRUCT_LIT,
+    EXPR_ARRAY,
+    EXPR_TUPLE,
+    EXPR_IF,
+    EXPR_MATCH,
+    EXPR_CLOSURE,
+    EXPR_UNSAFE,
+    EXPR_BLOCK,
+    EXPR_RANGE,
+    EXPR_CAST,
+}
+
+/// Result returned by `check_ast`.
+pub struct CheckOutput {
+    pub diags: DiagBag,
+    pub checked_functions: Int64,
+    pub checked_exprs: Int64,
+    pub checked_decimals: Int64,
+}
+
+// =============================================================================
+// String & Canonical Type Utilities (Zero `Float64`)
+// =============================================================================
+
+fn trim_spaces(s: String) -> String {
+    return s.trim()
+}
+
+fn sub_str(s: String, start: Int64, end: Int64) -> String {
+    let raw = s.as_bytes()
+    let n = raw.len()
+    let lo = if start < 0 { 0 } else { start }
+    let hi = if end > n { n } else { end }
+    let mut buf = Bytes::new()
+    let mut i = lo
+    while i < hi {
+        buf.push(raw[i])
+        i = i + 1
+    }
+    return match String::from_utf8(buf) {
+        Ok(res) => res,
+        Err(_) => "",
+    }
+}
+
+fn is_poison(ty: String) -> Bool {
+    return ty == "" || ty == "<poison>" || ty == "<unknown>" || ty == "<error>"
+}
+
+fn is_int_type(ty: String) -> Bool {
+    return ty == "Int8" || ty == "Int16" || ty == "Int32" || ty == "Int64" || ty == "UInt8" || ty == "UInt16" || ty == "UInt32" || ty == "UInt64"
+}
+
+fn is_float_type(ty: String) -> Bool {
+    return ty == "Float32" || ty == "Float64"
+}
+
+fn is_money_type(ty: String) -> Bool {
+    return ty.starts_with("Money<") || ty == "DynamicMoney"
+}
+
+fn is_decimal_type(ty: String) -> Bool {
+    return ty == "Decimal" || ty == "Percentage" || ty.starts_with("Decimal<") || is_money_type(ty + "")
+}
+
+fn strip_whitespace_ascii(s: String) -> String {
+    let raw = s.as_bytes()
+    let n = raw.len()
+    let mut out = Bytes::new()
+    let mut i = 0
+    while i < n {
+        let b = raw[i]
+        if b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 {
+            out.push(b)
+        }
+        i = i + 1
+    }
+    return match String::from_utf8(out) {
+        Ok(res) => res,
+        Err(_) => s,
+    }
+}
+
+/// Normalizes syntactic aliases (`Bytes` -> `Vec<UInt8>`, spacing, etc.) while preserving type structure.
+pub fn norm_type(raw_ty: String) -> String {
+    let t = trim_spaces(raw_ty)
+    if t == "" || t == "()" {
+        return "Unit"
+    }
+    if t == "Bytes" {
+        return "Vec<UInt8>"
+    }
+    if t == "&[UInt8]" {
+        return "&[UInt8]"
+    }
+    return t
+}
+
+fn deref_ref_type(ty: String) -> String {
+    let t = trim_spaces(ty)
+    if t.starts_with("&mut [") || t.starts_with("&[") {
+        return t
+    }
+    if t.starts_with("&mut ") {
+        let n = t.as_bytes().len()
+        return norm_type(sub_str(t, 5, n))
+    }
+    if t.starts_with("&") {
+        let n = t.as_bytes().len()
+        let inner = sub_str(t, 1, n)
+        return norm_type(inner)
+    }
+    return t
+}
+
+fn extract_generic_inner(ty: String, prefix: String) -> String {
+    let t = norm_type(ty)
+    let plen = prefix.as_bytes().len()
+    let n = t.as_bytes().len()
+    if !t.starts_with(prefix) || !t.ends_with(">") || n <= plen + 1 {
+        return ""
+    }
+    return trim_spaces(sub_str(t, plen, n - 1))
+}
+
+fn split_top_level_comma(s: String) -> Vec<String> {
+    let raw = s.as_bytes()
+    let n = raw.len()
+    let mut parts = Vec::<String>::new()
+    let mut depth = 0
+    let mut start = 0
+    let mut i = 0
+    while i < n {
+        let b = raw[i]
+        if b == 60u8 || b == 40u8 || b == 91u8 {
+            depth = depth + 1
+        } else if b == 62u8 || b == 41u8 || b == 93u8 {
+            if depth > 0 {
+                depth = depth - 1
+            }
+        } else if b == 44u8 && depth == 0 {
+            parts.push(trim_spaces(sub_str(s + "", start, i)))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start <= n {
+        let tail = trim_spaces(sub_str(s + "", start, n))
+        if tail != "" {
+            parts.push(tail)
+        }
+    }
+    return parts
+}
+
+fn unwrap_result_ok(ty: String) -> String {
+    let inner = extract_generic_inner(ty, "Result<")
+    if inner == "" {
+        return ""
+    }
+    let parts = split_top_level_comma(inner)
+    if parts.len() >= 1 {
+        return norm_type(parts[0])
+    }
+    return ""
+}
+
+fn unwrap_result_err(ty: String) -> String {
+    let inner = extract_generic_inner(ty, "Result<")
+    if inner == "" {
+        return ""
+    }
+    let parts = split_top_level_comma(inner)
+    if parts.len() >= 2 {
+        return norm_type(parts[1])
+    }
+    return "Error"
+}
+
+fn unwrap_option_inner(ty: String) -> String {
+    let inner = extract_generic_inner(ty, "Option<")
+    if inner == "" {
+        return ""
+    }
+    return norm_type(inner)
+}
+
+fn extract_slice_elem(ty: String) -> String {
+    let t = norm_type(ty)
+    let n = t.as_bytes().len()
+    if t.starts_with("&mut [") && t.ends_with("]") && n > 7 {
+        return norm_type(sub_str(t, 6, n - 1))
+    }
+    if t.starts_with("&[") && t.ends_with("]") && n > 3 {
+        return norm_type(sub_str(t, 2, n - 1))
+    }
+    return ""
+}
+
+fn strip_type_args(ty: String) -> String {
+    let raw = ty.as_bytes()
+    let n = raw.len()
+    let mut i = 0
+    while i < n {
+        if raw[i] == 60u8 {
+            return trim_spaces(sub_str(ty, 0, i))
+        }
+        i = i + 1
+    }
+    return trim_spaces(ty)
+}
+
+fn is_valid_decimal_text(txt: String) -> Bool {
+    let raw = txt.as_bytes()
+    let n = raw.len()
+    if n == 0 {
+        return false
+    }
+    let mut sig_digits = 0
+    let mut seen_dot = false
+    let mut i = 0
+    while i < n {
+        let b = raw[i]
+        if b == 101u8 || b == 69u8 {
+            break
+        }
+        if b == 46u8 {
+            if seen_dot {
+                return false
+            }
+            seen_dot = true
+        } else if b >= 48u8 && b <= 57u8 {
+            sig_digits = sig_digits + 1
+        }
+        i = i + 1
+    }
+    return sig_digits > 0 && sig_digits <= 38
+}
+
+fn extract_impl_owner(extra: String) -> String {
+    if !extra.starts_with("impl:") {
+        return ""
+    }
+    let raw = extra.as_bytes()
+    let n = raw.len()
+    let mut i = 5
+    while i < n {
+        if raw[i] == 59u8 {
+            return strip_type_args(sub_str(extra, 5, i))
+        }
+        i = i + 1
+    }
+    return strip_type_args(sub_str(extra, 5, n))
+}
+
+fn extract_import_alias(extra: String) -> String {
+    if extra.starts_with("as ") {
+        let n = extra.as_bytes().len()
+        return trim_spaces(sub_str(extra, 3, n))
+    }
+    return ""
+}
+
+fn extract_import_symbols(extra: String) -> Vec<String> {
+    if !extra.starts_with("{") || !extra.ends_with("}") {
+        return Vec::<String>::new()
+    }
+    let n = extra.as_bytes().len()
+    if n <= 2 {
+        return Vec::<String>::new()
+    }
+    return split_top_level_comma(sub_str(extra, 1, n - 1))
+}
+
+fn split_csv_effects(effs: String) -> Vec<String> {
+    if effs == "" {
+        return Vec::<String>::new()
+    }
+    return split_top_level_comma(effs)
+}
+
+fn effect_subsumed(declared_csv: String, required: String) -> Bool {
+    if required == "" {
+        return true
+    }
+    let dec = split_csv_effects(declared_csv)
+    let mut i = 0
+    let n = dec.len()
+    while i < n {
+        let d = dec[i]
+        if d == required || required.starts_with(d + ".") {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn normalize_tuple_or_parens(t: String) -> String {
+    return strip_whitespace_ascii(t)
+}
+
+fn types_compatible(expected: String, actual: String) -> Bool {
+    let e = norm_type(expected)
+    let a = norm_type(actual)
+    if is_poison(e + "") || is_poison(a + "") {
+        return true
+    }
+    if e == a {
+        return true
+    }
+    if normalize_tuple_or_parens(e + "") == normalize_tuple_or_parens(a + "") {
+        return true
+    }
+    // Generic Result/Option/Vec/Slice wildcard matching when partial type inference leaves generic placeholders
+    if e.starts_with("Result<") && a.starts_with("Result<") {
+        let e_ok = unwrap_result_ok(e + "")
+        let a_ok = unwrap_result_ok(a + "")
+        let e_err = unwrap_result_err(e + "")
+        let a_err = unwrap_result_err(a + "")
+        return types_compatible(e_ok, a_ok) && types_compatible(e_err, a_err)
+    }
+    if e.starts_with("Option<") && a.starts_with("Option<") {
+        return types_compatible(unwrap_option_inner(e + ""), unwrap_option_inner(a + ""))
+    }
+    if e.starts_with("Vec<") && a.starts_with("Vec<") {
+        return types_compatible(extract_generic_inner(e + "", "Vec<"), extract_generic_inner(a + "", "Vec<"))
+    }
+    // Allow generic struct/enum base name match when caller/literal omits generic specialization
+    if strip_type_args(e + "") == strip_type_args(a + "") && (e.contains("<") || a.contains("<")) {
+        return true
+    }
+    return false
+}
+
+fn is_implicit_conversion_pair(expected: String, actual: String) -> Bool {
+    let e = norm_type(expected)
+    let a = norm_type(actual)
+    if e == a {
+        return false
+    }
+    let e_num = is_int_type(e + "") || is_decimal_type(e + "") || is_float_type(e + "")
+    let a_num = is_int_type(a + "") || is_decimal_type(a + "") || is_float_type(a + "")
+    return e_num && a_num
+}
+
+// =============================================================================
+// Checker State & Symbol Tables
+// =============================================================================
+
+struct Checker {
+    ast: Ast,
+    diags: DiagBag,
+    deny_unused_result: Bool,
+
+    // Pre-sized metadata for unsuffixed integer literal unification
+    unsuf_exprs: HashSet<Int64>,
+
+    // Registered functions & methods (`Owner::method` or `fn_name`)
+    fn_map: HashMap<String, Int64>,
+    fn_rets: Vec<String>,
+    fn_effs: Vec<String>,
+    fn_p_starts: Vec<Int64>,
+    fn_p_counts: Vec<Int64>,
+    fn_p_names: Vec<String>,
+    fn_p_types: Vec<String>,
+
+    // Struct fields (`Struct.field` -> field type), enum variants, constants, aliases, external modules
+    known_types: HashMap<String, Int64>,
+    type_aliases: HashMap<String, String>,
+    struct_fields: HashMap<String, String>,
+    enum_ctors: HashMap<String, String>,
+    const_types: HashMap<String, String>,
+    imported_globals: HashMap<String, String>,
+    imported_aliases: HashMap<String, String>,
+
+    // Lexical scope stack
+    var_names: Vec<String>,
+    var_types: Vec<String>,
+    var_muts: Vec<Bool>,
+    var_depths: Vec<Int64>,
+    scope_depth: Int64,
+
+    // Current enclosing function context
+    current_ret: String,
+    current_effs: String,
+    current_self: String,
+
+    // Statistics
+    checked_functions: Int64,
+    checked_exprs: Int64,
+    checked_decimals: Int64,
+}
+
+impl Checker {
+    fn new(ast: Ast, parse_diags: DiagBag, deny_unused: Bool) -> Checker {
+        return Checker {
+            ast: ast,
+            diags: parse_diags,
+            deny_unused_result: deny_unused,
+            unsuf_exprs: HashSet::<Int64>::new(),
+            fn_map: HashMap::<String, Int64>::new(),
+            fn_rets: Vec::<String>::new(),
+            fn_effs: Vec::<String>::new(),
+            fn_p_starts: Vec::<Int64>::new(),
+            fn_p_counts: Vec::<Int64>::new(),
+            fn_p_names: Vec::<String>::new(),
+            fn_p_types: Vec::<String>::new(),
+            known_types: HashMap::<String, Int64>::new(),
+            type_aliases: HashMap::<String, String>::new(),
+            struct_fields: HashMap::<String, String>::new(),
+            enum_ctors: HashMap::<String, String>::new(),
+            const_types: HashMap::<String, String>::new(),
+            imported_globals: HashMap::<String, String>::new(),
+            imported_aliases: HashMap::<String, String>::new(),
+            var_names: Vec::<String>::new(),
+            var_types: Vec::<String>::new(),
+            var_muts: Vec::<Bool>::new(),
+            var_depths: Vec::<Int64>::new(),
+            scope_depth: 0,
+            current_ret: "Unit",
+            current_effs: "",
+            current_self: "",
+            checked_functions: 0,
+            checked_exprs: 0,
+            checked_decimals: 0,
+        }
+    }
+
+    fn err_at(&mut self, code: String, msg: String, line: Int64, col: Int64) -> Unit {
+        self.diags.error(code, msg, line, col, 0, 0)
+    }
+
+    fn warn_at(&mut self, code: String, msg: String, line: Int64, col: Int64) -> Unit {
+        if self.deny_unused_result {
+            self.diags.error(code, msg, line, col, 0, 0)
+        } else {
+            self.diags.warning(code, msg, line, col, 0, 0)
+        }
+    }
+
+    fn register_sig(
+    &mut self,
+    full_name: String,
+    p_types: Vec<String>,
+    ret_ty: String,
+    effs: String,
+    ) -> Unit {
+        let idx = self.fn_rets.len()
+        let start = self.fn_p_types.len()
+        let mut i = 0
+        let n = p_types.len()
+        while i < n {
+            self.fn_p_names.push("_")
+            self.fn_p_types.push(norm_type(p_types[i]))
+            i = i + 1
+        }
+        self.fn_rets.push(norm_type(ret_ty))
+        self.fn_effs.push(effs)
+        self.fn_p_starts.push(start)
+        self.fn_p_counts.push(n)
+        self.fn_map.insert(full_name, idx)
+    }
+
+    fn register_sig0(
+    &mut self,
+    full_name: String,
+    ret_ty: String,
+    effs: String,
+    ) -> Unit {
+        let idx = self.fn_rets.len()
+        let start = self.fn_p_types.len()
+        self.fn_rets.push(norm_type(ret_ty))
+        self.fn_effs.push(effs)
+        self.fn_p_starts.push(start)
+        self.fn_p_counts.push(0)
+        self.fn_map.insert(full_name, idx)
+    }
+
+    fn register_own_ast_symbols(&mut self) -> Unit {
+        let n = self.ast.item_kinds.len()
+        let mut i = 0
+        while i < n {
+            let k = self.ast.item_kinds[i]
+            if k == ITEM_STRUCT {
+                let sname = self.ast.item_names[i]
+                self.known_types.insert(sname + "", 1)
+                let nf = self.ast.field_item_ids.len()
+                let mut fi = 0
+                while fi < nf {
+                    if self.ast.field_item_ids[fi] == i {
+                        let fk = sname + "." + self.ast.field_names[fi]
+                        let fv = norm_type(self.ast.field_types[fi])
+                        self.struct_fields.insert(fk, fv)
+                    }
+                    fi = fi + 1
+                }
+            } else if k == ITEM_ENUM {
+                let ename = self.ast.item_names[i]
+                self.known_types.insert(ename + "", 2)
+                let nf = self.ast.field_item_ids.len()
+                let mut vi = 0
+                while vi < nf {
+                    if self.ast.field_item_ids[vi] == i {
+                        let vname = self.ast.field_names[vi]
+                        self.enum_ctors.insert(ename + "::" + vname, ename + "")
+                        self.enum_ctors.insert(vname, ename + "")
+                    }
+                    vi = vi + 1
+                }
+            } else if k == ITEM_TYPE_ALIAS {
+                let an = self.ast.item_names[i]
+                let av = norm_type(self.ast.item_ret_types[i])
+                self.type_aliases.insert(an, av)
+            } else if k == ITEM_CONST {
+                let cn = self.ast.item_names[i]
+                let cv = norm_type(self.ast.item_ret_types[i])
+                self.const_types.insert(cn, cv)
+            } else if k == ITEM_FUNCTION {
+                let owner = extract_impl_owner(self.ast.item_extra[i])
+                let fname = self.ast.item_names[i]
+                let key = if owner != "" { owner + "::" + fname } else { fname }
+                let mut pts = Vec::<String>::new()
+                let np = self.ast.param_item_ids.len()
+                let mut pi = 0
+                while pi < np {
+                    if self.ast.param_item_ids[pi] == i {
+                        let pt = self.ast.param_types[pi]
+                        if pt != "Self" && pt != "&Self" && pt != "&mut Self" {
+                            pts.push(pt)
+                        }
+                    }
+                    pi = pi + 1
+                }
+                let ret_t = self.ast.item_ret_types[i]
+                let effs_s = self.ast.item_effects[i]
+                self.register_sig(key, pts, ret_t, effs_s)
+            }
+            i = i + 1
+        }
+    }
+
+    fn register_ast_symbols(&mut self, src_ast: &Ast, only_pub: Bool) -> Unit {
+        let n = src_ast.item_kinds.len()
+        let mut i = 0
+        while i < n {
+            let k = src_ast.item_kinds[i]
+            let is_pub = src_ast.item_is_pub[i]
+            if k == ITEM_STRUCT && (!only_pub || is_pub) {
+                let sname = src_ast.item_names[i]
+                self.known_types.insert(sname + "", 1)
+                let nf = src_ast.field_item_ids.len()
+                let mut fi = 0
+                while fi < nf {
+                    if src_ast.field_item_ids[fi] == i {
+                        self.struct_fields.insert(
+                        sname + "." + src_ast.field_names[fi],
+                        norm_type(src_ast.field_types[fi]),
+                        )
+                    }
+                    fi = fi + 1
+                }
+            } else if k == ITEM_ENUM && (!only_pub || is_pub) {
+                let ename = src_ast.item_names[i]
+                self.known_types.insert(ename + "", 2)
+                let nf = src_ast.field_item_ids.len()
+                let mut vi = 0
+                while vi < nf {
+                    if src_ast.field_item_ids[vi] == i {
+                        let vname = src_ast.field_names[vi]
+                        self.enum_ctors.insert(ename + "::" + vname, ename + "")
+                        self.enum_ctors.insert(vname, ename + "")
+                    }
+                    vi = vi + 1
+                }
+            } else if k == ITEM_TYPE_ALIAS && (!only_pub || is_pub) {
+                self.type_aliases.insert(src_ast.item_names[i], norm_type(src_ast.item_ret_types[i]))
+            } else if k == ITEM_CONST && (!only_pub || is_pub) {
+                self.const_types.insert(src_ast.item_names[i], norm_type(src_ast.item_ret_types[i]))
+            } else if k == ITEM_FUNCTION {
+                let owner = extract_impl_owner(src_ast.item_extra[i])
+                if !only_pub || is_pub || owner != "" {
+                    let fname = src_ast.item_names[i]
+                    let key = if owner != "" { owner + "::" + fname } else { fname }
+                    let mut pts = Vec::<String>::new()
+                    let np = src_ast.param_item_ids.len()
+                    let mut pi = 0
+                    while pi < np {
+                        if src_ast.param_item_ids[pi] == i {
+                            let pt = src_ast.param_types[pi]
+                            if pt != "Self" && pt != "&Self" && pt != "&mut Self" {
+                                pts.push(pt)
+                            }
+                        }
+                        pi = pi + 1
+                    }
+                    self.register_sig(key, pts, src_ast.item_ret_types[i], src_ast.item_effects[i])
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    fn seed_core_types(&mut self) -> Unit {
+        for bt in [
+        "Unit", "Bool", "Int8", "Int16", "Int32", "Int64",
+        "UInt8", "UInt16", "UInt32", "UInt64", "Decimal",
+        "Float32", "Float64", "String", "Bytes", "Vec",
+        "HashMap", "HashSet", "Box", "Option", "Result",
+        "Money", "Rate", "Percentage", "DynamicMoney",
+        "RoundingMode", "DecimalError", "Error", "Arena",
+        "Ptr", "TaskGroup", "CancelToken", "TaskReport",
+        ] {
+            self.known_types.insert(bt, 1)
+        }
+        self.register_sig("print", ["<any>"], "Unit", "io.stdout")
+        self.register_sig("Ok", ["<any>"], "Result<<any>, <any>>", "")
+        self.register_sig("Err", ["<any>"], "Result<<any>, <any>>", "")
+        self.register_sig("Some", ["<any>"], "Option<<any>>", "")
+        self.register_sig("Decimal::parse", ["String"], "Result<Decimal, Error>", "")
+        self.register_sig("Decimal::from_i64", ["Int64"], "Decimal", "")
+        self.register_sig("Int64::parse", ["String"], "Result<Int64, Error>", "")
+        self.register_sig("Error::from_code", ["Int64"], "Error", "")
+        self.register_sig("Arena::new", ["Int64"], "Result<Arena, Error>", "")
+        self.register_sig0("Vec::new", "Vec<<any>>", "")
+        self.register_sig0("Bytes::new", "Vec<UInt8>", "")
+        self.register_sig0("HashMap::new", "HashMap<<any>, <any>>", "")
+        self.register_sig0("HashSet::new", "HashSet<<any>>", "")
+        self.register_sig("Box::new", ["<any>"], "Box<<any>>", "")
+        self.register_sig("String::from_utf8", ["Vec<UInt8>"], "Result<String, Error>", "")
+        self.register_sig0("Ptr::null", "*const <any>", "")
+        self.register_sig0("Ptr::null_mut", "*mut <any>", "")
+    }
+
+    fn seed_std_module_symbol(&mut self, mod_path: String, sym: String, bind_name: String) -> Bool {
+        if mod_path == "std::fs" {
+            if sym == "read_bytes" { self.register_sig(bind_name, ["String"], "Result<Vec<UInt8>, Error>", "fs.read"); return true }
+            if sym == "read_to_string" { self.register_sig(bind_name, ["String"], "Result<String, Error>", "fs.read"); return true }
+            if sym == "write_bytes" { self.register_sig(bind_name, ["String", "&[UInt8]"], "Result<Unit, Error>", "fs.write"); return true }
+            if sym == "write_string" { self.register_sig(bind_name, ["String", "String"], "Result<Unit, Error>", "fs.write"); return true }
+            if sym == "exists" { self.register_sig(bind_name, ["String"], "Result<Bool, Error>", "fs.read"); return true }
+        } else if mod_path == "std::io" {
+            if sym == "eprint" { self.register_sig(bind_name, ["String"], "Unit", "io.stderr"); return true }
+            if sym == "read_line" { self.register_sig0(bind_name, "Result<String, Error>", "io.stdin"); return true }
+        } else if mod_path == "std::env" {
+            if sym == "args" { self.register_sig0(bind_name, "Result<Vec<String>, Error>", "env.read"); return true }
+            if sym == "var" { self.register_sig(bind_name, ["String"], "Result<String, Error>", "env.read"); return true }
+        } else if mod_path == "std::process" {
+            if sym == "exit" { self.register_sig(bind_name, ["Int32"], "Unit", "process.exit"); return true }
+        } else if mod_path == "std::crypto" {
+            if sym == "random_bytes" { self.register_sig(bind_name, ["Int64"], "Result<Vec<UInt8>, Error>", "crypto.random"); return true }
+            if sym == "zeroize" { self.register_sig(bind_name, ["&mut [UInt8]"], "Unit", ""); return true }
+            if sym == "ct_eq" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]"], "Bool", ""); return true }
+            if sym == "ct_select_u8" { self.register_sig(bind_name, ["Bool", "UInt8", "UInt8"], "UInt8", ""); return true }
+            if sym == "ct_select_i16" { self.register_sig(bind_name, ["Bool", "Int16", "Int16"], "Int16", ""); return true }
+            if sym == "ct_select_u32" { self.register_sig(bind_name, ["Bool", "UInt32", "UInt32"], "UInt32", ""); return true }
+        } else if mod_path == "std::hash" {
+            if sym == "bytes_to_hex" { self.register_sig(bind_name, ["&[UInt8]"], "String", ""); return true }
+            if sym == "sha256_bytes" { self.register_sig(bind_name, ["&[UInt8]"], "Vec<UInt8>", ""); return true }
+            if sym == "sha256_hex" { self.register_sig(bind_name, ["&String"], "String", ""); return true }
+        } else if mod_path == "std::sha3" {
+            if sym == "sha3_256" || sym == "sha3_512" { self.register_sig(bind_name, ["&[UInt8]"], "Vec<UInt8>", ""); return true }
+            if sym == "sha3_256_hex" || sym == "sha3_512_hex" { self.register_sig(bind_name, ["&[UInt8]"], "String", ""); return true }
+            if sym == "shake128" || sym == "shake256" { self.register_sig(bind_name, ["&[UInt8]", "Int64"], "Result<Vec<UInt8>, Error>", ""); return true }
+        } else if mod_path == "std::crypto::aead" {
+            if sym == "AeadSealed" { self.known_types.insert(bind_name, 1); return true }
+            if sym == "chacha20_poly1305_encrypt" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<AeadSealed, Error>", ""); return true }
+            if sym == "chacha20_poly1305_decrypt" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<Vec<UInt8>, Error>", ""); return true }
+            if sym == "chacha20_poly1305_seal" || sym == "chacha20_poly1305_open" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<Vec<UInt8>, Error>", ""); return true }
+        } else if mod_path == "std::crypto::pqc" {
+            if sym == "MlKem768KeyPair" { self.known_types.insert(bind_name + "", 1); self.struct_fields.insert("MlKem768KeyPair.ek", "Vec<UInt8>"); self.struct_fields.insert("MlKem768KeyPair.dk", "Vec<UInt8>"); return true }
+            if sym == "MlKem768Encap" { self.known_types.insert(bind_name + "", 1); self.struct_fields.insert("MlKem768Encap.ciphertext", "Vec<UInt8>"); self.struct_fields.insert("MlKem768Encap.shared_secret", "Vec<UInt8>"); return true }
+            if sym == "ml_kem_768_keygen" { self.register_sig0(bind_name, "Result<MlKem768KeyPair, Error>", "crypto.random"); return true }
+            if sym == "ml_kem_768_keygen_derand" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]"], "Result<MlKem768KeyPair, Error>", ""); return true }
+            if sym == "ml_kem_768_encaps" { self.register_sig(bind_name, ["&[UInt8]"], "Result<MlKem768Encap, Error>", "crypto.random"); return true }
+            if sym == "ml_kem_768_encaps_derand" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]"], "Result<MlKem768Encap, Error>", ""); return true }
+            if sym == "ml_kem_768_decaps" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]"], "Result<Vec<UInt8>, Error>", ""); return true }
+            if sym == "pqc_seal" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<Vec<UInt8>, Error>", "crypto.random"); return true }
+            if sym == "pqc_seal_derand" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<Vec<UInt8>, Error>", ""); return true }
+            if sym == "pqc_open" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<Vec<UInt8>, Error>", ""); return true }
+        } else if mod_path == "std::crypto::pqc_dsa" {
+            if sym == "MlDsa65KeyPair" { self.known_types.insert(bind_name + "", 1); self.struct_fields.insert("MlDsa65KeyPair.pk", "Vec<UInt8>"); self.struct_fields.insert("MlDsa65KeyPair.sk", "Vec<UInt8>"); return true }
+            if sym == "ml_dsa_65_keygen" { self.register_sig0(bind_name, "Result<MlDsa65KeyPair, Error>", "crypto.random"); return true }
+            if sym == "ml_dsa_65_keygen_derand" { self.register_sig(bind_name, ["&[UInt8]"], "Result<MlDsa65KeyPair, Error>", ""); return true }
+            if sym == "ml_dsa_65_sign" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<Vec<UInt8>, Error>", "crypto.random"); return true }
+            if sym == "ml_dsa_65_sign_deterministic" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<Vec<UInt8>, Error>", ""); return true }
+            if sym == "ml_dsa_65_sign_derand" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<Vec<UInt8>, Error>", ""); return true }
+            if sym == "ml_dsa_65_verify" { self.register_sig(bind_name, ["&[UInt8]", "&[UInt8]", "&[UInt8]", "&[UInt8]"], "Result<Bool, Error>", ""); return true }
+        } else if mod_path == "std::finance" {
+            if sym == "TaxMode" { self.known_types.insert(bind_name, 2); self.enum_ctors.insert("TaxMode::Exclusive", "TaxMode"); self.enum_ctors.insert("TaxMode::Inclusive", "TaxMode"); return true }
+            if sym == "TaxBreakdown" { self.known_types.insert(bind_name, 1); self.struct_fields.insert("TaxBreakdown.net", "Decimal"); self.struct_fields.insert("TaxBreakdown.tax", "Decimal"); self.struct_fields.insert("TaxBreakdown.gross", "Decimal"); return true }
+            if sym == "compute_tax" { self.register_sig(bind_name, ["Decimal", "Decimal", "TaxMode", "RoundingMode"], "Result<TaxBreakdown, DecimalError>", ""); return true }
+            if sym == "apply_discount" { self.register_sig(bind_name, ["Decimal", "Decimal", "RoundingMode"], "Result<Decimal, DecimalError>", ""); return true }
+            if sym == "split_installment" { self.register_sig(bind_name, ["Decimal", "Int64", "RoundingMode"], "Result<Decimal, DecimalError>", ""); return true }
+        } else if mod_path == "std::math" {
+            if sym == "abs_i64" { self.register_sig(bind_name, ["Int64"], "Int64", ""); return true }
+            if sym == "min_i64" || sym == "max_i64" { self.register_sig(bind_name, ["Int64", "Int64"], "Int64", ""); return true }
+            if sym == "clamp_i64" { self.register_sig(bind_name, ["Int64", "Int64", "Int64"], "Int64", ""); return true }
+            if sym == "abs_dec" { self.register_sig(bind_name, ["Decimal"], "Decimal", ""); return true }
+            if sym == "min_dec" || sym == "max_dec" { self.register_sig(bind_name, ["Decimal", "Decimal"], "Decimal", ""); return true }
+            if sym == "clamp_dec" { self.register_sig(bind_name, ["Decimal", "Decimal", "Decimal"], "Decimal", ""); return true }
+        } else if mod_path == "std::text" {
+            if sym == "parse_decimal" { self.register_sig(bind_name, ["String"], "Result<Decimal, Error>", ""); return true }
+            if sym == "parse_i64" { self.register_sig(bind_name, ["String"], "Result<Int64, Error>", ""); return true }
+            if sym == "is_blank" { self.register_sig(bind_name, ["String"], "Bool", ""); return true }
+            if sym == "normalize_code" { self.register_sig(bind_name, ["String"], "String", ""); return true }
+            if sym == "join" { self.register_sig(bind_name, ["&[String]", "String"], "String", ""); return true }
+            if sym == "split_csv_line" { self.register_sig(bind_name, ["String"], "Vec<String>", ""); return true }
+            if sym == "parse_decimal_csv" { self.register_sig(bind_name, ["String"], "Result<Vec<Decimal>, Error>", ""); return true }
+        } else if mod_path == "std::testing" {
+            if sym == "Rng" || sym == "PropConfig" || sym == "Int64PropReport" || sym == "Int64PairPropReport" || sym == "DecimalPropReport" || sym == "BytesPropReport" {
+                self.known_types.insert(bind_name, 1)
+                return true
+            }
+            if sym == "decimal_from_units" { self.register_sig(bind_name, ["Int64", "Int64"], "Decimal", ""); return true }
+            if sym == "format_u64" { self.register_sig(bind_name, ["UInt64"], "String", ""); return true }
+            if sym == "format_i64" { self.register_sig(bind_name, ["Int64"], "String", ""); return true }
+            if sym == "format_scaled_i64" { self.register_sig(bind_name, ["Int64", "Int64"], "String", ""); return true }
+            if sym == "parse_u64_decimal" { self.register_sig(bind_name, ["String"], "Option<UInt64>", ""); return true }
+            if sym == "check_i64" { self.register_sig(bind_name, ["PropConfig", "Int64", "Int64", "<any>"], "Int64PropReport", ""); return true }
+            if sym == "check_i64_pair" { self.register_sig(bind_name, ["PropConfig", "Int64", "Int64", "Int64", "Int64", "<any>"], "Int64PairPropReport", ""); return true }
+            if sym == "check_decimal" { self.register_sig(bind_name, ["PropConfig", "Int64", "Int64", "Int64", "<any>"], "DecimalPropReport", ""); return true }
+            if sym == "check_bytes" { self.register_sig(bind_name, ["PropConfig", "Int64", "Int64", "<any>"], "BytesPropReport", ""); return true }
+            if sym == "format_i64_failure" { self.register_sig(bind_name, ["String", "&Int64PropReport"], "String", ""); return true }
+            if sym == "format_i64_pair_failure" { self.register_sig(bind_name, ["String", "&Int64PairPropReport"], "String", ""); return true }
+            if sym == "format_decimal_failure" { self.register_sig(bind_name, ["String", "&DecimalPropReport"], "String", ""); return true }
+            if sym == "format_bytes_failure" { self.register_sig(bind_name, ["String", "&BytesPropReport"], "String", ""); return true }
+            if sym == "test_seed" { self.register_sig(bind_name, ["UInt64"], "UInt64", "env.read"); return true }
+            if sym == "assert_i64_prop" { self.register_sig(bind_name, ["String", "&Int64PropReport"], "Unit", "io.stderr"); return true }
+            if sym == "assert_i64_pair_prop" { self.register_sig(bind_name, ["String", "&Int64PairPropReport"], "Unit", "io.stderr"); return true }
+            if sym == "assert_decimal_prop" { self.register_sig(bind_name, ["String", "&DecimalPropReport"], "Unit", "io.stderr"); return true }
+            if sym == "assert_bytes_prop" { self.register_sig(bind_name, ["String", "&BytesPropReport"], "Unit", "io.stderr"); return true }
+        }
+        return false
+    }
+
+    fn process_root_imports(&mut self) -> Unit {
+        let n = self.ast.item_kinds.len()
+        let mut i = 0
+        while i < n {
+            if self.ast.item_kinds[i] == ITEM_IMPORT {
+                let mod_path = self.ast.item_names[i]
+                let extra = self.ast.item_extra[i]
+                let alias = extract_import_alias(extra + "")
+                let syms = extract_import_symbols(extra)
+                if syms.len() > 0 {
+                    let mut si = 0
+                    let sn = syms.len()
+                    while si < sn {
+                        let sname = syms[si]
+                        if mod_path.starts_with("std::") {
+                            if !self.seed_std_module_symbol(mod_path + "", sname + "", sname + "") {
+                                self.imported_globals.insert(sname, "<unknown>")
+                            }
+                        } else if !self.fn_map.contains_key(sname + "") && !self.known_types.contains_key(sname + "") && !self.const_types.contains_key(sname + "") {
+                            self.imported_globals.insert(sname, "<unknown>")
+                        }
+                        si = si + 1
+                    }
+                } else if alias != "" {
+                    self.imported_aliases.insert(alias, mod_path)
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // =========================================================================
+    // Scope & Binding Management
+    // =========================================================================
+
+    fn push_scope(&mut self) -> Unit {
+        self.scope_depth = self.scope_depth + 1
+    }
+
+    fn pop_scope(&mut self) -> Unit {
+        while self.var_depths.len() > 0 {
+            let last = self.var_depths.len() - 1
+            if self.var_depths[last] < self.scope_depth {
+                break
+            }
+            let _ = self.var_names.pop()
+            let _ = self.var_types.pop()
+            let _ = self.var_muts.pop()
+            let _ = self.var_depths.pop()
+        }
+        if self.scope_depth > 0 {
+            self.scope_depth = self.scope_depth - 1
+        }
+    }
+
+    fn bind_var(&mut self, name: String, ty: String, is_mut: Bool) -> Unit {
+        self.var_names.push(name)
+        self.var_types.push(norm_type(ty))
+        self.var_muts.push(is_mut)
+        let d = self.scope_depth
+        self.var_depths.push(d)
+    }
+
+    fn lookup_local(&self, name: String) -> Int64 {
+        let mut i = self.var_names.len() - 1
+        while i >= 0 {
+            if self.var_names[i] == name {
+                return i
+            }
+            i = i - 1
+        }
+        return -1
+    }
+
+    fn check_effect_required(&mut self, eff: String, ctx: String, line: Int64, col: Int64) -> Unit {
+        if eff == "" {
+            return
+        }
+        if !effect_subsumed(self.current_effs + "", eff + "") {
+            self.err_at(
+            "E0501",
+            ctx + " requires effect `" + eff + "`, which is not declared in enclosing function `effects [...]`",
+            line,
+            col,
+            )
+        }
+    }
+
+    fn check_effects_required_csv(&mut self, eff_csv: String, ctx: String, line: Int64, col: Int64) -> Unit {
+        let reqs = split_csv_effects(eff_csv)
+        let mut i = 0
+        let n = reqs.len()
+        while i < n {
+            self.check_effect_required(reqs[i], ctx + "", line, col)
+            i = i + 1
+        }
+    }
+
+    fn check_assignable(&mut self, expected: String, actual: String, is_unsuf: Bool, ctx: String, line: Int64, col: Int64) -> Bool {
+        let e = norm_type(expected)
+        let a = norm_type(actual)
+        if is_poison(e + "") || is_poison(a + "") {
+            return true
+        }
+        if is_unsuf && is_int_type(e + "") {
+            return true
+        }
+        if types_compatible(e + "", a + "") {
+            return true
+        }
+        if is_implicit_conversion_pair(e + "", a + "") {
+            self.err_at(
+            "E0302",
+            ctx + ": implicit conversion from `" + a + "` to `" + e + "` is forbidden (use explicit conversion)",
+            line,
+            col,
+            )
+            return false
+        }
+        self.err_at(
+        "E0301",
+        ctx + ": expected `" + e + "`, found `" + a + "`",
+        line,
+        col,
+        )
+        return false
+    }
+
+    fn check_root_mutable(&mut self, eid: Int64, action: String) -> Unit {
+        if eid < 0 {
+            return
+        }
+        let k = self.ast.expr_kinds[eid]
+        if k == EXPR_IDENT {
+            let name = self.ast.expr_texts[eid]
+            let idx = self.lookup_local(name + "")
+            if idx >= 0 && !self.var_muts[idx] {
+                let vty = self.var_types[idx]
+                if !vty.starts_with("&mut ") && !vty.starts_with("&mut [") {
+                    let el = self.ast.expr_lines[eid]
+                    let ec = self.ast.expr_cols[eid]
+                    self.err_at(
+                    "E0401",
+                    "cannot " + action + " immutable variable `" + name + "` (declare as `let mut`)",
+                    el,
+                    ec,
+                    )
+                }
+            }
+            return
+        }
+        if k == EXPR_FIELD || k == EXPR_INDEX || k == EXPR_SLICE || k == EXPR_TUPLE_INDEX {
+            let lhs = self.ast.expr_lhs[eid]
+            self.check_root_mutable(lhs, action)
+        }
+    }
+
+    // =========================================================================
+    // Statements & Blocks
+    // =========================================================================
+
+    fn check_block(&mut self, stmt_id: Int64) -> Unit {
+        if stmt_id < 0 || stmt_id >= self.ast.stmt_kinds.len() {
+            return
+        }
+        let start = self.ast.stmt_lhs[stmt_id]
+        let count = self.ast.stmt_rhs[stmt_id]
+        self.push_scope()
+        let mut i = 0
+        while i < count {
+            let sid = self.ast.block_stmts[start + i]
+            self.check_stmt(sid)
+            i = i + 1
+        }
+        self.pop_scope()
+    }
+
+    fn check_block_val(&mut self, stmt_id: Int64, exp: String) -> String {
+        if stmt_id < 0 || stmt_id >= self.ast.stmt_kinds.len() {
+            return "Unit"
+        }
+        let start = self.ast.stmt_lhs[stmt_id]
+        let count = self.ast.stmt_rhs[stmt_id]
+        self.push_scope()
+        let mut i = 0
+        let mut tail_ty = "Unit"
+        while i < count {
+            let sid = self.ast.block_stmts[start + i]
+            if i + 1 == count && exp != "Unit" {
+                let lk = self.ast.stmt_kinds[sid]
+                if lk == STMT_EXPR || lk == STMT_IF {
+                    let eid = self.ast.stmt_lhs[sid]
+                    tail_ty = self.check_expr(eid, exp + "")
+                } else {
+                    self.check_stmt(sid)
+                }
+            } else {
+                self.check_stmt(sid)
+            }
+            i = i + 1
+        }
+        self.pop_scope()
+        return tail_ty
+    }
+
+    fn check_stmt(&mut self, sid: Int64) -> Unit {
+        if sid < 0 || sid >= self.ast.stmt_kinds.len() {
+            return
+        }
+        let k = self.ast.stmt_kinds[sid]
+        let line = self.ast.stmt_lines[sid]
+        let col = self.ast.stmt_cols[sid]
+
+        if k == STMT_BLOCK {
+            self.check_block(sid)
+            return
+        }
+
+        if k == STMT_LET {
+            let vname = self.ast.stmt_names[sid]
+            let ann = norm_type(self.ast.stmt_type_ann[sid])
+            let init_id = self.ast.stmt_lhs[sid]
+            let is_mut = self.ast.stmt_rhs[sid] != 0
+            let has_ann = self.ast.stmt_type_ann[sid] != ""
+            let expected = if has_ann { ann + "" } else { "" }
+            let init_ty = self.check_expr(init_id, expected + "")
+            let is_unsuf = init_id >= 0 && self.unsuf_exprs.contains(init_id)
+            let final_ty = if has_ann {
+                let _ = self.check_assignable(ann + "", init_ty, is_unsuf, "let `" + vname + "`", line, col)
+                ann
+            } else {
+                init_ty
+            }
+            if vname != "_" {
+                self.bind_var(vname, final_ty, is_mut)
+            }
+            return
+        }
+
+        if k == STMT_RETURN {
+            let expr_id = self.ast.stmt_lhs[sid]
+            let expected_ret = norm_type(self.current_ret + "")
+            if expr_id < 0 {
+                if expected_ret != "Unit" && !is_poison(expected_ret + "") {
+                    self.err_at("E0301", "expected return value of type `" + expected_ret + "`, found `Unit`", line, col)
+                }
+                return
+            }
+            let val_ty = self.check_expr(expr_id, expected_ret + "")
+            let is_unsuf = expr_id >= 0 && self.unsuf_exprs.contains(expr_id)
+            let _ = self.check_assignable(expected_ret, val_ty, is_unsuf, "return value", line, col)
+            return
+        }
+
+        if k == STMT_ASSIGN {
+            let lhs_id = self.ast.stmt_lhs[sid]
+            let rhs_id = self.ast.stmt_rhs[sid]
+            let lhs_ty = self.check_expr(lhs_id, "")
+            self.check_root_mutable(lhs_id, "assign to")
+            let rhs_ty = self.check_expr(rhs_id, lhs_ty + "")
+            let is_unsuf = rhs_id >= 0 && self.unsuf_exprs.contains(rhs_id)
+            let _ = self.check_assignable(lhs_ty, rhs_ty, is_unsuf, "assignment", line, col)
+            return
+        }
+
+        if k == STMT_IF {
+            let lhs = self.ast.stmt_lhs[sid]
+            let _ = self.check_expr(lhs, "Unit")
+            return
+        }
+
+        if k == STMT_WHILE {
+            let cond_id = self.ast.stmt_lhs[sid]
+            let body_id = self.ast.stmt_rhs[sid]
+            let cty = self.check_expr(cond_id, "Bool")
+            let _ = self.check_assignable("Bool", cty, false, "`while` condition", line, col)
+            self.check_block(body_id)
+            return
+        }
+
+        if k == STMT_LOOP {
+            let blk = self.ast.stmt_lhs[sid]
+            self.check_block(blk)
+            return
+        }
+
+        if k == STMT_FOR {
+            let vname = self.ast.stmt_names[sid]
+            let iter_id = self.ast.stmt_lhs[sid]
+            let body_id = self.ast.stmt_rhs[sid]
+            let iter_ty = self.check_expr(iter_id, "")
+            let mut elem_ty = "<unknown>"
+            if iter_ty == "Range<Int64>" {
+                elem_ty = "Int64"
+            } else if iter_ty.starts_with("Vec<") {
+                elem_ty = extract_generic_inner(iter_ty, "Vec<")
+            } else if iter_ty.starts_with("&[") || iter_ty.starts_with("&mut [") {
+                elem_ty = extract_slice_elem(iter_ty)
+            }
+            self.push_scope()
+            if vname != "_" {
+                self.bind_var(vname, elem_ty, false)
+            }
+            self.check_block(body_id)
+            self.pop_scope()
+            return
+        }
+
+        if k == STMT_DISCARD {
+            let lhs = self.ast.stmt_lhs[sid]
+            let _ = self.check_expr(lhs, "")
+            return
+        }
+
+        if k == STMT_ASSERT {
+            let cond_id = self.ast.stmt_lhs[sid]
+            let msg_id = self.ast.stmt_rhs[sid]
+            let cty = self.check_expr(cond_id, "Bool")
+            let _ = self.check_assignable("Bool", cty, false, "`assert` condition", line, col)
+            if msg_id >= 0 {
+                let mty = self.check_expr(msg_id, "String")
+                let _ = self.check_assignable("String", mty, false, "`assert` message", line, col)
+            }
+            return
+        }
+
+        if k == STMT_UNSAFE {
+            self.check_effect_required("sys.unsafe", "`unsafe` block", line, col)
+            let blk = self.ast.stmt_lhs[sid]
+            self.check_block(blk)
+            return
+        }
+
+        if k == STMT_EXPR {
+            let eid = self.ast.stmt_lhs[sid]
+            let ety = self.check_expr(eid, "")
+            if ety.starts_with("Result<") {
+                self.warn_at(
+                "W0101",
+                "unused `Result` of type `" + ety + "` (handle with `?`/`match` or use `discard`)",
+                line,
+                col,
+                )
+            }
+            return
+        }
+
+        let _ = STMT_BREAK
+        let _ = STMT_CONTINUE
+    }
+
+    // =========================================================================
+    // Expressions
+    // =========================================================================
+
+    fn resolve_path_type(&mut self, full_path: String, line: Int64, col: Int64) -> String {
+        if full_path.starts_with("RoundingMode::") {
+            return "RoundingMode"
+        }
+        if full_path == "None" {
+            return "Option<<unknown>>"
+        }
+        match self.enum_ctors.get(full_path + "") {
+            Some(et) => { return et },
+            None => {},
+        }
+        if full_path == "DecimalError" || full_path.starts_with("DecimalError::") {
+            return "DecimalError"
+        }
+        if full_path == "Error" || full_path.starts_with("Error::") {
+            return "Error"
+        }
+        if self.fn_map.contains_key(full_path + "") {
+            return "<fn:" + full_path + ">"
+        }
+        // Static generic constructors like `Vec::<Int64>::new`, `Money::<USD>::new`, `HashMap::<K, V>::new`
+        if full_path.contains("::<") && full_path.ends_with(">::new") {
+            let n = full_path.as_bytes().len()
+            if full_path.starts_with("Vec::<") {
+                return "<ctor:Vec<" + extract_generic_inner(sub_str(full_path, 0, n - 5), "Vec::<") + ">>"
+            }
+            if full_path.starts_with("HashMap::<") {
+                return "<ctor:HashMap<" + extract_generic_inner(sub_str(full_path, 0, n - 5), "HashMap::<") + ">>"
+            }
+            if full_path.starts_with("HashSet::<") {
+                return "<ctor:HashSet<" + extract_generic_inner(sub_str(full_path, 0, n - 5), "HashSet::<") + ">>"
+            }
+            if full_path.starts_with("Money::<") {
+                let cur = trim_spaces(sub_str(full_path, 8, n - 6))
+                return "<ctor:Money<" + cur + ">>"
+            }
+            if full_path.starts_with("Rate::<") {
+                let pair = trim_spaces(sub_str(full_path, 7, n - 6))
+                return "<ctor:Rate<" + pair + ">>"
+            }
+            if full_path.starts_with("TaskGroup::<") {
+                let elem = trim_spaces(sub_str(full_path, 12, n - 6))
+                return "<ctor:TaskGroup<" + elem + ">>"
+            }
+            if full_path.starts_with("Ptr::") {
+                return "<fn:Ptr::null>"
+            }
+        }
+        // Aliased module access (`fin::compute_tax` -> look up suffix in known fns or unknown)
+        let _ = line
+        let _ = col
+        return "<unknown>"
+    }
+
+    fn check_fn_call_args(
+    &mut self,
+    sig_idx: Int64,
+    arg_start: Int64,
+    argc: Int64,
+    label: String,
+    line: Int64,
+    col: Int64,
+    ) -> String {
+        let eff_csv = self.fn_effs[sig_idx]
+        self.check_effects_required_csv(eff_csv, label + "", line, col)
+
+        let exp_cnt = self.fn_p_counts[sig_idx]
+        let p_start = self.fn_p_starts[sig_idx]
+        if argc != exp_cnt {
+            self.err_at(
+            "E0303",
+            "`" + label + "` expects " + int_to_str(exp_cnt) + " argument(s), found " + int_to_str(argc),
+            line,
+            col,
+            )
+            let mut j = 0
+            while j < argc {
+                let aid = self.ast.arg_exprs[arg_start + j]
+                let _ = self.check_expr(aid, "")
+                j = j + 1
+            }
+            return self.fn_rets[sig_idx]
+        }
+
+        let mut i = 0
+        while i < argc {
+            let aid = self.ast.arg_exprs[arg_start + i]
+            let pt = self.fn_p_types[p_start + i]
+            let expected = if pt == "<any>" { "" } else { pt + "" }
+            let gt = self.check_expr(aid, expected + "")
+            if pt != "<any>" {
+                let unsuf = aid >= 0 && self.unsuf_exprs.contains(aid)
+                let _ = self.check_assignable(pt, gt, unsuf, "`" + label + "` argument", line, col)
+            }
+            i = i + 1
+        }
+        return self.fn_rets[sig_idx]
+    }
+
+    fn check_expr(&mut self, eid: Int64, expected: String) -> String {
+        if eid < 0 || eid >= self.ast.expr_kinds.len() {
+            return "<unknown>"
+        }
+        self.checked_exprs = self.checked_exprs + 1
+        let k = self.ast.expr_kinds[eid]
+        let line = self.ast.expr_lines[eid]
+        let col = self.ast.expr_cols[eid]
+        let exp = if expected == "" { "" } else { norm_type(expected) }
+
+        if k == EXPR_INT {
+            let suf = self.ast.expr_ops[eid]
+            if suf == "" {
+                let _ = self.unsuf_exprs.insert(eid)
+                if is_int_type(exp + "") {
+                    return exp
+                }
+                return "Int64"
+            }
+            if suf == "i8" { return "Int8" }
+            if suf == "i16" { return "Int16" }
+            if suf == "i32" { return "Int32" }
+            if suf == "i64" { return "Int64" }
+            if suf == "u8" { return "UInt8" }
+            if suf == "u16" { return "UInt16" }
+            if suf == "u32" { return "UInt32" }
+            if suf == "u64" { return "UInt64" }
+            return "Int64"
+        }
+
+        if k == EXPR_DEC {
+            self.checked_decimals = self.checked_decimals + 1
+            let raw = self.ast.expr_texts[eid]
+            if !is_valid_decimal_text(raw + "") {
+                self.err_at("E0308", "invalid or out-of-range exact Decimal literal `" + raw + "` (max 38 digits)", line, col)
+            }
+            return "Decimal"
+        }
+
+        if k == EXPR_FLOAT {
+            let suf = self.ast.expr_ops[eid]
+            if suf == "f32" {
+                return "Float32"
+            }
+            return "Float64"
+        }
+
+        if k == EXPR_STR {
+            return "String"
+        }
+
+        if k == EXPR_BOOL {
+            return "Bool"
+        }
+
+        if k == EXPR_IDENT {
+            let name = self.ast.expr_texts[eid]
+            let idx = self.lookup_local(name + "")
+            if idx >= 0 {
+                return self.var_types[idx]
+            }
+            match self.const_types.get(name + "") {
+                Some(ct) => { return ct },
+                None => {},
+            }
+            if self.fn_map.contains_key(name + "") {
+                return "<fn:" + name + ">"
+            }
+            if name == "None" {
+                return "Option<<unknown>>"
+            }
+            match self.enum_ctors.get(name + "") {
+                Some(et) => { return et },
+                None => {},
+            }
+            match self.imported_globals.get(name + "") {
+                Some(gt) => { return gt },
+                None => {},
+            }
+            if name == "Vec" || name == "Bytes" || name == "String" || name == "HashMap" || name == "HashSet" || name == "Box" || name == "Arena" || name == "Ptr" || name == "TaskGroup" || name == "Money" || name == "Rate" || name == "Decimal" || name == "Int64" || name == "RoundingMode" || name == "Error" || name == "DecimalError" {
+                return name
+            }
+            self.err_at("E0201", "undeclared identifier `" + name + "`", line, col)
+            return "<poison>"
+        }
+
+        if k == EXPR_PATH {
+            let pt = self.ast.expr_texts[eid]
+            return self.resolve_path_type(pt, line, col)
+        }
+
+        if k == EXPR_UNARY {
+            let op = self.ast.expr_ops[eid]
+            let inner_id = self.ast.expr_lhs[eid]
+            if op == "-" {
+                let it = self.check_expr(inner_id, exp + "")
+                if inner_id >= 0 && self.unsuf_exprs.contains(inner_id) {
+                    let _ = self.unsuf_exprs.insert(eid)
+                }
+                if !is_poison(it + "") && !is_int_type(it + "") && !is_decimal_type(it + "") && !is_float_type(it + "") {
+                    self.err_at("E0301", "cannot apply unary `-` to `" + it + "`", line, col)
+                }
+                return it
+            }
+            if op == "!" {
+                let it = self.check_expr(inner_id, "Bool")
+                let _ = self.check_assignable("Bool", it, false, "logical `!`", line, col)
+                return "Bool"
+            }
+            if op == "~" {
+                let it = self.check_expr(inner_id, exp + "")
+                if !is_poison(it + "") && !is_int_type(it + "") {
+                    self.err_at("E0301", "bitwise `~` requires integer operand, found `" + it + "`", line, col)
+                }
+                return it
+            }
+            if op == "&" || op == "&mut" {
+                let it = self.check_expr(inner_id, "")
+                if op == "&mut" {
+                    self.check_root_mutable(inner_id, "mutably borrow")
+                }
+                if is_poison(it + "") {
+                    return it
+                }
+                return if op == "&mut" { "&mut " + it } else { "&" + it }
+            }
+            if op == "*" {
+                let it = self.check_expr(inner_id, "")
+                if it.starts_with("Box<") {
+                    return extract_generic_inner(it, "Box<")
+                }
+                if it.starts_with("*const ") {
+                    let n = it.as_bytes().len()
+                    return norm_type(sub_str(it, 7, n))
+                }
+                if it.starts_with("*mut ") {
+                    let n = it.as_bytes().len()
+                    return norm_type(sub_str(it, 5, n))
+                }
+                return deref_ref_type(it)
+            }
+            return self.check_expr(inner_id, "")
+        }
+
+        if k == EXPR_RANGE {
+            let l_id = self.ast.expr_lhs[eid]
+            let r_id = self.ast.expr_rhs[eid]
+            let lt = self.check_expr(l_id, "Int64")
+            let rt = self.check_expr(r_id, lt + "")
+            let lu = l_id >= 0 && self.unsuf_exprs.contains(l_id)
+            let ru = r_id >= 0 && self.unsuf_exprs.contains(r_id)
+            let _ = self.check_assignable("Int64", lt, lu, "range start", line, col)
+            let _ = self.check_assignable("Int64", rt, ru, "range end", line, col)
+            return "Range<Int64>"
+        }
+
+        if k == EXPR_BINARY {
+            let op = self.ast.expr_ops[eid]
+            let l_id = self.ast.expr_lhs[eid]
+            let r_id = self.ast.expr_rhs[eid]
+
+            if op == "&&" || op == "||" {
+                let lt = self.check_expr(l_id, "Bool")
+                let rt = self.check_expr(r_id, "Bool")
+                let _ = self.check_assignable("Bool", lt, false, "logical `" + op + "`", line, col)
+                let _ = self.check_assignable("Bool", rt, false, "logical `" + op + "`", line, col)
+                return "Bool"
+            }
+
+            let lt = self.check_expr(l_id, "")
+            let l_unsuf = l_id >= 0 && self.unsuf_exprs.contains(l_id)
+            let rt = self.check_expr(r_id, if l_unsuf { "" } else { lt + "" })
+            let r_unsuf = r_id >= 0 && self.unsuf_exprs.contains(r_id)
+
+            // Unify unsuffixed integer literal only with another integer type (NEVER with Decimal/Float)
+            let mut eff_l = norm_type(lt + "")
+            let mut eff_r = norm_type(rt + "")
+            if l_unsuf && !r_unsuf && is_int_type(eff_r + "") {
+                eff_l = eff_r + ""
+            } else if r_unsuf && !l_unsuf && is_int_type(eff_l + "") {
+                eff_r = eff_l + ""
+            } else if l_unsuf && r_unsuf {
+                let _ = self.unsuf_exprs.insert(eid)
+            }
+
+            if op == "<<" || op == ">>" {
+                if !is_poison(eff_l + "") && !is_int_type(eff_l + "") {
+                    self.err_at("E0301", "bit shift `" + op + "` requires integer LHS, found `" + eff_l + "`", line, col)
+                }
+                if !is_poison(eff_r + "") && !is_int_type(eff_r + "") {
+                    self.err_at("E0301", "bit shift `" + op + "` requires integer shift amount, found `" + eff_r + "`", line, col)
+                }
+                return eff_l
+            }
+
+            // Prohibited direct `/` division on Decimal or Money (`E0305` — VELO-SPEC-004)
+            if op == "/" && (is_decimal_type(eff_l + "") || is_decimal_type(eff_r + "")) {
+                self.err_at(
+                "E0305",
+                "direct `/` division on `" + eff_l + "` is prohibited; use `.div_exact(rhs)` or `.div_round(rhs, scale, RoundingMode::...)`",
+                line,
+                col,
+                )
+                return eff_l
+            }
+
+            // Explicit currency domain mismatch (`E0306`)
+            if !is_poison(eff_l + "") && !is_poison(eff_r + "") && is_money_type(eff_l + "") && is_money_type(eff_r + "") && eff_l != eff_r {
+                self.err_at(
+                "E0306",
+                "cannot combine incompatible currencies `" + eff_l + "` and `" + eff_r + "` without explicit `Rate` conversion",
+                line,
+                col,
+                )
+                return "<poison>"
+            }
+
+            // Zero implicit conversions between differing types
+            if !is_poison(eff_l + "") && !is_poison(eff_r + "") && !types_compatible(eff_l + "", eff_r + "") {
+                if is_implicit_conversion_pair(eff_l + "", eff_r + "") {
+                    self.err_at(
+                    "E0302",
+                    "implicit numeric conversion between `" + eff_l + "` and `" + eff_r + "` for `" + op + "` is forbidden",
+                    line,
+                    col,
+                    )
+                } else {
+                    self.err_at(
+                    "E0301",
+                    "mismatched operand types `" + eff_l + "` and `" + eff_r + "` for operator `" + op + "`",
+                    line,
+                    col,
+                    )
+                }
+                return if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" { "Bool" } else { "<poison>" }
+            }
+
+            if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
+                return "Bool"
+            }
+
+            if op == "&" || op == "|" || op == "^" || op == "%" {
+                if !is_poison(eff_l + "") && !is_int_type(eff_l + "") {
+                    self.err_at("E0301", "operator `" + op + "` requires integer operands, found `" + eff_l + "`", line, col)
+                }
+            }
+
+            return eff_l
+        }
+
+        if k == EXPR_CAST {
+            let target = norm_type(self.ast.expr_texts[eid])
+            let src_id = self.ast.expr_lhs[eid]
+            let src_ty = self.check_expr(src_id, "")
+            if !is_poison(src_ty + "") && !is_poison(target + "") && src_ty != target {
+                let ok = (is_int_type(src_ty + "") && is_int_type(target + "")) || (is_int_type(src_ty + "") && target == "Decimal") || (is_float_type(src_ty + "") && is_float_type(target + ""))
+                if !ok {
+                    self.err_at("E0302", "explicit cast `as " + target + "` from `" + src_ty + "` is not permitted", line, col)
+                }
+            }
+            return target
+        }
+
+        if k == EXPR_TRY {
+            let inner_id = self.ast.expr_lhs[eid]
+            let it = self.check_expr(inner_id, "")
+            if !self.current_ret.starts_with("Result<") && !is_poison(self.current_ret + "") {
+                self.err_at("E0304", "`?` operator can only be used inside a function returning `Result<T, E>`", line, col)
+            }
+            if is_poison(it + "") {
+                return "<unknown>"
+            }
+            if !it.starts_with("Result<") {
+                self.err_at("E0301", "`?` operator requires `Result<T, E>`, found `" + it + "`", line, col)
+                return "<poison>"
+            }
+            let ok_ty = unwrap_result_ok(it)
+            if ok_ty == "" { return "<unknown>" } else { return ok_ty }
+        }
+
+        if k == EXPR_CALL {
+            let callee_id = self.ast.expr_lhs[eid]
+            let argc = self.ast.expr_rhs[eid]
+            let arg_start = self.ast.expr_extra[eid]
+            let callee_ty = self.check_expr(callee_id, "")
+
+            if callee_ty.starts_with("<ctor:") && callee_ty.ends_with(">") {
+                let n = callee_ty.as_bytes().len()
+                let built = sub_str(callee_ty, 6, n - 1)
+                let mut i = 0
+                while i < argc {
+                    let aid = self.ast.arg_exprs[arg_start + i]
+                    let _ = self.check_expr(aid, "")
+                    i = i + 1
+                }
+                return built
+            }
+
+            if callee_id >= 0 && self.ast.expr_kinds[callee_id] == EXPR_IDENT {
+                let fname = self.ast.expr_texts[callee_id]
+                if fname == "Ok" {
+                    let exp_ok = if exp.starts_with("Result<") { unwrap_result_ok(exp + "") } else { "" }
+                    if argc == 1 {
+                        let a0 = self.ast.arg_exprs[arg_start]
+                        let got = self.check_expr(a0, exp_ok + "")
+                        let err_part = if exp.starts_with("Result<") { unwrap_result_err(exp + "") } else { "<unknown>" }
+                        return "Result<" + got + ", " + err_part + ">"
+                    }
+                    self.err_at("E0303", "`Ok` expects 1 argument, found " + int_to_str(argc), line, col)
+                    return if exp.starts_with("Result<") { exp } else { "Result<<unknown>, <unknown>>" }
+                }
+                if fname == "Err" {
+                    let exp_err = if exp.starts_with("Result<") { unwrap_result_err(exp + "") } else { "" }
+                    if argc == 1 {
+                        let a0 = self.ast.arg_exprs[arg_start]
+                        let got = self.check_expr(a0, exp_err + "")
+                        let ok_part = if exp.starts_with("Result<") { unwrap_result_ok(exp + "") } else { "<unknown>" }
+                        return "Result<" + ok_part + ", " + got + ">"
+                    }
+                    self.err_at("E0303", "`Err` expects 1 argument, found " + int_to_str(argc), line, col)
+                    return if exp.starts_with("Result<") { exp } else { "Result<<unknown>, <unknown>>" }
+                }
+                if fname == "Some" {
+                    if argc == 1 {
+                        let a0 = self.ast.arg_exprs[arg_start]
+                        let got = self.check_expr(a0, unwrap_option_inner(exp + ""))
+                        return "Option<" + got + ">"
+                    }
+                    self.err_at("E0303", "`Some` expects 1 argument, found " + int_to_str(argc), line, col)
+                    return "Option<<unknown>>"
+                }
+                match self.fn_map.get(fname + "") {
+                    Some(sig_idx) => { return self.check_fn_call_args(sig_idx, arg_start, argc, fname, line, col) },
+                    None => {},
+                }
+            }
+
+            if callee_ty.starts_with("<fn:") && callee_ty.ends_with(">") {
+                let n = callee_ty.as_bytes().len()
+                let fkey = sub_str(callee_ty + "", 4, n - 1)
+                match self.fn_map.get(fkey + "") {
+                    Some(sig_idx) => { return self.check_fn_call_args(sig_idx, arg_start, argc, fkey, line, col) },
+                    None => {},
+                }
+            }
+
+            let mut j = 0
+            while j < argc {
+                let aid = self.ast.arg_exprs[arg_start + j]
+                let _ = self.check_expr(aid, "")
+                j = j + 1
+            }
+            if callee_ty.starts_with("fn(") {
+                let arrow_pos = callee_ty.as_bytes().len()
+                let _ = arrow_pos
+                return "<unknown>"
+            }
+            return "<unknown>"
+        }
+
+        if k == EXPR_METHOD {
+            let mname = self.ast.expr_texts[eid]
+            let recv_id = self.ast.expr_lhs[eid]
+            let argc = self.ast.expr_rhs[eid]
+            let arg_start = self.ast.expr_extra[eid]
+            let recv_ty = self.check_expr(recv_id, "")
+            let base_ty = deref_ref_type(recv_ty + "")
+
+            // Mutating receiver methods require `let mut`
+            if mname == "push" || mname == "pop" || mname == "insert" || mname == "remove" || mname == "swap" || mname == "reset" || mname == "reset_zeroize" || mname == "as_mut_slice" || mname == "slice_mut" || mname == "set" || mname == "as_mut" {
+                self.check_root_mutable(recv_id, "call mutating method `" + mname + "` on")
+            }
+
+            // Check registered impl methods on `strip_type_args(base_ty)::mname`
+            let owner_key = strip_type_args(base_ty + "") + "::" + mname
+            match self.fn_map.get(owner_key) {
+                Some(sig_idx) => { return self.check_fn_call_args(sig_idx, arg_start, argc, owner_key, line, col) },
+                None => {},
+            }
+
+            // Built-in core type methods (Decimal, Money, Int*, Vec, Slice, String, Option, Result, Arena)
+            if base_ty == "Decimal" {
+                if mname == "div_exact" {
+                    if argc != 1 {
+                        self.err_at("E0303", "`.div_exact(rhs)` expects 1 argument, found " + int_to_str(argc), line, col)
+                    } else {
+                        let a0 = self.ast.arg_exprs[arg_start]
+                        let t0 = self.check_expr(a0, "Decimal")
+                        let u0 = a0 >= 0 && self.unsuf_exprs.contains(a0)
+                        let _ = self.check_assignable("Decimal", t0, u0, "Decimal::div_exact divisor", line, col)
+                        return "Result<Decimal, DecimalError>"
+                    }
+                }
+                if mname == "div_round" {
+                    if argc != 3 {
+                        self.err_at("E0303", "`.div_round(rhs, scale, mode)` expects 3 arguments, found " + int_to_str(argc), line, col)
+                    } else {
+                        let a0 = self.ast.arg_exprs[arg_start]
+                        let a1 = self.ast.arg_exprs[arg_start + 1]
+                        let a2 = self.ast.arg_exprs[arg_start + 2]
+                        let t0 = self.check_expr(a0, "Decimal")
+                        let t1 = self.check_expr(a1, "Int64")
+                        let t2 = self.check_expr(a2, "RoundingMode")
+                        let u0 = a0 >= 0 && self.unsuf_exprs.contains(a0)
+                        let u1 = a1 >= 0 && self.unsuf_exprs.contains(a1)
+                        let _ = self.check_assignable("Decimal", t0, u0, "Decimal::div_round divisor", line, col)
+                        let _ = self.check_assignable("Int64", t1, u1, "Decimal::div_round scale", line, col)
+                        let _ = self.check_assignable("RoundingMode", t2, false, "Decimal::div_round mode", line, col)
+                        return "Result<Decimal, DecimalError>"
+                    }
+                }
+                if mname == "round" {
+                    if argc != 2 {
+                        self.err_at("E0303", "`.round(scale, mode)` expects 2 arguments", line, col)
+                    } else {
+                        let a0 = self.ast.arg_exprs[arg_start]
+                        let a1 = self.ast.arg_exprs[arg_start + 1]
+                        let t0 = self.check_expr(a0, "Int64")
+                        let t1 = self.check_expr(a1, "RoundingMode")
+                        let u0 = a0 >= 0 && self.unsuf_exprs.contains(a0)
+                        let _ = self.check_assignable("Int64", t0, u0, "Decimal::round scale", line, col)
+                        let _ = self.check_assignable("RoundingMode", t1, false, "Decimal::round mode", line, col)
+                        return "Result<Decimal, DecimalError>"
+                    }
+                }
+            }
+
+            let mut j = 0
+            while j < argc {
+                let aid = self.ast.arg_exprs[arg_start + j]
+                let _ = self.check_expr(aid, "")
+                j = j + 1
+            }
+
+            if mname == "unwrap" {
+                if base_ty.starts_with("Result<") {
+                    let ok = unwrap_result_ok(base_ty)
+                    if ok == "" { return "<unknown>" } else { return ok }
+                }
+                if base_ty.starts_with("Option<") {
+                    let inn = unwrap_option_inner(base_ty)
+                    if inn == "" { return "<unknown>" } else { return inn }
+                }
+            }
+            if mname == "unwrap_or" {
+                if base_ty.starts_with("Result<") { return unwrap_result_ok(base_ty) }
+                if base_ty.starts_with("Option<") { return unwrap_option_inner(base_ty) }
+            }
+            if mname == "is_ok" || mname == "is_err" || mname == "is_some" || mname == "is_none" || mname == "is_empty" || mname == "contains" || mname == "contains_key" || mname == "starts_with" || mname == "ends_with" || mname == "insert" || mname == "is_cancelled" {
+                return "Bool"
+            }
+            if mname == "len" || mname == "code" || mname == "capacity" || mname == "used" || mname == "remaining" {
+                return "Int64"
+            }
+            if mname == "trim" || mname == "to_upper" || mname == "to_lower" {
+                return "String"
+            }
+            if mname == "as_bytes" || mname == "as_slice" {
+                if base_ty == "String" || base_ty == "Vec<UInt8>" || base_ty == "&mut [UInt8]" {
+                    return if mname == "as_bytes" { "Vec<UInt8>" } else { "&[UInt8]" }
+                }
+                if base_ty.starts_with("Vec<") {
+                    return "&[" + extract_generic_inner(base_ty, "Vec<") + "]"
+                }
+            }
+            if mname == "as_mut_slice" && base_ty.starts_with("Vec<") {
+                return "&mut [" + extract_generic_inner(base_ty, "Vec<") + "]"
+            }
+            if mname == "wrapping_to_u8" { return "UInt8" }
+            if mname == "wrapping_to_u16" { return "UInt16" }
+            if mname == "wrapping_to_u32" { return "UInt32" }
+            if mname == "wrapping_to_u64" { return "UInt64" }
+            if mname == "wrapping_to_i8" { return "Int8" }
+            if mname == "wrapping_to_i16" { return "Int16" }
+            if mname == "wrapping_to_i32" { return "Int32" }
+            if mname == "wrapping_to_i64" { return "Int64" }
+            if base_ty.starts_with("HashMap<") && (mname == "get" || mname == "remove") {
+                let inn = extract_generic_inner(base_ty + "", "HashMap<")
+                let parts = split_top_level_comma(inn)
+                if parts.len() >= 2 {
+                    return "Option<" + parts[1] + ">"
+                }
+            }
+            if base_ty == "Arena" && mname == "alloc_bytes" {
+                return "Result<&mut [UInt8], Error>"
+            }
+            return "<unknown>"
+        }
+
+        if k == EXPR_FIELD {
+            let fname = self.ast.expr_texts[eid]
+            let recv_id = self.ast.expr_lhs[eid]
+            let recv_ty = self.check_expr(recv_id, "")
+            let base_ty = strip_type_args(deref_ref_type(recv_ty))
+            if base_ty != "" {
+                match self.struct_fields.get(base_ty + "." + fname) {
+                    Some(ft) => { return ft },
+                    None => {},
+                }
+            }
+            return "<unknown>"
+        }
+
+        if k == EXPR_TUPLE_INDEX {
+            let lhs = self.ast.expr_lhs[eid]
+            let recv_ty = self.check_expr(lhs, "")
+            let _ = recv_ty
+            return "<unknown>"
+        }
+
+        if k == EXPR_INDEX {
+            let lhs = self.ast.expr_lhs[eid]
+            let recv_ty = self.check_expr(lhs, "")
+            let idx_id = self.ast.expr_rhs[eid]
+            let idx_ty = self.check_expr(idx_id, "")
+            let base = deref_ref_type(recv_ty)
+            if base.starts_with("HashMap<") {
+                let parts = split_top_level_comma(extract_generic_inner(base, "HashMap<"))
+                if parts.len() >= 2 {
+                    return parts[1]
+                }
+                return "<unknown>"
+            }
+            let iu = idx_id >= 0 && self.unsuf_exprs.contains(idx_id)
+            let _ = self.check_assignable("Int64", idx_ty, iu, "index", line, col)
+            if base.starts_with("Vec<") {
+                return extract_generic_inner(base, "Vec<")
+            }
+            let sl = extract_slice_elem(base)
+            if sl != "" {
+                return sl
+            }
+            return "<unknown>"
+        }
+
+        if k == EXPR_SLICE {
+            let lhs = self.ast.expr_lhs[eid]
+            let rhs = self.ast.expr_rhs[eid]
+            let recv_ty = self.check_expr(lhs, "")
+            let _ = self.check_expr(rhs, "")
+            let base = deref_ref_type(recv_ty)
+            if base == "String" {
+                return "String"
+            }
+            if base.starts_with("Vec<") {
+                return "&[" + extract_generic_inner(base, "Vec<") + "]"
+            }
+            return base
+        }
+
+        if k == EXPR_ARRAY {
+            let argc = self.ast.expr_rhs[eid]
+            let arg_start = self.ast.expr_extra[eid]
+            let exp_elem = if exp.starts_with("Vec<") { extract_generic_inner(exp, "Vec<") } else { "" }
+            let mut elem_ty = exp_elem + ""
+            let mut i = 0
+            while i < argc {
+                let aid = self.ast.arg_exprs[arg_start + i]
+                let et = self.check_expr(aid, exp_elem + "")
+                if elem_ty == "" && !is_poison(et + "") {
+                    elem_ty = et
+                }
+                i = i + 1
+            }
+            if elem_ty == "" {
+                elem_ty = "<unknown>"
+            }
+            return "Vec<" + elem_ty + ">"
+        }
+
+        if k == EXPR_TUPLE {
+            let argc = self.ast.expr_rhs[eid]
+            let arg_start = self.ast.expr_extra[eid]
+            if argc == 0 {
+                return "Unit"
+            }
+            let mut out = "("
+            let mut i = 0
+            while i < argc {
+                if i > 0 {
+                    out = out + ", "
+                }
+                let aid = self.ast.arg_exprs[arg_start + i]
+                out = out + self.check_expr(aid, "")
+                i = i + 1
+            }
+            return out + ")"
+        }
+
+        if k == EXPR_STRUCT_LIT {
+            let sname = self.ast.expr_texts[eid]
+            let f_cnt = self.ast.expr_lhs[eid]
+            let f_start = self.ast.expr_extra[eid]
+            let mut i = 0
+            while i < f_cnt {
+                let aid = self.ast.arg_exprs[f_start + i]
+                let _ = self.check_expr(aid, "")
+                i = i + 1
+            }
+            if sname == "Self" && self.current_self != "" {
+                return self.current_self
+            }
+            return sname
+        }
+
+        if k == EXPR_IF {
+            let cond_id = self.ast.expr_lhs[eid]
+            let then_blk = self.ast.expr_rhs[eid]
+            let else_id = self.ast.expr_extra[eid]
+            let else_kind = self.ast.expr_ops[eid]
+            let cty = self.check_expr(cond_id, "Bool")
+            let _ = self.check_assignable("Bool", cty, false, "`if` condition", line, col)
+            if else_id < 0 {
+                self.check_block(then_blk)
+                return if exp != "" && exp != "Unit" { exp } else { "Unit" }
+            }
+            let then_ty = self.check_block_val(then_blk, exp + "")
+            let else_ty = if else_kind == "else_if" {
+                self.check_expr(else_id, exp + "")
+            } else {
+                self.check_block_val(else_id, exp + "")
+            }
+            if exp != "" && exp != "Unit" {
+                return exp
+            }
+            if !is_poison(then_ty + "") && then_ty != "Unit" {
+                return then_ty
+            }
+            if !is_poison(else_ty + "") && else_ty != "Unit" {
+                return else_ty
+            }
+            return "Unit"
+        }
+
+        if k == EXPR_MATCH {
+            let scr_id = self.ast.expr_lhs[eid]
+            let arm_cnt = self.ast.expr_rhs[eid]
+            let arm_start = self.ast.expr_extra[eid]
+            let scr_ty = self.check_expr(scr_id, "")
+            let mut arm_ty = ""
+            let mut i = 0
+            while i < arm_cnt {
+                let slot = arm_start + i
+                self.push_scope()
+                let nb = self.ast.arm_bind_arms.len()
+                let mut bi = 0
+                while bi < nb {
+                    if self.ast.arm_bind_arms[bi] == slot {
+                        let bname = self.ast.arm_bind_names[bi]
+                        let bctor = self.ast.arm_bind_ctors[bi]
+                        let mut bty = "<unknown>"
+                        if bctor == "Ok" && scr_ty.starts_with("Result<") {
+                            bty = unwrap_result_ok(scr_ty + "")
+                        } else if bctor == "Err" && scr_ty.starts_with("Result<") {
+                            bty = unwrap_result_err(scr_ty + "")
+                        } else if bctor == "Some" && scr_ty.starts_with("Option<") {
+                            bty = unwrap_option_inner(scr_ty + "")
+                        } else if bctor == "" {
+                            bty = scr_ty + ""
+                        }
+                        self.bind_var(bname, bty, false)
+                    }
+                    bi = bi + 1
+                }
+                let encoded = self.ast.arg_exprs[slot]
+                if encoded < 0 {
+                    let blk_id = 0 - encoded - 1
+                    let at = self.check_block_val(blk_id, exp + "")
+                    if arm_ty == "" && !is_poison(at + "") && at != "Unit" {
+                        arm_ty = at
+                    }
+                } else {
+                    let at = self.check_expr(encoded, exp + "")
+                    if arm_ty == "" && !is_poison(at + "") {
+                        arm_ty = at
+                    }
+                }
+                self.pop_scope()
+                i = i + 1
+            }
+            return if arm_ty != "" { arm_ty } else { "<unknown>" }
+        }
+
+        if k == EXPR_CLOSURE {
+            let p_start = self.ast.expr_lhs[eid]
+            let p_cnt = self.ast.expr_rhs[eid]
+            let body_id = self.ast.expr_extra[eid]
+            let is_block = self.ast.expr_ops[eid] == "block"
+            let saved_ret = self.current_ret + ""
+            let saved_effs = self.current_effs + ""
+            let ann_ret = norm_type(self.ast.expr_texts[eid])
+            if ann_ret != "" && self.ast.expr_texts[eid] != "" {
+                self.current_ret = ann_ret
+            } else {
+                self.current_ret = "<unknown>"
+            }
+            self.current_effs = ""
+            self.push_scope()
+            let mut i = 0
+            while i < p_cnt {
+                let pname = self.ast.closure_param_names[p_start + i]
+                let pty = self.ast.closure_param_types[p_start + i]
+                if pname != "_" {
+                    self.bind_var(pname, if pty == "" { "<unknown>" } else { pty }, false)
+                }
+                i = i + 1
+            }
+            if is_block {
+                self.check_block(body_id)
+            } else {
+                let _ = self.check_expr(body_id, "")
+            }
+            self.pop_scope()
+            self.current_ret = saved_ret
+            self.current_effs = saved_effs
+            return "fn(...)"
+        }
+
+        if k == EXPR_UNSAFE {
+            self.check_effect_required("sys.unsafe", "`unsafe` expression", line, col)
+            let blk = self.ast.expr_lhs[eid]
+            self.check_block(blk)
+            return "<unknown>"
+        }
+
+        if k == EXPR_BLOCK {
+            let blk = self.ast.expr_lhs[eid]
+            return self.check_block_val(blk, exp + "")
+        }
+
+        return "<unknown>"
+    }
+
+    // =========================================================================
+    // Top-Level Driver
+    // =========================================================================
+
+    fn run_all(&mut self) -> Unit {
+        self.seed_core_types()
+        self.register_own_ast_symbols()
+        self.process_root_imports()
+
+        let n = self.ast.item_kinds.len()
+        let mut i = 0
+        while i < n {
+            let k = self.ast.item_kinds[i]
+            if k == ITEM_CONST {
+                let cname = self.ast.item_names[i]
+                let cty = norm_type(self.ast.item_ret_types[i])
+                let val_id = self.ast.item_bodies[i]
+                let il = self.ast.item_lines[i]
+                let ic = self.ast.item_cols[i]
+                let got = self.check_expr(val_id, cty + "")
+                let unsuf = val_id >= 0 && self.unsuf_exprs.contains(val_id)
+                let _ = self.check_assignable(cty, got, unsuf, "const `" + cname + "`", il, ic)
+            } else if k == ITEM_FUNCTION {
+                let body_id = self.ast.item_bodies[i]
+                if body_id >= 0 {
+                    self.checked_functions = self.checked_functions + 1
+                    self.current_ret = norm_type(self.ast.item_ret_types[i])
+                    self.current_effs = self.ast.item_effects[i]
+                    self.current_self = extract_impl_owner(self.ast.item_extra[i])
+                    self.push_scope()
+                    let np = self.ast.param_item_ids.len()
+                    let mut pi = 0
+                    while pi < np {
+                        if self.ast.param_item_ids[pi] == i {
+                            let pname = self.ast.param_names[pi]
+                            let mut pty = norm_type(self.ast.param_types[pi])
+                            if self.current_self != "" {
+                                if pty == "Self" {
+                                    pty = self.current_self + ""
+                                } else if pty == "&Self" {
+                                    pty = "&" + self.current_self
+                                } else if pty == "&mut Self" {
+                                    pty = "&mut " + self.current_self
+                                }
+                            }
+                            if pname != "_" {
+                                self.bind_var(pname, pty, false)
+                            }
+                        }
+                        pi = pi + 1
+                    }
+                    self.check_block(body_id)
+                    self.pop_scope()
+                    self.current_self = ""
+                }
+            }
+            i = i + 1
+        }
+    }
+}
+
+/// Checks an `Ast` (plus optional pre-loaded local imported `Ast`s) and emits deterministic diagnostics.
+pub fn check_ast_with_deps(
+main_ast: Ast,
+parse_diags: DiagBag,
+dep_asts: &[Ast],
+deny_unused_result: Bool,
+) -> CheckOutput {
+    let mut checker = Checker::new(main_ast, parse_diags, deny_unused_result)
+    for dep in dep_asts {
+        checker.register_ast_symbols(&dep, true)
+    }
+    checker.run_all()
+    return CheckOutput {
+        diags: checker.diags,
+        checked_functions: checker.checked_functions,
+        checked_exprs: checker.checked_exprs,
+        checked_decimals: checker.checked_decimals,
+    }
+}

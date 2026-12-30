@@ -1,0 +1,152 @@
+// VELO v0.5.0 Flagship Example (`VELO-SPEC-028`, M25):
+// Post-Quantum Financial Settlement Vault in 100% Pure VELO:
+// - Exact 128-bit base-10 financial settlement (`Decimal`, `Money<USD>`, `HALF_EVEN`)
+// - NIST FIPS 204 `ML-DSA-65` signature over settlement record (`ctx = "velo-vault-v1"`)
+// - NIST FIPS 203 `ML-KEM-768` + RFC 8439 `ChaCha20-Poly1305` sealed envelope (`VPQ\x01`)
+// - Default-Deny disk persistence (`std::fs` + `--allow-fs`) & `std::sha3` integrity check
+// - Volatile `zeroize` secret cleanup across all private keys.
+
+import std::sha3 { sha3_256_hex }
+import std::fs { write_bytes, read_bytes }
+import std::env { args }
+import std::crypto { zeroize }
+import std::crypto::pqc { ml_kem_768_keygen_derand, ml_kem_768_keygen, pqc_seal_derand, pqc_seal, pqc_open }
+import std::crypto::pqc_dsa {
+    ml_dsa_65_keygen_derand,
+    ml_dsa_65_keygen,
+    ml_dsa_65_sign_deterministic,
+    ml_dsa_65_sign,
+    ml_dsa_65_verify,
+}
+
+fn seq_bytes(start: Int64, len: Int64) -> Bytes {
+    let mut out = Bytes::new()
+    let mut i = 0
+    while i < len {
+        out.push(UInt8::try_from_i64(start + i).unwrap())
+        i = i + 1
+    }
+    return out
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, fs, env.read, crypto.random] {
+    // 1. Exact 128-bit base-10 settlement calculation (zero Float64)
+    let unit_price = 1249.95
+    let qty = 17.0
+    let subtotal = unit_price * qty
+    assert(subtotal == 21249.15)
+
+    let fee_rate = 0.0175
+    let fee = (subtotal * fee_rate).round(2, RoundingMode::HALF_EVEN).unwrap()
+    assert(fee == 371.86)
+
+    let total_dec = (subtotal + fee).round(2, RoundingMode::HALF_EVEN).unwrap()
+    let total_usd = Money::<USD>::new(total_dec)
+    assert(total_usd.amount() == 21621.01)
+
+    let installment = total_dec.div_round(3.0, 2, RoundingMode::HALF_EVEN).unwrap()
+    assert(installment == 7207.00)
+
+    let record_str = "SETTLE|USD|21621.01|INST=7207.00"
+    let record = record_str.as_bytes()
+    let ctx = "velo-vault-v1".as_bytes()
+    let aad = "vault-batch-2026-q4".as_bytes()
+
+    // 2. Acquire keys: live OS/WASI CSPRNG when `--allow-random` is granted,
+    //    deterministic KAT seeds otherwise (Default-Deny safe).
+    let mut live_mode = false
+    let mut kem_kp = match ml_kem_768_keygen() {
+        Ok(kp) => {
+            live_mode = true
+            kp
+        }
+        Err(_) => {
+            let d = seq_bytes(0, 32)
+            let z = seq_bytes(32, 32)
+            ml_kem_768_keygen_derand(d.as_slice(), z.as_slice())?
+        }
+    }
+    let mut dsa_kp = if live_mode {
+        ml_dsa_65_keygen()?
+    } else {
+        let xi = seq_bytes(0, 32)
+        ml_dsa_65_keygen_derand(xi.as_slice())?
+    }
+
+    // 3. Sign settlement record with ML-DSA-65 (FIPS 204)
+    let sig = if live_mode {
+        ml_dsa_65_sign(dsa_kp.sk.as_slice(), record.as_slice(), ctx.as_slice())?
+    } else {
+        ml_dsa_65_sign_deterministic(dsa_kp.sk.as_slice(), record.as_slice(), ctx.as_slice())?
+    }
+    assert(sig.len() == 3309)
+
+    // Bundle (sig || record) and seal inside VPQ\x01 envelope (ML-KEM-768 + ChaCha20-Poly1305)
+    let mut bundle = Bytes::new()
+    let mut si = 0
+    while si < sig.len() {
+        bundle.push(sig[si])
+        si = si + 1
+    }
+    let mut ri = 0
+    while ri < record.len() {
+        bundle.push(record[ri])
+        ri = ri + 1
+    }
+
+    let envelope = if live_mode {
+        pqc_seal(kem_kp.ek.as_slice(), bundle.as_slice(), aad.as_slice())?
+    } else {
+        let m = seq_bytes(64, 32)
+        pqc_seal_derand(kem_kp.ek.as_slice(), bundle.as_slice(), aad.as_slice(), m.as_slice())?
+    }
+    let env_digest = sha3_256_hex(envelope.as_slice())
+
+    // 4. Optional Default-Deny disk persistence (`--allow-fs <dir> -- <vault_file>`)
+    let argv = match args() {
+        Ok(a) => a,
+        Err(_) => Vec::<String>::new(),
+    }
+    let stored_envelope = if argv.len() >= 1 {
+        write_bytes(argv[0], envelope.as_slice())?
+        let reloaded = read_bytes(argv[0])?
+        assert(sha3_256_hex(reloaded.as_slice()) == env_digest)
+        reloaded
+    } else {
+        envelope
+    }
+
+    // 5. Open sealed envelope, verify ML-DSA-65 signature, and confirm exact decimal amount
+    let opened = pqc_open(kem_kp.dk.as_slice(), stored_envelope.as_slice(), aad.as_slice())?
+    assert(opened.len() == 3309 + record.len())
+
+    let mut extracted_sig = Bytes::new()
+    let mut ei = 0
+    while ei < 3309 {
+        extracted_sig.push(opened[ei])
+        ei = ei + 1
+    }
+    let mut extracted_rec = Bytes::new()
+    let mut rj = 3309
+    while rj < opened.len() {
+        extracted_rec.push(opened[rj])
+        rj = rj + 1
+    }
+
+    assert(ml_dsa_65_verify(dsa_kp.pk.as_slice(), extracted_rec.as_slice(), extracted_sig.as_slice(), ctx.as_slice())?)
+    let verified_text = String::from_utf8(extracted_rec)?
+    assert(verified_text == record_str)
+
+    // 6. Volatile secret cleanup
+    zeroize(kem_kp.dk.as_mut_slice())
+    zeroize(dsa_kp.sk.as_mut_slice())
+
+    print(total_usd.amount())
+    print(verified_text)
+    if live_mode {
+        print("vault_live_pqc_ok")
+    } else {
+        print("vault_deterministic_pqc_ok")
+    }
+    return Ok(())
+}

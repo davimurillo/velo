@@ -110,6 +110,7 @@ impl CodegenBackend for WasmWasiBackend {
                             fn_table_slots.insert(*target, slot);
                         }
                         InstKind::CallIndirect { callee, .. } => {
+                            wasm.require_indirect_table();
                             if let Some((params, ret_ty)) =
                                 val_tys.get(callee).and_then(peel_fn_sig)
                             {

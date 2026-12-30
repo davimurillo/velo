@@ -1,0 +1,69 @@
+// VELO M24 Reference Example (`VELO-SPEC-027`):
+// Pure-VELO Post-Quantum Digital Signatures — NIST FIPS 204 `ML-DSA-65`:
+// - Key sizes: pk = 1,952 B, sk = 4,032 B, signature = 3,309 B
+// - Bit-for-bit cross-verified against OpenSSL 3.6.2 `ML-DSA-65` (with domain context)
+// - Live OS/WASI CSPRNG hedged signing under `--allow-random` (Default-Deny safe).
+
+import std::hash { bytes_to_hex, sha256_bytes }
+import std::crypto { zeroize }
+import std::crypto::pqc_dsa {
+    ml_dsa_65_keygen_derand,
+    ml_dsa_65_sign_deterministic,
+    ml_dsa_65_verify,
+    ml_dsa_65_keygen,
+    ml_dsa_65_sign,
+}
+
+fn seq_bytes(start: Int64, len: Int64) -> Bytes {
+    let mut out = Bytes::new()
+    let mut i = 0
+    while i < len {
+        out.push(UInt8::try_from_i64(start + i).unwrap())
+        i = i + 1
+    }
+    return out
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
+    // 1. Official NIST FIPS 204 / OpenSSL 3.6.2 ML-DSA-65 Deterministic KAT
+    let xi = seq_bytes(0, 32)
+    let msg = "VELO|PAY|USD|999999.95|POST-QUANTUM-SIGNED".as_bytes()
+    let ctx = "velo-tx-v1".as_bytes()
+
+    let kp = ml_dsa_65_keygen_derand(xi.as_slice())?
+    assert(kp.pk.len() == 1952)
+    assert(kp.sk.len() == 4032)
+    let pk_sha = sha256_bytes(kp.pk.as_slice())
+    let sk_sha = sha256_bytes(kp.sk.as_slice())
+    assert(bytes_to_hex(pk_sha.as_slice()) == "d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9")
+    assert(bytes_to_hex(sk_sha.as_slice()) == "9f1e24f47795fe50040384e3d6183988047170fa2d866406b70fe0a3f8216063")
+
+    let sig = ml_dsa_65_sign_deterministic(kp.sk.as_slice(), msg.as_slice(), ctx.as_slice())?
+    assert(sig.len() == 3309)
+    let sig_sha = sha256_bytes(sig.as_slice())
+    assert(bytes_to_hex(sig_sha.as_slice()) == "abccd5109e39927fed8cf49eeb5238b21b5df9efe765713ce480e38d788eecea")
+
+    assert(ml_dsa_65_verify(kp.pk.as_slice(), msg.as_slice(), sig.as_slice(), ctx.as_slice())?)
+
+    // Tampered context must fail verification (`Ok(false)`)
+    let wrong_ctx = "velo-tx-v2".as_bytes()
+    assert(!ml_dsa_65_verify(kp.pk.as_slice(), msg.as_slice(), sig.as_slice(), wrong_ctx.as_slice())?)
+    print(bytes_to_hex(sig_sha.as_slice()))
+
+    // 2. Live OS/WASI CSPRNG keygen + hedged ML-DSA-65 signing (`--allow-random`)
+    match ml_dsa_65_keygen() {
+        Ok(live_kp) => {
+            let mut kp_mut = live_kp
+            let live_sig = ml_dsa_65_sign(kp_mut.sk.as_slice(), msg.as_slice(), ctx.as_slice())?
+            assert(ml_dsa_65_verify(kp_mut.pk.as_slice(), msg.as_slice(), live_sig.as_slice(), ctx.as_slice())?)
+            zeroize(kp_mut.sk.as_mut_slice())
+            print("live_ml_dsa_65_ok")
+        }
+        Err(err) => {
+            assert(err.code() == 14)
+            print("csprng_default_deny_ok")
+        }
+    }
+
+    return Ok(())
+}

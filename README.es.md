@@ -2,17 +2,24 @@
   <img src="docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="280" />
 </p>
 
-# VELO — Lenguaje de Programación Universal
+# VELO — Lenguaje Versátil de Ingeniería y Operaciones (*Versatile Engineering Language & Operations*)
 
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
-> **Estado:** `v0.4.0` Publicado · `v0.5.0-dev` Activo (Hitos `M0–M22` `VERIFIED`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Estado:** `v0.6.0` Publicado (Hitos `M0–M29` `VERIFIED`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
-**VELO** es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_4`).
+**VELO** (*Versatile Engineering Language & Operations* — **Lenguaje Versátil de Ingeniería y Operaciones**) es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_4`).
+
+### Significado y Propósito de VELO
+
+- **V — Versatile (*Versátil*):** adaptable a múltiples plataformas, industrias y aplicaciones (verificado hoy mediante doble backend oficial **WebAssembly/WASI** y **LLVM Nativo**, perfiles progresivos `easy`/`pro`/`systems` e interoperabilidad con C/TypeScript/WASM; diseñado para escalar hacia entornos móviles, embebidos y *bare-metal*).
+- **E — Engineering (*Ingeniería*):** precisión, rendimiento nativo, rigor arquitectónico y control explícito (`Decimal` exacto de 128 bits en base 10, cero conversiones implícitas, *ownership* y *borrowing* CFG+NLL sin GC obligatorio, efectos *Default Deny*, perfil `VELO SYSTEMS` con `unsafe`/punteros crudos/`Arena`, cero dependencias Rust de terceros en el compilador y especificaciones formales auditadas).
+- **L — Language (*Lenguaje*):** un lenguaje de programación independiente, con sintaxis, gramática formal, compilador multipaso, `VELO IR`, runtime modular con ABI versionada (`VELO_ABI_V0_4`), biblioteca estándar en VELO puro (`14` módulos `std::*`), toolchain completo (`velo`, `velo lsp`, `velo test` v2, VPM) y compilador *self-hosting* en marcha (`veloc/` Etapa 1 escrito 100% en VELO).
+- **O — Operations (*Operaciones*):** diseñado para operaciones críticas, automatización, sistemas empresariales, financieros, industriales y distribuidos (base verificada hoy: contabilidad y tipos monetarios exactos, concurrencia estructurada `fail_fast` con limpieza obligatoria, sandbox *Default Deny* por capacidades, criptografía poscuántica en VELO puro interoperable con OpenSSL 3.6.2 y pruebas reproducibles con mocks deterministas; los motores especializados de red, bases de datos, sistemas distribuidos y automatización industrial se construirán sobre este núcleo).
 
 ---
 
-## Capacidades Verificadas (`v0.4.0`)
+## Capacidades Verificadas (`v0.6.0`)
 
 - **Motor Decimal Financiero Nativo (`#![no_std]`, cero `Float64`):**
   - Literales decimales exactos por defecto (`0.1 + 0.2 == 0.3` en compilación y ejecución).
@@ -23,7 +30,7 @@
 - **Módulos Multi-Archivo, Biblioteca Estándar y VPM Reproducible (`M9`):**
   - Sintaxis explícita `import` (selectiva `import std::math { abs_dec }`, calificada `import billing::tax` y con alias `import std::finance as fin`).
   - Detección estática de módulos faltantes (`E0204`), ciclos de importación (`E0205`) y visibilidad estricta `pub` (`E0206`).
-  - `standard_library/core` escrito en VELO puro: [`std::math`](standard_library/core/math.velo), [`std::finance`](standard_library/core/finance.velo), [`std::text`](standard_library/core/text.velo), [`std::hash`](standard_library/core/hash.velo) (SHA-256 FIPS 180-4), [`std::sha3`](standard_library/core/sha3.velo) (SHA-3 y SHAKE FIPS 202), [`std::fs`](standard_library/core/fs.velo), [`std::io`](standard_library/core/io.velo), [`std::env`](standard_library/core/env.velo), [`std::process`](standard_library/core/process.velo), [`std::crypto`](standard_library/core/crypto.velo) y [`std::crypto::pqc`](standard_library/core/pqc.velo) (`ML-KEM-768` FIPS 203).
+  - `standard_library/core` escrito en VELO puro (`14` módulos): [`std::math`](standard_library/core/math.velo), [`std::finance`](standard_library/core/finance.velo), [`std::text`](standard_library/core/text.velo), [`std::hash`](standard_library/core/hash.velo) (SHA-256 FIPS 180-4), [`std::sha3`](standard_library/core/sha3.velo) (SHA-3 y SHAKE FIPS 202), [`std::testing`](standard_library/core/testing.velo) (*property-based testing* con `Rng` SplitMix64 determinista y *shrinking* automático), [`std::fs`](standard_library/core/fs.velo), [`std::io`](standard_library/core/io.velo), [`std::env`](standard_library/core/env.velo), [`std::process`](standard_library/core/process.velo), [`std::crypto`](standard_library/core/crypto.velo), [`std::crypto::aead`](standard_library/core/aead.velo) (ChaCha20-Poly1305 RFC 8439), [`std::crypto::pqc`](standard_library/core/pqc.velo) (`ML-KEM-768` FIPS 203 + sobres sellados `VPQ\x01`) y [`std::crypto::pqc_dsa`](standard_library/core/pqc_dsa.velo) (firmas `ML-DSA-65` FIPS 204).
   - Manifiesto `velo.toml` con SemVer + dependencias locales por ruta (`path`) y lockfile determinista `velo.lock` verificado con SHA-256 FIPS 180-4 (`velo lock [--check]`).
 - **Colecciones Seguras, Bucles `for`, `String` Dinámico y Núcleo de Memoria (`M10`):**
   - `Vec<T>` dinámico (`[a, b, c]`, `Vec::<T>::new()`, `.push()`, `.pop()`, `.get()`, `.len()`, `.is_empty()`) con indexación verificada `v[i]` / `v[i] = x` que detiene determinísticamente con `AbiStatus::IndexOutOfBounds (9)`, semántica Move (`E0402`), mutabilidad estricta (`E0401`) y prevención de invalidación de iteradores (`E0403`).
@@ -67,14 +74,17 @@
   - Primitivas de memoria y tiempo constante en [`std::crypto`](standard_library/core/crypto.velo): borrado volátil `zeroize(&mut [UInt8])` (resistente a optimizaciones LLVM `-O1`/`-O2`), `ct_eq(&[UInt8], &[UInt8])` sin salida temprana y `ct_select_u8` / `ct_select_i16` / `ct_select_u32` sin ramas para el futuro motor poscuántico `std::crypto::pqc`.
 - **Prueba de Preparación para *Self-Hosting* (`M21`, `VELO-SPEC-024`):**
   - Mini-compilador e intérprete de expresiones decimales exactas completo escrito 100% en VELO puro ([`examples/self_host_mini_compiler.velo`](examples/self_host_mini_compiler.velo)): lee fuentes desde disco vía `std::fs` bajo *Default Deny*, verifica huella con `std::hash::sha256_hex`, analiza léxicamente sobre `Bytes` UTF-8, construye ASTs recursivos `Box<Expr>` con `impl Parser`, resuelve símbolos con `HashSet`/`HashMap`, evalúa decimales exactos de 128 bits y limpia memoria scratch con `Arena::reset_zeroize()`.
-- **Criptografía Poscuántica en VELO Puro (`M22`, `VELO-SPEC-025` — `v0.5.0-dev`):**
-  - [`std::sha3`](standard_library/core/sha3.velo) (NIST **FIPS 202** `Keccak-f[1600]`, `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128`, `shake256`) y [`std::crypto::pqc`](standard_library/core/pqc.velo) (NIST **FIPS 203 `ML-KEM-768`**: `ek` 1,184 B, `dk` 2,400 B, `ciphertext` 1,088 B, `shared_secret` 32 B) escritos 100% en VELO puro sin dependencias criptográficas externas.
-  - Incluye aritmética modular Barrett y compresión sin ramas ni divisiones, NTT/InvNTT *in-place* sobre `&mut [Int16]`, validaciones FIPS 203 §7.2/§7.3 (`InvalidFormat = 5`), rechazo implícito en tiempo constante (`ct_eq` + `ct_select_u8`), borrado volátil `zeroize` sobre secretos intermedios, tipos de clave Move (`E0402`) y efecto *Default Deny* `effects [crypto.random]` (`--allow-random`) — verificado bit-a-bit contra vectores oficiales FIPS 203 de **OpenSSL 3.6.2** en ambos backends WASM/WASI y LLVM Nativo (`O0`/`O1`).
-- **Toolchain Integrado (`velo`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [ruta] [-o <salida.md>]`** (extrae comentarios `///`, `#[repr(C)]`, genéricos/bounds, variantes, `extern "C"`, métodos `impl` y `effects`), `lock [--check]` y `doctor`.
+- **Suite Completa de Criptografía Poscuántica y Bóveda Financiera en VELO Puro (`M22–M25`, `VELO-SPEC-025`–`028` — `v0.5.0`):**
+  - [`std::sha3`](standard_library/core/sha3.velo) (NIST **FIPS 202** `Keccak-f[1600]`, `sha3_256`, `sha3_512`, `shake128`, `shake256`), [`std::crypto::aead`](standard_library/core/aead.velo) (**RFC 8439 `AEAD_CHACHA20_POLY1305`** con Poly1305 sin ramas en extremidades de 26 bits), [`std::crypto::pqc`](standard_library/core/pqc.velo) (NIST **FIPS 203 `ML-KEM-768`**: `ek` 1,184 B / `dk` 2,400 B / `ct` 1,088 B / `ss` 32 B + sobres sellados **`VPQ\x01`** `pqc_seal`/`pqc_open`) y [`std::crypto::pqc_dsa`](standard_library/core/pqc_dsa.velo) (firmas digitales NIST **FIPS 204 `ML-DSA-65`**: `pk` 1,952 B / `sk` 4,032 B / `sig` 3,309 B con NTT Montgomery sobre $q=8380417$, contexto de dominio y firma determinista o *hedged* con CSPRNG) — todo escrito 100% en VELO puro sin dependencias criptográficas externas.
+  - Incluye aritmética modular Barrett/Montgomery y compresión/`Decompose` sin ramas ni divisiones, NTT/InvNTT *in-place*, validaciones canónicas FIPS 203 §7.2/§7.3 y FIPS 204 (`InvalidFormat = 5`), rechazo implícito y verificación en tiempo constante (`ct_eq` + `ct_select_*`), borrado volátil `zeroize` sobre secretos intermedios, tipos Move (`E0402`) y efecto *Default Deny* `effects [crypto.random]` (`--allow-random`) — verificado con **interoperabilidad en vivo contra OpenSSL 3.6.2** (`openssl pkeyutl -decap` / `-verify`) en WASM/WASI y LLVM Nativo (`O0`/`O1`), demostrado de extremo a extremo en [`examples/pqc_financial_vault.velo`](examples/pqc_financial_vault.velo).
+- **Compilador *Self-Hosting* `veloc` Etapa 1 — Lexer, Parser, AST y Verificador Estático/Decimal en 100% VELO Puro (`M28–M29`, `VELO-SPEC-031`, `VELO-SPEC-032`):**
+  - Paquete compilador multi-archivo en VELO puro ([`veloc/velo.toml`](veloc/velo.toml) + los 8 módulos [`veloc/src/{span,diag,token,lexer,ast,parser,checker,main}.velo`](veloc/src/main.velo)) implementando el lexer completo `VELO-SPEC-001` (decimales exactos base-10 preservados verbatim, `0x`/`0b`/`0o`, sufijos enteros/flotantes, comentarios `/* */` anidados, `E0001..E0005`), AST tipado en arena, parser Pratt + descenso recursivo completo (genéricos `>>`, *struct shorthand*, tuplas `.0.1`, `match`, *closures*, `unsafe`, `extern "C"`, `#[repr(C)]`, recuperación multi-error `E0101..E0103`) y analizador estático/decimal (`checker.velo`: alcance léxico `E0201`, verificación de tipos `E0301`, cero conversiones implícitas `E0302`, aridad `E0303`, prohibición `/` en decimales `E0305`, separación de monedas `E0306`, inmutabilidad por defecto `E0401`, efectos *Default Deny* `E0501` y advertencias de `Result` sin usar `W0101` + `--deny unused-result`).
+  - CLI JSON RFC 8259 determinista (`self-check`, `lex`, `parse [--ast]`, `check [--deny unused-result]`) con resolución transitiva de módulos locales y `std::*`, **verificando sus 8 propios módulos `veloc/src/*.velo` y ejemplos insignia** con 0 errores y paridad bit-a-bit entre WASM/WASI (`42.99 ms` sobre `checker.velo`) y LLVM Nativo (`43.38 ms`).
+- **Toolchain Integrado (`velo`), Servidor LSP Oficial (`M26`, `VELO-SPEC-029`) y `velo test` v2 (`M27`, `VELO-SPEC-030`):** `new`, `init`, `check`, `build`, `run`, **`test`** (pruebas basadas en propiedades en VELO puro [`std::testing`](standard_library/core/testing.velo) con PRNG determinista SplitMix64 `Rng`, *shrinking* automático de contraejemplos mínimos para `Decimal` exacto / `Int64` / `Bytes`, `--seed <u64>`, `--filter <substr>`, sandbox efímero aislado por caso `--mock-fs` / `--mock-fs-file`, `--mock-random` determinista y `--mock-all` en WASM y LLVM Nativo bajo *Default Deny* estricto), `fmt [--check]`, **`doc [ruta] [-o <salida.md>]`**, `lock [--check]`, **`lsp`** (servidor LSP 3.17 cero dependencias sobre `stdio` para VS Code, Neovim, Zed y Helix — ver [`editors/README.es.md`](editors/README.es.md)) y `doctor`.
 - **Doble Backend Oficial con Paridad Bit-a-Bit:**
   - `wasm32-wasi` *(por defecto)*: binarios `.wasm` standalone de ~10.6 KB ejecutados en el sandbox *Default Deny* de Wasmtime, con exportación automática de `pub fn` / `pub extern "C" fn` e importaciones de host `"env"` para navegador y Node.js (ver [`examples/web/`](examples/web/index.html) y [`examples/interop/`](examples/interop/level2_exports.velo)).
   - `native` (`--target native`): LLVM IR enlazada estáticamente con `velo-rt-ffi` (`VELO_ABI_V0_4` `0x0000_0400` sobre `#![no_std]` `velo-rt-decimal`).
-- **Cero dependencias externas de terceros** en los 25 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; **134/134** pruebas en verde, 0 advertencias de Clippy).
+- **Cero dependencias externas de terceros** en los 25 crates del workspace Rust (`unsafe_code = "forbid"` en el compilador y núcleo del runtime; `AT-01..AT-36` verificados con 0 advertencias de Clippy).
 
 ---
 
@@ -83,9 +93,11 @@
 | Documento | Español | English |
 |---|---|---|
 | Guía de Inicio Rápido y CLI | [`docs/GETTING_STARTED.es.md`](docs/GETTING_STARTED.es.md) | [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) |
-| Recorrido del Lenguaje (`v0.4.0`) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) |
-| Registro de Cambios (`v0.1.0` → `v0.4.0`) | [`CHANGELOG.es.md`](CHANGELOG.es.md) | [`CHANGELOG.md`](CHANGELOG.md) |
+| Recorrido del Lenguaje (`v0.6.0`) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) |
+| Registro de Cambios (`v0.1.0` → `v0.6.0`) | [`CHANGELOG.es.md`](CHANGELOG.es.md) | [`CHANGELOG.md`](CHANGELOG.md) |
 | Benchmarks Reproducibles | [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md) | [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) |
+| Política de Seguridad | [`SECURITY.es.md`](SECURITY.es.md) | [`SECURITY.md`](SECURITY.md) |
+| Integración con Editores (`velo lsp`) | [`editors/README.es.md`](editors/README.es.md) | [`editors/README.md`](editors/README.md) |
 | Registro Auditado de Especificaciones | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
 ---
@@ -115,6 +127,16 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --profile systems examples/systems_arena_and_crypto.velo
 ./target/debug/velo run examples/self_host_mini_compiler.velo
 ./target/debug/velo run --allow-random examples/pqc_ml_kem_768.velo
+./target/debug/velo run --allow-random examples/pqc_sealed_envelope.velo
+./target/debug/velo run --allow-random examples/pqc_ml_dsa_65.velo
+./target/debug/velo run --allow-fs /tmp --env VELO_VAULT=1 --allow-random \
+  examples/pqc_financial_vault.velo -- /tmp/velo_vault.vpq
+./target/debug/velo run examples/property_testing_financial.velo
+./target/debug/velo test --mock-all --seed 2026 examples/property_testing_financial.velo
+./target/debug/velo run veloc/src/main.velo
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- parse --ast veloc/src/parser.velo
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/main.velo
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
 
 # Ejecutar los mismos programas en binario nativo vía LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
@@ -132,6 +154,12 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native --profile systems examples/systems_arena_and_crypto.velo
 ./target/debug/velo run --target native examples/self_host_mini_compiler.velo
 ./target/debug/velo run --target native --allow-random examples/pqc_ml_kem_768.velo
+./target/debug/velo run --target native --allow-random examples/pqc_sealed_envelope.velo
+./target/debug/velo run --target native --allow-random examples/pqc_ml_dsa_65.velo
+./target/debug/velo run --target native --allow-fs /tmp --env VELO_VAULT=1 --allow-random \
+  examples/pqc_financial_vault.velo -- /tmp/velo_vault.vpq
+./target/debug/velo test --target native --mock-all --seed 2026 examples/property_testing_financial.velo
+./target/debug/velo run --target native --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
 
 # Interoperabilidad Nivel 1 y Nivel 2 C-ABI y WebAssembly (`M11`, `M16`)
 ./target/debug/velo run --target native --profile systems \

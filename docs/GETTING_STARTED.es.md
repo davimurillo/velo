@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Guía de Inicio Rápido — VELO (`v0.4.0`)
+# Guía de Inicio Rápido — VELO (*Lenguaje Versátil de Ingeniería y Operaciones*, `v0.6.0`)
 
 > 🌐 **Idioma / Language:** [English (`GETTING_STARTED.md`)](GETTING_STARTED.md) | **Español**
 
@@ -37,8 +37,9 @@ cd mi_app
 # Ejecutar en el sandbox WebAssembly/WASI (Default Deny)
 ../target/debug/velo run
 
-# Descubrir y ejecutar pruebas nativas `fn test_*()` (soporta imports multi-archivo)
+# Descubrir y ejecutar pruebas nativas `fn test_*()` (Default Deny; soporta `--seed`, `--filter`, `--mock-fs`, `--mock-fs-file`, `--mock-random`, `--mock-all`)
 ../target/debug/velo test
+../target/debug/velo test --seed 2026 --mock-all --filter prop
 
 # Formatear código canónicamente (o validar en CI con `--check`)
 ../target/debug/velo fmt --check
@@ -49,6 +50,9 @@ cd mi_app
 
 # Generar documentación API en Markdown desde comentarios `///` y declaraciones `pub`
 ../target/debug/velo doc src -o docs_api.md
+
+# Iniciar el servidor oficial LSP 3.17 para VS Code / Neovim / Zed / Helix (ver editors/README.es.md)
+../target/debug/velo lsp
 ```
 
 ---
@@ -101,6 +105,14 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native --profile systems examples/systems_arena_and_crypto.velo
 ./target/debug/velo run --target native examples/self_host_mini_compiler.velo
 ./target/debug/velo run --target native --allow-random examples/pqc_ml_kem_768.velo
+./target/debug/velo run --target native --allow-random examples/pqc_sealed_envelope.velo
+./target/debug/velo run --target native --allow-random examples/pqc_ml_dsa_65.velo
+./target/debug/velo run --target native --allow-fs /tmp --env VELO_VAULT=1 --allow-random \
+  examples/pqc_financial_vault.velo -- /tmp/velo_vault.vpq
+./target/debug/velo test --target native --mock-all --seed 2026 examples/property_testing_financial.velo
+./target/debug/velo run --target native --allow-fs . --allow-env veloc/src/main.velo -- parse --ast veloc/src/parser.velo
+./target/debug/velo run --target native --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/main.velo
+./target/debug/velo run --target native --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
 
 # Generar binario nativo standalone e inspeccionar la LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
@@ -145,7 +157,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Pruebas de Regresión y Benchmarks Reproducibles
 
 ```zsh
-# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, enteros fijos/Bytes/SHA-256, Box/&mut [T]/HashSet, E/S OS/WASI y CSPRNG Default-Deny, VELO SYSTEMS (unsafe/punteros/Arena/zeroize/ct_*), mini-compilador self-hosting, poscuántico std::sha3 y ML-KEM-768, paridad y VPM (134 pruebas)
+# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, enteros fijos/Bytes/SHA-256, Box/&mut [T]/HashSet, E/S OS/WASI y CSPRNG Default-Deny, VELO SYSTEMS (unsafe/punteros/Arena/zeroize/ct_*), mini-compilador self-hosting, poscuántico std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / sobres VPQ / firmas ML-DSA-65 e interop en vivo OpenSSL 3.6.2, velo lsp, velo test v2 (std::testing con shrinking y efectos mockeables), compilador self-hosting veloc Etapa 1 en VELO puro (lexer/parser/AST/checker), paridad y VPM (`AT-01..AT-36`)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

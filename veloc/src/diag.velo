@@ -1,0 +1,181 @@
+/// `veloc` Stage 1 — Structured Diagnostics and RFC 8259 JSON Encoding (`VELO-SPEC-031`, `VELO-SPEC-032`, M28–M29)
+///
+/// Accumulates deterministic compiler errors and warnings (`E0001..E0501`, `W0101`)
+/// with exact line/column spans and strict RFC 8259 JSON serialization.
+
+/// Formats a signed `Int64` to its exact base-10 ASCII representation (safe for `Int64::MIN`).
+pub fn int_to_str(n: Int64) -> String {
+    if n == 0 {
+        return "0"
+    }
+    let neg = n < 0
+    let mut x = if neg {
+        0u64.wrapping_sub(n.wrapping_to_u64())
+    } else {
+        n.wrapping_to_u64()
+    }
+    let mut rev = Bytes::new()
+    while x > 0u64 {
+        let d = (x % 10u64).wrapping_to_u8()
+        rev.push(d + 48u8)
+        x = x / 10u64
+    }
+    let mut out = Bytes::new()
+    if neg {
+        out.push(45u8)
+    }
+    let mut i = rev.len() - 1
+    while i >= 0 {
+        out.push(rev[i])
+        i = i - 1
+    }
+    return match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(_) => "0",
+    }
+}
+
+fn hex_nibble_byte(v: UInt8) -> UInt8 {
+    if v < 10u8 {
+        return v + 48u8
+    }
+    return (v - 10u8) + 97u8
+}
+
+/// Escapes an arbitrary UTF-8 `String` into a quoted RFC 8259 JSON string literal.
+pub fn json_quote(s: String) -> String {
+    let raw = s.as_bytes()
+    let n = raw.len()
+    let mut out = Bytes::new()
+    out.push(34u8)
+    let mut i = 0
+    while i < n {
+        let b = raw[i]
+        if b == 34u8 {
+            out.push(92u8)
+            out.push(34u8)
+        } else if b == 92u8 {
+            out.push(92u8)
+            out.push(92u8)
+        } else if b == 10u8 {
+            out.push(92u8)
+            out.push(110u8)
+        } else if b == 13u8 {
+            out.push(92u8)
+            out.push(114u8)
+        } else if b == 9u8 {
+            out.push(92u8)
+            out.push(116u8)
+        } else if b < 32u8 {
+            out.push(92u8)
+            out.push(117u8)
+            out.push(48u8)
+            out.push(48u8)
+            out.push(hex_nibble_byte((b >> 4) & 15u8))
+            out.push(hex_nibble_byte(b & 15u8))
+        } else {
+            out.push(b)
+        }
+        i = i + 1
+    }
+    out.push(34u8)
+    return match String::from_utf8(out) {
+        Ok(res) => res,
+        Err(_) => "\"\"",
+    }
+}
+
+/// Flat Structure-of-Arrays container for accumulated compiler diagnostics.
+pub struct DiagBag {
+    pub severities: Vec<String>,
+    pub codes: Vec<String>,
+    pub messages: Vec<String>,
+    pub lines: Vec<Int64>,
+    pub cols: Vec<Int64>,
+    pub starts: Vec<Int64>,
+    pub ends: Vec<Int64>,
+    pub error_count: Int64,
+    pub warning_count: Int64,
+}
+
+impl DiagBag {
+    /// Creates an empty diagnostic bag.
+    pub fn new() -> DiagBag {
+        return DiagBag {
+            severities: Vec::<String>::new(),
+            codes: Vec::<String>::new(),
+            messages: Vec::<String>::new(),
+            lines: Vec::<Int64>::new(),
+            cols: Vec::<Int64>::new(),
+            starts: Vec::<Int64>::new(),
+            ends: Vec::<Int64>::new(),
+            error_count: 0,
+            warning_count: 0,
+        }
+    }
+
+    /// Appends a structured error diagnostic with exact source coordinates.
+    pub fn error(
+    &mut self,
+    code: String,
+    message: String,
+    line: Int64,
+    col: Int64,
+    start: Int64,
+    end: Int64,
+    ) -> Unit {
+        self.severities.push("error")
+        self.codes.push(code)
+        self.messages.push(message)
+        self.lines.push(line)
+        self.cols.push(col)
+        self.starts.push(start)
+        self.ends.push(end)
+        self.error_count = self.error_count + 1
+    }
+
+    /// Appends a structured warning diagnostic (e.g. `W0101`) with exact source coordinates.
+    pub fn warning(
+    &mut self,
+    code: String,
+    message: String,
+    line: Int64,
+    col: Int64,
+    start: Int64,
+    end: Int64,
+    ) -> Unit {
+        self.severities.push("warning")
+        self.codes.push(code)
+        self.messages.push(message)
+        self.lines.push(line)
+        self.cols.push(col)
+        self.starts.push(start)
+        self.ends.push(end)
+        self.warning_count = self.warning_count + 1
+    }
+
+    /// Total number of recorded diagnostics (errors + warnings).
+    pub fn count(&self) -> Int64 {
+        return self.codes.len()
+    }
+
+    /// Returns `true` if any error has been recorded.
+    pub fn has_errors(&self) -> Bool {
+        return self.error_count > 0
+    }
+
+    /// Serializes all diagnostics as a deterministic JSON array.
+    pub fn to_json_array(&self) -> String {
+        let mut out = "["
+        let mut i = 0
+        let n = self.codes.len()
+        while i < n {
+            if i > 0 {
+                out = out + ","
+            }
+            out = out + "{\"severity\":" + json_quote(self.severities[i]) + ",\"code\":" + json_quote(self.codes[i]) + ",\"message\":" + json_quote(self.messages[i]) + ",\"line\":" + int_to_str(self.lines[i]) + ",\"col\":" + int_to_str(self.cols[i]) + ",\"start\":" + int_to_str(self.starts[i]) + ",\"end\":" + int_to_str(self.ends[i]) + "}"
+            i = i + 1
+        }
+        return out + "]"
+    }
+}

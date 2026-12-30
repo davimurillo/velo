@@ -1,0 +1,133 @@
+// M27 Reference Example (VELO-SPEC-030):
+// `velo test` v2 — Pure-VELO Property-Based Testing (`std::testing`) with
+// deterministic SplitMix64 `Rng`, exact base-10 financial `Decimal` generation,
+// automatic minimal counterexample shrinking, and deterministic mockable effects
+// (`--seed`, `--mock-fs`, `--mock-random`, `--mock-all`).
+//
+// Run directly:
+//   velo run examples/property_testing_financial.velo
+// Run full property + mock-effect test suite (WASM or LLVM Native):
+//   velo test --mock-all --seed 2026 examples/property_testing_financial.velo
+//   velo test --target native --mock-all --seed 2026 examples/property_testing_financial.velo
+
+import std::finance { TaxMode, compute_tax, apply_discount }
+import std::fs { write_string, read_to_string }
+import std::crypto { random_bytes }
+import std::hash { bytes_to_hex }
+import std::testing {
+    Rng,
+    PropConfig,
+    check_i64,
+    check_decimal,
+    check_bytes,
+    format_decimal_failure,
+    format_bytes_failure,
+    test_seed,
+    assert_decimal_prop,
+    assert_i64_prop,
+}
+
+fn tax_net_plus_tax_equals_gross(amount: Decimal) -> Bool {
+    return match compute_tax(amount, 0.18, TaxMode::Exclusive, RoundingMode::HALF_EVEN) {
+        Ok(b) => b.net + b.tax == b.gross && b.tax >= 0.00 && b.gross >= amount,
+        Err(_) => false,
+    }
+}
+
+fn discount_never_exceeds_original(amount: Decimal) -> Bool {
+    return match apply_discount(amount, 0.15, RoundingMode::HALF_UP) {
+        Ok(discounted) => discounted >= 0.00 && discounted <= amount,
+        Err(_) => false,
+    }
+}
+
+fn invoice_under_limit(amount: Decimal) -> Bool {
+    // Deliberately falsifiable invariant used to demonstrate exact shrinking to 100.00
+    return amount < 100.00
+}
+
+fn payload_has_no_0xff(buf: Bytes) -> Bool {
+    let mut i = 0
+    let n = buf.len()
+    while i < n {
+        if buf[i] == 0xffu8 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn test_prop_tax_accounting_identity() -> Unit effects [env.read, io.stderr] {
+    let seed = test_seed(2026u64)
+    let cfg = PropConfig::new(seed, 120)
+    let report = check_decimal(cfg, 0, 5000000, 2, tax_net_plus_tax_equals_gross)
+    assert_decimal_prop("tax_net_plus_tax_equals_gross", &report)
+}
+
+fn test_prop_discount_monotonic_bounds() -> Unit effects [env.read, io.stderr] {
+    let seed = test_seed(2026u64)
+    let cfg = PropConfig::new(seed, 120)
+    let report = check_decimal(cfg, 0, 5000000, 2, discount_never_exceeds_original)
+    assert_decimal_prop("discount_never_exceeds_original", &report)
+}
+
+fn test_prop_shrinking_reaches_exact_boundary() -> Unit {
+    let cfg = PropConfig::new(2026u64, 100)
+    let rep = check_decimal(cfg, 0, 100000, 2, invoice_under_limit)
+    assert(!rep.passed)
+    assert(rep.minimal_counterexample == 100.00)
+    assert(rep.minimal_units == 10000)
+
+    let int_rep = check_i64(cfg, 1, 100000, |x: Int64| -> Bool { x % 7 != 0 })
+    assert(!int_rep.passed)
+    assert(int_rep.minimal_counterexample == 7)
+}
+
+fn test_mock_fs_ephemeral_ledger_roundtrip() -> Unit effects [fs.read, fs.write] {
+    let w = write_string("ephemeral_ledger.csv", "USD,19.99\nUSD,0.01\n")
+    assert(w.is_ok())
+    let content = read_to_string("ephemeral_ledger.csv").unwrap()
+    assert(content == "USD,19.99\nUSD,0.01\n")
+}
+
+fn test_mock_random_matches_splitmix64_seed() -> Unit effects [crypto.random, env.read] {
+    let seed = test_seed(2026u64)
+    let got = random_bytes(16).unwrap()
+    let mut rng = Rng::new(seed)
+    let expected = rng.next_bytes(16, 16)
+    assert(got.len() == 16)
+    let mut i = 0
+    while i < 16 {
+        assert(got[i] == expected[i])
+        i = i + 1
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let cfg = PropConfig::new(2026u64, 100)
+
+    // 1. Passing exact base-10 financial property across 100 cases
+    let tax_rep = check_decimal(cfg, 0, 5000000, 2, tax_net_plus_tax_equals_gross)
+    assert(tax_rep.passed)
+    print("tax_accounting_identity: PASS (100 exact Decimal cases)")
+
+    // 2. Deliberate failing financial property -> automatic shrinking to 100.00
+    let limit_rep = check_decimal(cfg, 0, 100000, 2, invoice_under_limit)
+    assert(!limit_rep.passed)
+    assert(limit_rep.minimal_counterexample == 100.00)
+    print(format_decimal_failure("invoice_under_limit", &limit_rep))
+
+    // 3. Deliberate failing Bytes property -> automatic delta-debugging shrink to 1-byte 0xff
+    let bytes_rep = check_bytes(PropConfig::new(77u64, 200), 1, 48, payload_has_no_0xff)
+    assert(!bytes_rep.passed)
+    assert(bytes_rep.minimal_counterexample.len() == 1)
+    assert(bytes_rep.minimal_counterexample[0] == 0xffu8)
+    print(format_bytes_failure("payload_has_no_0xff", &bytes_rep))
+
+    // 4. Deterministic PRNG sample preview
+    let mut rng = Rng::new(2026u64)
+    let sample = rng.next_bytes(8, 8)
+    print("splitmix64_sample=" + bytes_to_hex(sample.as_slice()))
+    return Ok(())
+}
