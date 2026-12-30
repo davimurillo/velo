@@ -6,13 +6,13 @@
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
-> **Status:** `v0.4.0` Released · `v0.5.0-dev` Active (Milestones `M0–M24` `VERIFIED`) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Status:** `v0.5.0` Verified (Milestones `M0–M25` `VERIFIED`) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** is an independent, general-purpose, memory-safe, deterministic programming language with a **native 128-bit base-10 financial decimal engine** built directly into its compiler, Intermediate Representation (`VELO IR`), and modular runtime (`VELO_ABI_V0_4`).
 
 ---
 
-## Verified Capabilities (`v0.4.0`)
+## Verified Capabilities (`v0.5.0`)
 
 - **Native Financial Decimal Engine (`#![no_std]`, zero `Float64`):**
   - Exact base-10 literals by default (`0.1 + 0.2 == 0.3` at compile time and runtime).
@@ -67,14 +67,14 @@
   - Cryptographic memory & constant-time primitives in [`std::crypto`](standard_library/core/crypto.velo): volatile `zeroize(&mut [UInt8])` (resistant to LLVM `-O1`/`-O2` DSE), branchless `ct_eq(&[UInt8], &[UInt8])`, and `ct_select_u8` / `ct_select_i16` / `ct_select_u32` preparing the post-quantum `std::crypto::pqc` engine.
 - **Self-Hosting Readiness Proof (`M21`, `VELO-SPEC-024`):**
   - Complete pure-VELO mini-compiler & exact-Decimal expression interpreter ([`examples/self_host_mini_compiler.velo`](examples/self_host_mini_compiler.velo)) reading source files via `std::fs` under Default Deny, fingerprinting with pure-VELO `std::hash::sha256_hex`, lexing raw UTF-8 `Bytes`, building recursive `Box<Expr>` ASTs with `impl Parser`, resolving symbols via `HashSet`/`HashMap`, evaluating exact 128-bit base-10 decimals, and wiping scratch memory with `Arena::reset_zeroize()`.
-- **Pure-VELO Post-Quantum Cryptography Suite (`M22–M24`, `VELO-SPEC-025`–`027` — `v0.5.0-dev`):**
+- **Pure-VELO Post-Quantum Cryptography Suite & Financial Vault (`M22–M25`, `VELO-SPEC-025`–`028` — `v0.5.0`):**
   - [`std::sha3`](standard_library/core/sha3.velo) (NIST **FIPS 202** `Keccak-f[1600]`, `sha3_256`, `sha3_512`, `shake128`, `shake256`), [`std::crypto::aead`](standard_library/core/aead.velo) (**RFC 8439 `AEAD_CHACHA20_POLY1305`** with branchless 26-bit limb Poly1305), [`std::crypto::pqc`](standard_library/core/pqc.velo) (NIST **FIPS 203 `ML-KEM-768`**: `ek` 1,184 B / `dk` 2,400 B / `ct` 1,088 B / `ss` 32 B + **`VPQ\x01`** sealed envelopes `pqc_seal`/`pqc_open`), and [`std::crypto::pqc_dsa`](standard_library/core/pqc_dsa.velo) (NIST **FIPS 204 `ML-DSA-65`** digital signatures: `pk` 1,952 B / `sk` 4,032 B / `sig` 3,309 B with Montgomery NTT over $q=8380417$, domain context separation, deterministic & hedged CSPRNG signing) — all written 100% in pure VELO with zero external crypto dependencies.
-  - Features division-free branchless Barrett/Montgomery field arithmetic and compression/decompose, in-place NTT/InvNTT, FIPS 203 §7.2/§7.3 & FIPS 204 canonical validation (`InvalidFormat = 5`), constant-time implicit rejection & verification (`ct_eq` + `ct_select_*`), volatile `zeroize` on intermediate secrets, Move-only key types (`E0402`), and Default-Deny `effects [crypto.random]` (`--allow-random`) — cross-verified bit-for-bit against **OpenSSL 3.6.2** (`ML-KEM-768` & `ML-DSA-65`) and **RFC 8439** across both WASM/WASI and LLVM Native (`O0`/`O1`).
+  - Features division-free branchless Barrett/Montgomery field arithmetic and compression/decompose, in-place NTT/InvNTT, FIPS 203 §7.2/§7.3 & FIPS 204 canonical validation (`InvalidFormat = 5`), constant-time implicit rejection & verification (`ct_eq` + `ct_select_*`), volatile `zeroize` on intermediate secrets, Move-only key types (`E0402`), and Default-Deny `effects [crypto.random]` (`--allow-random`) — cross-verified with **live OpenSSL 3.6.2 wire-interoperability** (`openssl pkeyutl -decap` / `-verify`) across both WASM/WASI and LLVM Native (`O0`/`O1`), showcased end-to-end in [`examples/pqc_financial_vault.velo`](examples/pqc_financial_vault.velo).
 - **Integrated Toolchain (`velo`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [path] [-o <out.md>]`** (extracts `///` doc comments, `#[repr(C)]`, generics/bounds, variants, `extern "C"`, `impl` methods, and `effects`), `lock [--check]`, and `doctor`.
 - **Dual Official Backends with Bit-for-Bit Parity:**
   - `wasm32-wasi` *(default)*: standalone ~10.6 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` / `pub extern "C" fn` exports and `"env"` host imports ready for browser HTML/JS and Node.js (see [`examples/web/`](examples/web/index.html) and [`examples/interop/`](examples/interop/level2_exports.velo)).
   - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_4` `0x0000_0400` over `#![no_std]` `velo-rt-decimal`).
-- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **142/142** workspace tests passing, 0 Clippy warnings).
+- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **145/145** workspace tests passing, 0 Clippy warnings).
 
 ---
 
@@ -83,8 +83,8 @@
 | Document | English | Español |
 |---|---|---|
 | Getting Started & CLI Guide | [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) | [`docs/GETTING_STARTED.es.md`](docs/GETTING_STARTED.es.md) |
-| Language Tour (`v0.4.0`) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) |
-| Changelog (`v0.1.0` → `v0.4.0`) | [`CHANGELOG.md`](CHANGELOG.md) | [`CHANGELOG.es.md`](CHANGELOG.es.md) |
+| Language Tour (`v0.5.0`) | [`docs/LANGUAGE_TOUR.md`](docs/LANGUAGE_TOUR.md) | [`docs/LANGUAGE_TOUR.es.md`](docs/LANGUAGE_TOUR.es.md) |
+| Changelog (`v0.1.0` → `v0.5.0`) | [`CHANGELOG.md`](CHANGELOG.md) | [`CHANGELOG.es.md`](CHANGELOG.es.md) |
 | Reproducible Benchmarks | [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) | [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md) |
 | Audited Specification Registry | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
@@ -117,6 +117,8 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --allow-random examples/pqc_ml_kem_768.velo
 ./target/debug/velo run --allow-random examples/pqc_sealed_envelope.velo
 ./target/debug/velo run --allow-random examples/pqc_ml_dsa_65.velo
+./target/debug/velo run --allow-fs /tmp --env VELO_VAULT=1 --allow-random \
+  examples/pqc_financial_vault.velo -- /tmp/velo_vault.vpq
 
 # Run the exact same programs natively via LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
@@ -136,6 +138,8 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native --allow-random examples/pqc_ml_kem_768.velo
 ./target/debug/velo run --target native --allow-random examples/pqc_sealed_envelope.velo
 ./target/debug/velo run --target native --allow-random examples/pqc_ml_dsa_65.velo
+./target/debug/velo run --target native --allow-fs /tmp --env VELO_VAULT=1 --allow-random \
+  examples/pqc_financial_vault.velo -- /tmp/velo_vault.vpq
 
 # Level-1 & Level-2 C-ABI & WebAssembly Interoperability (`M11`, `M16`)
 ./target/debug/velo run --target native --profile systems \

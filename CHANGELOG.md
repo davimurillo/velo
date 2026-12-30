@@ -8,7 +8,13 @@
 
 ---
 
-## `v0.5.0-dev` (In Progress — Milestones M22–M24 Verified)
+## `v0.5.0` (Verified — Milestones M22–M25)
+
+### M25 — Post-Quantum Financial Vault, Live OpenSSL 3.6.2 Interop, `v0.5.0` PQC Benchmarks & Release (`VELO-SPEC-028`)
+- Added flagship end-to-end pure-VELO Post-Quantum Financial Settlement Vault ([`examples/pqc_financial_vault.velo`](examples/pqc_financial_vault.velo)) combining exact 128-bit `Decimal` / `Money<USD>` (`HALF_EVEN`), `ML-DSA-65` signing (`ctx = "velo-vault-v1"`), `VPQ\x01` sealed envelope encryption (`ML-KEM-768` + `ChaCha20-Poly1305`), Default-Deny disk persistence (`std::fs` + `--allow-fs`), `SHA3-256` integrity checks, and volatile `zeroize`.
+- Bumped workspace & CLI version to **`0.5.0`** while preserving additive **`VELO_ABI_V0_4` (`0x0000_0400`)** binary compatibility across all 25 workspace crates (zero third-party Rust crates).
+- Added reproducible Benchmark 4 (`benchmarks/pqc_suite/bench.velo`: full pure-VELO `ML-KEM-768` + 1 KB `ChaCha20-Poly1305` + `ML-DSA-65` suite running in **`14.15 ms`** LLVM Native / **`29.48 ms`** WASM/WASI from a ~158 KB standalone `.wasm`) and published fresh `v0.5.0` benchmarks in `benchmarks/RESULTS.md` & `benchmarks/RESULTS.es.md`.
+- Verified with `AT-32a..c` including **live VELO ↔ OpenSSL 3.6.2 wire-interoperability** (`openssl pkeyutl -decap` on VELO's live randomized `ML-KEM-768` ciphertext + `openssl pkeyutl -verify` on VELO's live hedged `ML-DSA-65` signature in both WASM and LLVM Native), `velo --version`/`doctor` `0.5.0`, `velo fmt --check`, and `velo doc` covering all **13** `standard_library/core` modules (**145/145** workspace tests passing, 0 Clippy warnings).
 
 ### M24 — Pure-VELO Post-Quantum Digital Signatures: `std::crypto::pqc_dsa` `ML-DSA-65` (NIST FIPS 204) (`VELO-SPEC-027`)
 - Added pure-VELO **`std::crypto::pqc_dsa`** (`standard_library/core/pqc_dsa.velo`) implementing **NIST FIPS 204 `ML-DSA-65`** (Security Category 3 / Dilithium3: $q = 8380417$, $(k,\ell) = (6,5)$, $\eta = 4$, $\tau = 49$, $\gamma_1 = 2^{19}$, $\gamma_2 = 261888$, $\omega = 55$; `pk` 1,952 B, `sk` 4,032 B, `signature` 3,309 B) with division-free branchless Montgomery reduction & NTT/InvNTT (`ZETAS_MONT[256]`), exhaustively verified `Decompose`, canonical hint packing/unpacking, domain-context separation (`M' = 0x00 || len(ctx) || ctx || M`, rejecting `ctx > 255` with `InvalidFormat = 5`), Move-only `MlDsa65KeyPair` (`E0402`), constant-time `ct_eq`, and volatile `zeroize` on secret seeds/keys.

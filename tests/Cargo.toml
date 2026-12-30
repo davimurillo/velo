@@ -112,6 +112,10 @@ path = "integration/aead_pqc_envelope_acceptance.rs"
 name = "pqc_ml_dsa_65_acceptance"
 path = "integration/pqc_ml_dsa_65_acceptance.rs"
 
+[[test]]
+name = "pqc_v0_5_release_acceptance"
+path = "integration/pqc_v0_5_release_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

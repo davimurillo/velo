@@ -8,7 +8,13 @@
 
 ---
 
-## `v0.5.0-dev` (En Progreso — Hitos M22–M24 Verificados)
+## `v0.5.0` (Verificado — Hitos M22–M25)
+
+### M25 — Bóveda Financiera Poscuántica, Interop en Vivo OpenSSL 3.6.2, Benchmarks PQC y Lanzamiento `v0.5.0` (`VELO-SPEC-028`)
+- Se añadió el ejemplo insignia extremo a extremo de Bóveda Financiera Poscuántica en VELO puro ([`examples/pqc_financial_vault.velo`](examples/pqc_financial_vault.velo)) integrando `Decimal` / `Money<USD>` exacto de 128 bits (`HALF_EVEN`), firma `ML-DSA-65` (`ctx = "velo-vault-v1"`), sellado `VPQ\x01` (`ML-KEM-768` + `ChaCha20-Poly1305`), persistencia en disco *Default Deny* (`std::fs` + `--allow-fs`), verificación `SHA3-256` y borrado volátil `zeroize`.
+- Se elevó la versión del workspace y la CLI a **`0.5.0`** preservando compatibilidad binaria aditiva **`VELO_ABI_V0_4` (`0x0000_0400`)** en los 25 crates del workspace (cero crates Rust externos).
+- Se añadió el Benchmark 4 reproducible (`benchmarks/pqc_suite/bench.velo`: suite poscuántica completa en VELO puro `ML-KEM-768` + `ChaCha20-Poly1305` 1 KB + `ML-DSA-65` ejecutándose en **`14.15 ms`** en LLVM Nativo / **`29.48 ms`** en WASM/WASI en un `.wasm` standalone de ~158 KB) y se publicaron benchmarks `v0.5.0` en `benchmarks/RESULTS.md` y `benchmarks/RESULTS.es.md`.
+- Verificado con `AT-32a..c` incluyendo **interoperabilidad en vivo VELO ↔ OpenSSL 3.6.2** (`openssl pkeyutl -decap` sobre ciphertext `ML-KEM-768` aleatorio de VELO + `openssl pkeyutl -verify` sobre firma `ML-DSA-65` *hedged* de VELO en WASM y LLVM Nativo), `velo --version`/`doctor` `0.5.0`, `velo fmt --check` y `velo doc` sobre los **13** módulos de `standard_library/core` (**145/145** pruebas del workspace en verde, 0 advertencias de Clippy).
 
 ### M24 — Firmas Digitales Poscuánticas en VELO Puro: `std::crypto::pqc_dsa` `ML-DSA-65` (NIST FIPS 204) (`VELO-SPEC-027`)
 - Se añadió el módulo en VELO puro **`std::crypto::pqc_dsa`** (`standard_library/core/pqc_dsa.velo`) implementando **NIST FIPS 204 `ML-DSA-65`** (Categoría NIST 3 / Dilithium3: $q = 8380417$, $(k,\ell) = (6,5)$, $\eta = 4$, $\tau = 49$, $\gamma_1 = 2^{19}$, $\gamma_2 = 261888$, $\omega = 55$; `pk` 1,952 B, `sk` 4,032 B, `signature` 3,309 B) con reducción Montgomery y NTT/InvNTT sin divisiones ni ramas (`ZETAS_MONT[256]`), `Decompose` verificado exhaustivamente, empaquetado canónico de hints, separación de dominio por contexto (`M' = 0x00 || len(ctx) || ctx || M`, rechazando `ctx > 255` con `InvalidFormat = 5`), struct Move `MlDsa65KeyPair` (`E0402`), `ct_eq` en tiempo constante y `zeroize` volátil sobre semillas/claves secretas.
