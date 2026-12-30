@@ -128,6 +128,10 @@ path = "integration/testing_v2_acceptance.rs"
 name = "veloc_stage1_parser_acceptance"
 path = "integration/veloc_stage1_parser_acceptance.rs"
 
+[[test]]
+name = "veloc_v0_6_release_acceptance"
+path = "integration/veloc_v0_6_release_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Recorrido del Lenguaje VELO — Lenguaje Versátil de Ingeniería y Operaciones (`v0.5.0`)
+# Recorrido del Lenguaje VELO — Lenguaje Versátil de Ingeniería y Operaciones (`v0.6.0`)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 
@@ -407,3 +407,18 @@ fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.ran
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).
 - **Manejo obligatorio de `Result`:** Descartar un `Result` sin gestionarlo emite `W0101` (o error en `--profile pro` / `--deny unused-result`). Gestiónalo con `?`, `match`, `.unwrap()`, o descártalo explícitamente con `discard(expr)` / `.discard()`.
 - **Efectos *Default Deny*:** Los efectos secundarios (como `effects [io.stdout]`) deben declararse explícitamente y se verifican transitivamente entre funciones, métodos y módulos (`E0501`).
+
+---
+
+## 17. Compilador *Self-Hosting* `veloc` Etapa 1 (`VELO-SPEC-031`, `VELO-SPEC-032`)
+
+`veloc/` contiene el frontend y verificador semántico/decimal Etapa 1 escrito 100% en VELO puro (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `main`), ejecutándose de forma idéntica en WASM/WASI y LLVM Nativo:
+
+```zsh
+# Suite integrada de decimales exactos y diagnósticos negativos
+./target/debug/velo run veloc/src/main.velo
+
+# Verificación estática, decimal exacta, mutabilidad y efectos Default Deny multi-archivo vía `veloc`
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check --deny unused-result examples/decimal_exact.velo
+```

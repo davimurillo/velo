@@ -1,0 +1,132 @@
+/// Reproducible Benchmark 5 Fixture (`benchmarks/veloc_self_parse/bench_sample.velo`, M29).
+/// Exercises VELO structs, enums, impl methods, exact Decimal math, Money domains,
+/// generics, HashMap lookups, loops, and Result propagation for `veloc` stage-1 benchmarking.
+
+import std::finance { TaxMode, compute_tax, apply_discount }
+
+const STANDARD_SCALE: Int64 = 2
+
+pub struct LedgerLine {
+    pub sku: String,
+    pub qty: Int64,
+    pub unit_price: Decimal,
+    pub discount_pct: Decimal,
+}
+
+pub enum EntryState {
+    Pending,
+    Posted,
+    Rejected,
+}
+
+pub struct BatchSummary {
+    pub accepted: Int64,
+    pub rejected: Int64,
+    pub net_total: Decimal,
+    pub tax_total: Decimal,
+    pub gross_total: Decimal,
+}
+
+impl LedgerLine {
+    pub fn net_amount(&self) -> Result<Decimal, DecimalError> {
+        let qty_dec = Decimal::from_i64(self.qty)
+        let raw_total = self.unit_price * qty_dec
+        return apply_discount(raw_total, self.discount_pct, RoundingMode::HALF_EVEN)
+    }
+
+    pub fn taxable_quote(&self, tax_rate: Decimal) -> Result<Decimal, DecimalError> {
+        let net = self.net_amount()?
+        let breakdown = compute_tax(net, tax_rate, TaxMode::Exclusive, RoundingMode::HALF_EVEN)?
+        return Ok(breakdown.gross)
+    }
+}
+
+fn classify_line(qty: Int64, unit_price: Decimal) -> EntryState {
+    if qty <= 0 {
+        return EntryState::Rejected
+    }
+    if unit_price <= 0.00 {
+        return EntryState::Rejected
+    }
+    return EntryState::Posted
+}
+
+fn state_weight(st: EntryState) -> Int64 {
+    return match st {
+        EntryState::Pending => 1,
+        EntryState::Posted => 2,
+        EntryState::Rejected => 0,
+    }
+}
+
+fn compute_batch_summary(lines: &[LedgerLine], tax_rate: Decimal) -> Result<BatchSummary, DecimalError> {
+    let mut accepted = 0
+    let mut rejected = 0
+    let mut net_sum = 0.00
+    let mut tax_sum = 0.00
+    let mut gross_sum = 0.00
+
+    let mut i = 0
+    while i < lines.len() {
+        let st = classify_line(lines[i].qty, lines[i].unit_price)
+        let w = state_weight(st)
+        if w > 0 {
+            let net = lines[i].net_amount()?
+            let bd = compute_tax(net, tax_rate, TaxMode::Exclusive, RoundingMode::HALF_EVEN)?
+            net_sum = net_sum + bd.net
+            tax_sum = tax_sum + bd.tax
+            gross_sum = gross_sum + bd.gross
+            accepted = accepted + 1
+        } else {
+            rejected = rejected + 1
+        }
+        i = i + 1
+    }
+
+    let final_net = net_sum.round(STANDARD_SCALE, RoundingMode::HALF_EVEN)?
+    let final_tax = tax_sum.round(STANDARD_SCALE, RoundingMode::HALF_EVEN)?
+    let final_gross = gross_sum.round(STANDARD_SCALE, RoundingMode::HALF_EVEN)?
+    return Ok(BatchSummary {
+        accepted: accepted,
+        rejected: rejected,
+        net_total: final_net,
+        tax_total: final_tax,
+        gross_total: final_gross,
+    })
+}
+
+fn verify_exact_invariant() -> Result<Unit, DecimalError> {
+    let a = 0.1
+    let b = 0.2
+    let c = a + b
+    assert(c == 0.3)
+    let split = c.div_round(3.0, 4, RoundingMode::HALF_UP)?
+    assert(split == 0.1000)
+    return Ok(())
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let lines = [
+    LedgerLine { sku: "VELO-CORE", qty: 12, unit_price: 19.99, discount_pct: 5.0 },
+    LedgerLine { sku: "VELO-PQC", qty: 4, unit_price: 49.50, discount_pct: 10.0 },
+    LedgerLine { sku: "INVALID", qty: 0, unit_price: 10.00, discount_pct: 0.0 },
+    ]
+    let summary = match compute_batch_summary(lines.as_slice(), 18.0) {
+        Ok(s) => s,
+        Err(_) => BatchSummary {
+            accepted: 0,
+            rejected: 0,
+            net_total: 0.00,
+            tax_total: 0.00,
+            gross_total: 0.00,
+        },
+    }
+    match verify_exact_invariant() {
+        Ok(_) => {},
+        Err(_) => { return Ok(()) },
+    }
+    if summary.accepted == 2 && summary.rejected == 1 && summary.gross_total > 0.00 {
+        print("veloc_self_parse_sample:ok")
+    }
+    return Ok(())
+}

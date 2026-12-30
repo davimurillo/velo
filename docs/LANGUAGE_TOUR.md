@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
 </p>
 
-# VELO Language Tour — Versatile Engineering Language & Operations (`v0.5.0`)
+# VELO Language Tour — Versatile Engineering Language & Operations (`v0.6.0`)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`LANGUAGE_TOUR.es.md`)](LANGUAGE_TOUR.es.md)
 
@@ -407,3 +407,18 @@ fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.ran
 - **Move vs Copy:** Composites are `Copy` iff all fields are `Copy`. Structs/enums containing `String` move on transfer (`E0402`); borrow via `&x` or `&mut x` (checked by CFG NLL exclusivity `E0403` and dangling-return protection `E0404`).
 - **Mandatory `Result` handling:** Ignoring a `Result` emits `W0101` (or error in `--profile pro` / `--deny unused-result`). Handle via `?`, `match`, `.unwrap()`, or explicitly discard with `discard(expr)` / `.discard()`.
 - **Default-Deny Effects:** Side effects (such as `effects [io.stdout]`) must be declared explicitly and propagate transitively across functions, methods, and modules (`E0501`).
+
+---
+
+## 17. Self-Hosting Compiler `veloc` Stage 1 (`VELO-SPEC-031`, `VELO-SPEC-032`)
+
+`veloc/` is VELO's own Stage-1 frontend and static/decimal semantic checker written in 100% pure VELO (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `main`). It executes identically on WASM/WASI and LLVM Native:
+
+```zsh
+# Built-in exact-decimal & negative-diagnostics self-check suite
+./target/debug/velo run veloc/src/main.velo
+
+# Multi-file static, exact-decimal, mutability & Default-Deny effect check via pure-VELO `veloc`
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check --deny unused-result examples/decimal_exact.velo
+```

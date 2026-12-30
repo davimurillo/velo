@@ -146,6 +146,7 @@ import ast {
     EXPR_UNSAFE,
     EXPR_BLOCK,
     EXPR_RANGE,
+    EXPR_CAST,
     EXPR_ERROR,
 }
 
@@ -162,6 +163,8 @@ struct Parser {
     pending_gt: Int64,
     ast: Ast,
     diags: DiagBag,
+    pat_names: Vec<String>,
+    pat_ctors: Vec<String>,
 }
 
 fn infix_left_bp(kind: Int64) -> Int64 {
@@ -414,7 +417,7 @@ impl Parser {
         } else if k == TK_KW_EXTERN {
             self.parse_extern(is_pub, line, col)
         } else if k == TK_KW_FN {
-            let _ = self.parse_fn_decl(is_pub, "", line, col, true)
+            let _ = self.parse_fn_decl(is_pub, "", "", line, col, true)
         } else if k == TK_KW_STRUCT {
             self.parse_struct_decl(is_pub, attrs, line, col)
         } else if k == TK_KW_ENUM {
@@ -482,7 +485,7 @@ impl Parser {
             "C"
         }
         if self.peek_kind() == TK_KW_FN {
-            let _ = self.parse_fn_decl(is_pub, abi, line, col, true)
+            let _ = self.parse_fn_decl(is_pub, abi, "", line, col, true)
             return
         }
         if self.expect(TK_LBRACE) {
@@ -498,7 +501,7 @@ impl Parser {
                     false
                 }
                 if self.peek_kind() == TK_KW_FN {
-                    let _ = self.parse_fn_decl(f_pub, abi + "", f_line, f_col, false)
+                    let _ = self.parse_fn_decl(f_pub, abi + "", "", f_line, f_col, false)
                     count = count + 1
                 } else {
                     self.err_here("E0103", "expected `fn` inside `extern` block")
@@ -587,6 +590,7 @@ impl Parser {
     &mut self,
     is_pub: Bool,
     abi: String,
+    owner: String,
     line: Int64,
     col: Int64,
     require_body: Bool,
@@ -659,7 +663,13 @@ impl Parser {
             -1
         }
 
-        let extra = if abi != "" { "extern \"" + abi + "\"" + tparams } else { tparams }
+        let extra = if abi != "" {
+            "extern \"" + abi + "\"" + tparams
+        } else if owner != "" {
+            "impl:" + owner + ";" + tparams
+        } else {
+            tparams
+        }
         let item_id = self.ast.add_item(
         ITEM_FUNCTION,
         name,
@@ -685,17 +695,19 @@ impl Parser {
         let _ = self.bump()
         let name = self.expect_ident("struct name")
         let tparams = self.parse_type_params_opt()
-        let mut field_count = 0
+        let mut f_names = Vec::<String>::new()
+        let mut f_types = Vec::<String>::new()
         if self.expect(TK_LBRACE) {
             self.skip_separators()
             while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
                 if self.peek_kind() == TK_KW_PUB {
                     let _ = self.bump()
                 }
-                let _fname = self.expect_ident("struct field")
+                let fname = self.expect_ident("struct field")
                 let _ = self.expect(TK_COLON)
-                let _fty = self.parse_type()
-                field_count = field_count + 1
+                let fty = self.parse_type()
+                f_names.push(fname)
+                f_types.push(fty)
                 self.skip_newlines()
                 if self.peek_kind() == TK_COMMA {
                     let _ = self.bump()
@@ -707,23 +719,35 @@ impl Parser {
             let _ = self.expect(TK_RBRACE)
         }
         let extra = if attrs != "" { attrs + tparams } else { tparams }
-        let _ = self.ast.add_item(ITEM_STRUCT, name, is_pub, line, col, "", "", field_count, -1, extra)
+        let sid = self.ast.add_item(ITEM_STRUCT, name, is_pub, line, col, "", "", f_names.len(), -1, extra)
+        let mut fi = 0
+        let fn_cnt = f_names.len()
+        while fi < fn_cnt {
+            self.ast.add_field(sid, f_names[fi], f_types[fi])
+            fi = fi + 1
+        }
     }
 
     fn parse_enum_decl(&mut self, is_pub: Bool, line: Int64, col: Int64) -> Unit {
         let _ = self.bump()
         let name = self.expect_ident("enum name")
         let tparams = self.parse_type_params_opt()
-        let mut var_count = 0
+        let mut v_names = Vec::<String>::new()
+        let mut v_payloads = Vec::<String>::new()
         if self.expect(TK_LBRACE) {
             self.skip_separators()
             while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
-                let _vname = self.expect_ident("enum variant")
+                let vname = self.expect_ident("enum variant")
+                let mut vpay = ""
                 if self.peek_kind() == TK_LPAREN {
                     let _ = self.bump()
                     self.skip_newlines()
                     while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
-                        let _ = self.parse_type()
+                        let pty = self.parse_type()
+                        if vpay != "" {
+                            vpay = vpay + ","
+                        }
+                        vpay = vpay + pty
                         self.skip_newlines()
                         if self.peek_kind() == TK_COMMA {
                             let _ = self.bump()
@@ -734,7 +758,8 @@ impl Parser {
                     }
                     let _ = self.expect(TK_RPAREN)
                 }
-                var_count = var_count + 1
+                v_names.push(vname)
+                v_payloads.push(vpay)
                 self.skip_newlines()
                 if self.peek_kind() == TK_COMMA {
                     let _ = self.bump()
@@ -745,7 +770,13 @@ impl Parser {
             }
             let _ = self.expect(TK_RBRACE)
         }
-        let _ = self.ast.add_item(ITEM_ENUM, name, is_pub, line, col, "", "", var_count, -1, tparams)
+        let eid = self.ast.add_item(ITEM_ENUM, name, is_pub, line, col, "", "", v_names.len(), -1, tparams)
+        let mut vi = 0
+        let vn_cnt = v_names.len()
+        while vi < vn_cnt {
+            self.ast.add_field(eid, v_names[vi], v_payloads[vi])
+            vi = vi + 1
+        }
     }
 
     fn parse_trait_decl(&mut self, is_pub: Bool, line: Int64, col: Int64) -> Unit {
@@ -759,7 +790,7 @@ impl Parser {
                 let ml = self.cur_line()
                 let mc = self.cur_col()
                 if self.peek_kind() == TK_KW_FN {
-                    let _ = self.parse_fn_decl(false, "", ml, mc, false)
+                    let _ = self.parse_fn_decl(false, "", "", ml, mc, false)
                     method_count = method_count + 1
                 } else {
                     self.err_here("E0103", "expected `fn` signature inside `trait` body")
@@ -776,9 +807,11 @@ impl Parser {
         let _ = self.bump()
         let tparams = self.parse_type_params_opt()
         let first_ty = self.parse_type()
+        let mut owner_ty = first_ty + ""
         let impl_name = if self.peek_kind() == TK_KW_FOR {
             let _ = self.bump()
             let target_ty = self.parse_type()
+            owner_ty = target_ty + ""
             first_ty + " for " + target_ty
         } else {
             first_ty
@@ -796,7 +829,7 @@ impl Parser {
                     false
                 }
                 if self.peek_kind() == TK_KW_FN {
-                    let _ = self.parse_fn_decl(m_pub, "", ml, mc, true)
+                    let _ = self.parse_fn_decl(m_pub, "", owner_ty + "", ml, mc, true)
                     method_count = method_count + 1
                 } else {
                     self.err_here("E0103", "expected `fn` method inside `impl` block")
@@ -983,12 +1016,12 @@ impl Parser {
             return -1
         }
         self.skip_separators()
-        let mut stmt_count = 0
+        let mut ids = Vec::<Int64>::new()
         let mut last_stmt = -1
         while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
             let before = self.pos
             last_stmt = self.parse_stmt()
-            stmt_count = stmt_count + 1
+            ids.push(last_stmt)
             self.skip_separators()
             if self.pos == before && self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
                 self.sync_to_stmt()
@@ -996,7 +1029,8 @@ impl Parser {
             }
         }
         let _ = self.expect(TK_RBRACE)
-        return self.ast.add_stmt(STMT_BLOCK, "", "", stmt_count, last_stmt, -1, line, col)
+        let start = self.ast.push_block_stmts(ids.as_slice())
+        return self.ast.add_stmt(STMT_BLOCK, "", "", start, ids.len(), last_stmt, line, col)
     }
 
     fn parse_stmt(&mut self) -> Int64 {
@@ -1135,20 +1169,23 @@ impl Parser {
         let _ = self.expect(TK_KW_IF)
         let cond = self.parse_expr(0, false)
         let then_blk = self.parse_block()
+        let mut else_kind = ""
         let else_blk = if self.peek_kind() == TK_KW_ELSE {
             let _ = self.bump()
             if self.peek_kind() == TK_KW_IF {
+                else_kind = "else_if"
                 self.parse_if_expr()
             } else {
+                else_kind = "else_blk"
                 self.parse_block()
             }
         } else {
             -1
         }
-        return self.ast.add_expr(EXPR_IF, "if", "", cond, then_blk, line, col)
+        return self.ast.add_expr_ext(EXPR_IF, "if", else_kind, cond, then_blk, else_blk, line, col)
     }
 
-    fn parse_pattern(&mut self) -> Unit {
+    fn parse_pattern(&mut self, ctor_ctx: String) -> Unit {
         let k = self.peek_kind()
         if k == TK_UNDERSCORE {
             let _ = self.bump()
@@ -1167,7 +1204,7 @@ impl Parser {
             let _ = self.bump()
             self.skip_newlines()
             while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
-                self.parse_pattern()
+                self.parse_pattern("")
                 self.skip_newlines()
                 if self.peek_kind() == TK_COMMA {
                     let _ = self.bump()
@@ -1179,20 +1216,26 @@ impl Parser {
             let _ = self.expect(TK_RPAREN)
             return
         }
-        if k == TK_KW_MUT {
+        let explicit_mut = if k == TK_KW_MUT {
             let _ = self.bump()
+            true
+        } else {
+            false
         }
         if self.peek_kind() == TK_IDENT {
+            let mut full = self.cur_text()
             let _ = self.bump()
+            let mut has_path = false
             while self.peek_kind() == TK_COLON_COLON {
+                has_path = true
                 let _ = self.bump()
-                let _ = self.expect_ident("pattern segment")
+                full = full + "::" + self.expect_ident("pattern segment")
             }
             if self.peek_kind() == TK_LPAREN {
                 let _ = self.bump()
                 self.skip_newlines()
                 while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
-                    self.parse_pattern()
+                    self.parse_pattern(full + "")
                     self.skip_newlines()
                     if self.peek_kind() == TK_COMMA {
                         let _ = self.bump()
@@ -1202,6 +1245,13 @@ impl Parser {
                     }
                 }
                 let _ = self.expect(TK_RPAREN)
+                return
+            }
+            // Record binding if lower-case variable pattern or inside `Ok(x)`/`Some(x)` payload
+            let raw_b = full.as_bytes()
+            if !has_path && raw_b.len() > 0 && (explicit_mut || (raw_b[0] >= 97u8 && raw_b[0] <= 122u8) || ctor_ctx != "") {
+                self.pat_names.push(full)
+                self.pat_ctors.push(ctor_ctx + "")
             }
             return
         }
@@ -1214,20 +1264,32 @@ impl Parser {
         let col = self.cur_col()
         let _ = self.bump()
         let scrutinee = self.parse_expr(0, false)
-        let mut arm_count = 0
+        let mut body_ids = Vec::<Int64>::new()
+        let mut arm_bind_offsets = Vec::<Int64>::new()
+        let mut all_bind_names = Vec::<String>::new()
+        let mut all_bind_ctors = Vec::<String>::new()
         if self.expect(TK_LBRACE) {
             self.skip_separators()
             while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
                 let before = self.pos
-                self.parse_pattern()
+                let pat_start = self.pat_names.len()
+                self.parse_pattern("")
                 let _ = self.expect(TK_FAT_ARROW)
                 self.skip_newlines()
-                if self.peek_kind() == TK_LBRACE {
-                    let _ = self.parse_block()
+                let encoded = if self.peek_kind() == TK_LBRACE {
+                    0 -(self.parse_block() + 1)
                 } else {
-                    let _ = self.parse_expr(0, true)
+                    self.parse_expr(0, true)
                 }
-                arm_count = arm_count + 1
+                let mut bi = pat_start
+                let bn = self.pat_names.len()
+                while bi < bn {
+                    arm_bind_offsets.push(body_ids.len())
+                    all_bind_names.push(self.pat_names[bi])
+                    all_bind_ctors.push(self.pat_ctors[bi])
+                    bi = bi + 1
+                }
+                body_ids.push(encoded)
                 self.skip_newlines()
                 if self.peek_kind() == TK_COMMA {
                     let _ = self.bump()
@@ -1240,27 +1302,39 @@ impl Parser {
             }
             let _ = self.expect(TK_RBRACE)
         }
-        return self.ast.add_expr(EXPR_MATCH, "match", "", scrutinee, arm_count, line, col)
+        let arm_start = self.ast.push_arg_exprs(body_ids.as_slice())
+        let mut k = 0
+        let kn = arm_bind_offsets.len()
+        while k < kn {
+            self.ast.add_arm_binding(arm_start + arm_bind_offsets[k], all_bind_names[k], all_bind_ctors[k])
+            k = k + 1
+        }
+        return self.ast.add_expr_ext(EXPR_MATCH, "match", "", scrutinee, body_ids.len(), arm_start, line, col)
     }
 
     fn parse_closure_expr(&mut self, empty_params: Bool) -> Int64 {
         let line = self.cur_line()
         let col = self.cur_col()
         let _ = self.bump()
-        let mut p_count = 0
+        let mut cp_names = Vec::<String>::new()
+        let mut cp_types = Vec::<String>::new()
         if !empty_params {
             self.skip_newlines()
             while self.peek_kind() != TK_PIPE && self.peek_kind() != TK_EOF {
-                if self.peek_kind() == TK_UNDERSCORE {
+                let pname = if self.peek_kind() == TK_UNDERSCORE {
                     let _ = self.bump()
+                    "_"
                 } else {
-                    let _ = self.expect_ident("closure parameter")
+                    self.expect_ident("closure parameter")
                 }
-                if self.peek_kind() == TK_COLON {
+                let pty = if self.peek_kind() == TK_COLON {
                     let _ = self.bump()
-                    let _ = self.parse_type()
+                    self.parse_type()
+                } else {
+                    ""
                 }
-                p_count = p_count + 1
+                cp_names.push(pname)
+                cp_types.push(pty)
                 self.skip_newlines()
                 if self.peek_kind() == TK_COMMA {
                     let _ = self.bump()
@@ -1271,16 +1345,38 @@ impl Parser {
             }
             let _ = self.expect(TK_PIPE)
         }
-        if self.peek_kind() == TK_ARROW {
+        let ret_ty = if self.peek_kind() == TK_ARROW {
             let _ = self.bump()
-            let _ = self.parse_type()
+            self.parse_type()
+        } else {
+            ""
         }
-        let body = if self.peek_kind() == TK_LBRACE {
+        let mut cp_start = 0
+        let mut ci = 0
+        let cn = cp_names.len()
+        while ci < cn {
+            let idx = self.ast.push_closure_param(cp_names[ci], cp_types[ci])
+            if ci == 0 {
+                cp_start = idx
+            }
+            ci = ci + 1
+        }
+        let is_block = self.peek_kind() == TK_LBRACE
+        let body = if is_block {
             self.parse_block()
         } else {
             self.parse_expr(0, true)
         }
-        return self.ast.add_expr(EXPR_CLOSURE, "closure", "", p_count, body, line, col)
+        return self.ast.add_expr_ext(
+        EXPR_CLOSURE,
+        ret_ty,
+        if is_block { "block" } else { "expr" },
+        cp_start,
+        cn,
+        body,
+        line,
+        col,
+        )
     }
 
     fn looks_like_struct_lit(&self) -> Bool {
@@ -1418,19 +1514,20 @@ impl Parser {
             let first = self.parse_expr(0, true)
             self.skip_newlines()
             if self.peek_kind() == TK_COMMA {
-                let mut count = 1
+                let mut elems = Vec::<Int64>::new()
+                elems.push(first)
                 while self.peek_kind() == TK_COMMA {
                     let _ = self.bump()
                     self.skip_newlines()
                     if self.peek_kind() == TK_RPAREN {
                         break
                     }
-                    let _ = self.parse_expr(0, true)
-                    count = count + 1
+                    elems.push(self.parse_expr(0, true))
                     self.skip_newlines()
                 }
                 let _ = self.expect(TK_RPAREN)
-                return self.ast.add_expr(EXPR_TUPLE, "tuple", "", first, count, line, col)
+                let start = self.ast.push_arg_exprs(elems.as_slice())
+                return self.ast.add_expr_ext(EXPR_TUPLE, "tuple", "", first, elems.len(), start, line, col)
             }
             let _ = self.expect(TK_RPAREN)
             return first
@@ -1439,14 +1536,9 @@ impl Parser {
         if k == TK_LBRACKET {
             let _ = self.bump()
             self.skip_newlines()
-            let mut count = 0
-            let mut first = -1
+            let mut elems = Vec::<Int64>::new()
             while self.peek_kind() != TK_RBRACKET && self.peek_kind() != TK_EOF {
-                let elem = self.parse_expr(0, true)
-                if count == 0 {
-                    first = elem
-                }
-                count = count + 1
+                elems.push(self.parse_expr(0, true))
                 self.skip_newlines()
                 if self.peek_kind() == TK_COMMA {
                     let _ = self.bump()
@@ -1456,7 +1548,9 @@ impl Parser {
                 }
             }
             let _ = self.expect(TK_RBRACKET)
-            return self.ast.add_expr(EXPR_ARRAY, "array", "", first, count, line, col)
+            let start = self.ast.push_arg_exprs(elems.as_slice())
+            let first_e = if elems.len() > 0 { elems[0] } else { -1 }
+            return self.ast.add_expr_ext(EXPR_ARRAY, "array", "", first_e, elems.len(), start, line, col)
         }
 
         if k == TK_IDENT {
@@ -1475,15 +1569,19 @@ impl Parser {
             if allow_struct_lit && self.looks_like_struct_lit() {
                 let _ = self.bump()
                 self.skip_newlines()
-                let mut f_count = 0
+                let mut f_exprs = Vec::<Int64>::new()
                 while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
-                    let _fn = self.expect_ident("struct literal field")
-                    if self.peek_kind() == TK_COLON {
+                    let fl = self.cur_line()
+                    let fc = self.cur_col()
+                    let fnm = self.expect_ident("struct literal field")
+                    let fval = if self.peek_kind() == TK_COLON {
                         let _ = self.bump()
                         self.skip_newlines()
-                        let _fv = self.parse_expr(0, true)
+                        self.parse_expr(0, true)
+                    } else {
+                        self.ast.add_expr(EXPR_IDENT, fnm, "", -1, -1, fl, fc)
                     }
-                    f_count = f_count + 1
+                    f_exprs.push(fval)
                     self.skip_newlines()
                     if self.peek_kind() == TK_COMMA {
                         let _ = self.bump()
@@ -1493,7 +1591,8 @@ impl Parser {
                     }
                 }
                 let _ = self.expect(TK_RBRACE)
-                return self.ast.add_expr(EXPR_STRUCT_LIT, path, "", f_count, -1, line, col)
+                let start = self.ast.push_arg_exprs(f_exprs.as_slice())
+                return self.ast.add_expr_ext(EXPR_STRUCT_LIT, path, "", f_exprs.len(), f_exprs.len(), start, line, col)
             }
             if is_path {
                 return self.ast.add_expr(EXPR_PATH, path, "", -1, -1, line, col)
@@ -1518,10 +1617,9 @@ impl Parser {
             if k == TK_LPAREN {
                 let _ = self.bump()
                 self.skip_newlines()
-                let mut argc = 0
+                let mut arg_ids = Vec::<Int64>::new()
                 while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
-                    let _ = self.parse_expr(0, true)
-                    argc = argc + 1
+                    arg_ids.push(self.parse_expr(0, true))
                     self.skip_newlines()
                     if self.peek_kind() == TK_COMMA {
                         let _ = self.bump()
@@ -1531,7 +1629,8 @@ impl Parser {
                     }
                 }
                 let _ = self.expect(TK_RPAREN)
-                lhs = self.ast.add_expr(EXPR_CALL, "", "", lhs, argc, line, col)
+                let start = self.ast.push_arg_exprs(arg_ids.as_slice())
+                lhs = self.ast.add_expr_ext(EXPR_CALL, "", "", lhs, arg_ids.len(), start, line, col)
             } else if k == TK_LBRACKET {
                 let _ = self.bump()
                 self.skip_newlines()
@@ -1564,10 +1663,9 @@ impl Parser {
                     if self.peek_kind() == TK_LPAREN {
                         let _ = self.bump()
                         self.skip_newlines()
-                        let mut argc = 0
+                        let mut arg_ids = Vec::<Int64>::new()
                         while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
-                            let _ = self.parse_expr(0, true)
-                            argc = argc + 1
+                            arg_ids.push(self.parse_expr(0, true))
                             self.skip_newlines()
                             if self.peek_kind() == TK_COMMA {
                                 let _ = self.bump()
@@ -1577,7 +1675,8 @@ impl Parser {
                             }
                         }
                         let _ = self.expect(TK_RPAREN)
-                        lhs = self.ast.add_expr(EXPR_METHOD, member, "", lhs, argc, line, col)
+                        let start = self.ast.push_arg_exprs(arg_ids.as_slice())
+                        lhs = self.ast.add_expr_ext(EXPR_METHOD, member, "", lhs, arg_ids.len(), start, line, col)
                     } else {
                         lhs = self.ast.add_expr(EXPR_FIELD, member, "", lhs, -1, line, col)
                     }
@@ -1585,6 +1684,10 @@ impl Parser {
             } else if k == TK_QUESTION {
                 let _ = self.bump()
                 lhs = self.ast.add_expr(EXPR_TRY, "", "?", lhs, -1, line, col)
+            } else if k == TK_KW_AS {
+                let _ = self.bump()
+                let target_ty = self.parse_type()
+                lhs = self.ast.add_expr(EXPR_CAST, target_ty, "as", lhs, -1, line, col)
             } else {
                 break
             }
@@ -1624,6 +1727,8 @@ pub fn parse_tokens(tokens: TokenStream, diags: DiagBag) -> ParseOutput {
         pending_gt: 0,
         ast: Ast::new(),
         diags: diags,
+        pat_names: Vec::<String>::new(),
+        pat_ctors: Vec::<String>::new(),
     }
     parser.parse_program()
     return ParseOutput {

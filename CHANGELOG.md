@@ -8,7 +8,17 @@
 
 ---
 
-## `v0.6.0-dev` (In Progress — Milestones M26–M28 Verified)
+## `v0.6.0` (Verified — Milestones M26–M29)
+
+### M29 — Self-Hosting Compiler `veloc` Stage 1 (Part 2: Semantic, Decimal & Effect Checker in Pure VELO) & Official `VELO v0.6.0` Release (`VELO-SPEC-032`)
+- Completed **Stage 1 Part 2** of the pure-VELO self-hosting compiler [`veloc/`](veloc/velo.toml):
+  - Extended [`veloc/src/diag.velo`](veloc/src/diag.velo) with warning diagnostics (`warning(...)`, `W0101`), `error_count` / `warning_count`, and deterministic RFC 8259 diagnostic arrays.
+  - Extended [`veloc/src/ast.velo`](veloc/src/ast.velo) and [`veloc/src/parser.velo`](veloc/src/parser.velo) with full statement/argument/field/closure/arm-binding arena storage (`block_stmts`, `arg_exprs`, `field_names`/`field_types`, `closure_param_*`, `arm_bind_*`, `EXPR_CAST`, `else_kind`, `impl` owner metadata) without duplicating AST passes.
+  - Added [`veloc/src/checker.velo`](veloc/src/checker.velo) implementing lexical scope & name resolution (`E0201`), type checking & inference (`E0301`), forbidden implicit numeric conversions (`E0302`), call arity checking (`E0303`), exact decimal direct-`/` ban (`E0305`), incompatible `Money<C>` currency enforcement (`E0306`), default immutability checks (`E0401`), Default-Deny transitive effect enforcement (`E0501` including `unsafe`), and unused `Result` diagnostics (`W0101` + `--deny unused-result`).
+  - Added transitive local module dependency loading (`load_local_dep_asts`) and `veloc check [--deny unused-result] <file.velo>` in [`veloc/src/main.velo`](veloc/src/main.velo).
+- Bumped workspace & CLI version (`Cargo.toml`) to **`0.6.0`** while preserving additive **`VELO_ABI_V0_4` (`0x0000_0400`)** binary compatibility across all 25 workspace crates (zero external Rust dependencies).
+- Added Benchmark 5 (`benchmarks/veloc_self_parse/bench_sample.velo` + `Benchmark 5a/5b` in `benchmarks/run_benchmarks.py`) measuring `veloc` checking both the benchmark fixture (`8.80 ms` LLVM Native / `10.03 ms` WASM) and its own 2,054-line `checker.velo` (`42.99 ms` WASM / `43.38 ms` LLVM Native, 7,295 AST expressions) and published fresh `v0.6.0` numbers in `benchmarks/RESULTS.md` & `benchmarks/RESULTS.es.md`.
+- Verified end-to-end across WASM/WASI and LLVM Native in **`AT-36a..d`**: all **8** `veloc/src/*.velo` modules and flagship examples pass `veloc check` with 0 errors and bit-for-bit identical JSON, negative codes `E0201..W0101` & `--deny unused-result` match cleanly, `velo 0.6.0` CLI / `fmt --check` / `test` / `doc` pass, and bilingual docs (`EN` + `ES`) are synchronized.
 
 ### M28 — Self-Hosting Compiler `veloc` Stage 1 (Part 1: Lexer, Parser, AST & JSON Diagnostics in 100% Pure VELO) (`VELO-SPEC-031`)
 - Created the real pure-VELO self-hosting compiler package **`veloc/`** (`veloc/velo.toml` + `veloc/src/{span,diag,token,lexer,ast,parser,main}.velo`, zero Rust code inside `veloc/`):
