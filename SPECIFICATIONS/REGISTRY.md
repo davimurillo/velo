@@ -62,6 +62,7 @@
 | `VELO-SPEC-024` | 0.4.0 | Prueba de Preparación para *Self-Hosting* en VELO Puro, Benchmarks y Cierre `v0.4.0` (Hito M21) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-024-self-hosting-readiness-and-v0-4-release.md` |
 | `VELO-SPEC-025` | 0.5.0 | Motor Poscuántico Base: `std::sha3` (FIPS 202) y `std::crypto::pqc` `ML-KEM-768` (FIPS 203) en VELO Puro (Hito M22) | `VERIFIED` | `SPECIFICATIONS/SECURITY/VELO-SPEC-025-pqc-sha3-and-ml-kem-768.md` |
 | `VELO-SPEC-026` | 0.5.0 | Cifrado Autenticado (`std::crypto::aead` ChaCha20-Poly1305 RFC 8439) y Sobre Híbrido Poscuántico (`ML-KEM-768 + AEAD`) en VELO Puro (Hito M23) | `VERIFIED` | `SPECIFICATIONS/SECURITY/VELO-SPEC-026-aead-chacha20-poly1305-and-pqc-envelope.md` |
+| `VELO-SPEC-027` | 0.5.0 | Firmas Digitales Poscuánticas: `std::crypto::pqc_dsa` `ML-DSA-65` (NIST FIPS 204) en VELO Puro (Hito M24) | `VERIFIED` | `SPECIFICATIONS/SECURITY/VELO-SPEC-027-pqc-ml-dsa-65.md` |
 
 ---
 
@@ -126,9 +127,10 @@
 
 ---
 
-## 7. Matriz de Funcionalidades (`VELO v0.5.0-dev` — Hitos M22–M23 Verificados)
+## 7. Matriz de Funcionalidades (`VELO v0.5.0-dev` — Hitos M22–M24 Verificados)
 
 | Componente | Especificación | Estado | Evidencia de pruebas |
 |---|---|---|---|
 | Motor Poscuántico en VELO puro: `std::sha3` (NIST FIPS 202: `Keccak-f[1600]`, `sha3_256`, `sha3_512`, `shake128`, `shake256`) y `std::crypto::pqc` (NIST FIPS 203 `ML-KEM-768` con NTT/InvNTT *in-place*, reducción Barrett sin ramas, validaciones §7.2/§7.3, rechazo implícito en tiempo constante `ct_eq`/`ct_select_u8` y borrado volátil `zeroize`) | `VELO-SPEC-025` | `VERIFIED` | `AT-29a..d` (12 vectores oficiales NIST FIPS 202, KAT oficial NIST FIPS 203 / OpenSSL 3.6.2 bit-a-bit en `ek` 1184B / `dk` 2400B / `ct` 1088B / `ss` 32B, rechazo implícito exacto ante alteración de 1 bit, intercambio en vivo OS/WASI CSPRNG bajo `--allow-random` vs `PermissionDenied (14)`, rechazos `InvalidFormat (5)` §7.2/§7.3, `E0501`/`E0402`/`W0101`, `velo fmt --check`, `velo doc` y paridad WASM vs LLVM `O0`/`O1`) + `standard_library/core/{sha3,pqc}.velo` + `examples/pqc_ml_kem_768.velo` |
 | Cifrado Autenticado en VELO puro (`std::crypto::aead` RFC 8439 `ChaCha20-Poly1305` con Poly1305 en extremidades de 26 bits sin ramas, `ct_eq`, `ct_select_u32`, `zeroize`) y Sobre Sellado Poscuántico (`VPQ\x01`: `ML-KEM-768 + SHAKE256 KDF + ChaCha20-Poly1305` `pqc_seal`/`pqc_open`) | `VELO-SPEC-026` | `VERIFIED` | `AT-30a..d` (vectores oficiales RFC 8439 §2.4.2, §2.5.2 y §2.8.2 *Sunscreen*, sobre poscuántico determinista verificado bit-a-bit contra OpenSSL 3.6.2 ML-KEM-768 + RFC 8439, rechazo `InvalidFormat (5)` ante alteración de 1 bit en las 5 zonas cabecera/`ct_kem`/`ct_aead`/`tag`/`aad`, flujo en vivo con CSPRNG `--allow-random` vs `PermissionDenied (14)`, `E0501`/`E0402`/`W0101`, `velo fmt --check`, `velo doc` y paridad WASM vs LLVM `O0`/`O1`) + `standard_library/core/{aead,pqc}.velo` + `examples/pqc_sealed_envelope.velo` |
+| Firmas Digitales Poscuánticas en VELO puro: `std::crypto::pqc_dsa` (NIST FIPS 204 `ML-DSA-65`: `pk` 1,952 B / `sk` 4,032 B / `sig` 3,309 B, NTT/InvNTT Montgomery sin divisiones ni ramas sobre $q = 8380417$, `Decompose` exhaustivo, contexto de dominio FIPS 204, firma determinista y *hedged* con CSPRNG, `ct_eq`, `zeroize`) | `VELO-SPEC-027` | `VERIFIED` | `AT-31a..d` (KAT oficial NIST FIPS 204 / OpenSSL 3.6.2 `ML-DSA-65` bit-a-bit con contexto `"velo-tx-v1"`, rechazo `Ok(false)` ante alteración de 1 bit en mensaje/contexto/`c_tilde`/`z`/hints/clave pública, rechazo `InvalidFormat (5)` en tamaños inválidos y `ctx > 255`, firma *hedged* en vivo con CSPRNG `--allow-random` vs `PermissionDenied (14)`, `E0501`/`E0402`/`W0101`, `velo fmt --check`, `velo doc` y paridad WASM vs LLVM `O0`/`O1`) + `standard_library/core/pqc_dsa.velo` + `examples/pqc_ml_dsa_65.velo` |

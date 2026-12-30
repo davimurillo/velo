@@ -6,7 +6,7 @@
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
-> **Status:** `v0.4.0` Released · `v0.5.0-dev` Active (Milestones `M0–M23` `VERIFIED`) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Status:** `v0.4.0` Released · `v0.5.0-dev` Active (Milestones `M0–M24` `VERIFIED`) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 **VELO** is an independent, general-purpose, memory-safe, deterministic programming language with a **native 128-bit base-10 financial decimal engine** built directly into its compiler, Intermediate Representation (`VELO IR`), and modular runtime (`VELO_ABI_V0_4`).
 
@@ -23,7 +23,7 @@
 - **Multi-File Modules, Standard Library & Reproducible VPM (`M9`):**
   - Explicit `import` syntax (selective `import std::math { abs_dec }`, qualified `import billing::tax`, and aliased `import std::finance as fin`).
   - Static missing-module (`E0204`), cycle detection (`E0205`), and strict `pub` privacy enforcement (`E0206`).
-  - Pure-VELO `standard_library/core`: [`std::math`](standard_library/core/math.velo), [`std::finance`](standard_library/core/finance.velo), [`std::text`](standard_library/core/text.velo), [`std::hash`](standard_library/core/hash.velo) (FIPS 180-4 SHA-256), [`std::sha3`](standard_library/core/sha3.velo) (FIPS 202 SHA-3 & SHAKE), [`std::fs`](standard_library/core/fs.velo), [`std::io`](standard_library/core/io.velo), [`std::env`](standard_library/core/env.velo), [`std::process`](standard_library/core/process.velo), [`std::crypto`](standard_library/core/crypto.velo), [`std::crypto::aead`](standard_library/core/aead.velo) (RFC 8439 ChaCha20-Poly1305), and [`std::crypto::pqc`](standard_library/core/pqc.velo) (FIPS 203 `ML-KEM-768` + `VPQ\x01` sealed envelopes).
+  - Pure-VELO `standard_library/core`: [`std::math`](standard_library/core/math.velo), [`std::finance`](standard_library/core/finance.velo), [`std::text`](standard_library/core/text.velo), [`std::hash`](standard_library/core/hash.velo) (FIPS 180-4 SHA-256), [`std::sha3`](standard_library/core/sha3.velo) (FIPS 202 SHA-3 & SHAKE), [`std::fs`](standard_library/core/fs.velo), [`std::io`](standard_library/core/io.velo), [`std::env`](standard_library/core/env.velo), [`std::process`](standard_library/core/process.velo), [`std::crypto`](standard_library/core/crypto.velo), [`std::crypto::aead`](standard_library/core/aead.velo) (RFC 8439 ChaCha20-Poly1305), [`std::crypto::pqc`](standard_library/core/pqc.velo) (FIPS 203 `ML-KEM-768` + `VPQ\x01` sealed envelopes), and [`std::crypto::pqc_dsa`](standard_library/core/pqc_dsa.velo) (FIPS 204 `ML-DSA-65` signatures).
   - `velo.toml` manifest with SemVer + local `path` dependencies and deterministic `velo.lock` verified via FIPS 180-4 SHA-256 (`velo lock [--check]`).
 - **Safe Collections, `for` Loops, Dynamic `String` & Memory Core (`M10`):**
   - Dynamic `Vec<T>` (`[a, b, c]`, `Vec::<T>::new()`, `.push()`, `.pop()`, `.get()`, `.len()`, `.is_empty()`) with mandatory bounds-checked `v[i]` / `v[i] = x` trapping deterministically with `AbiStatus::IndexOutOfBounds (9)`, plus Move ownership (`E0402`), mutability checks (`E0401`), and iterator-invalidation prevention (`E0403`).
@@ -67,14 +67,14 @@
   - Cryptographic memory & constant-time primitives in [`std::crypto`](standard_library/core/crypto.velo): volatile `zeroize(&mut [UInt8])` (resistant to LLVM `-O1`/`-O2` DSE), branchless `ct_eq(&[UInt8], &[UInt8])`, and `ct_select_u8` / `ct_select_i16` / `ct_select_u32` preparing the post-quantum `std::crypto::pqc` engine.
 - **Self-Hosting Readiness Proof (`M21`, `VELO-SPEC-024`):**
   - Complete pure-VELO mini-compiler & exact-Decimal expression interpreter ([`examples/self_host_mini_compiler.velo`](examples/self_host_mini_compiler.velo)) reading source files via `std::fs` under Default Deny, fingerprinting with pure-VELO `std::hash::sha256_hex`, lexing raw UTF-8 `Bytes`, building recursive `Box<Expr>` ASTs with `impl Parser`, resolving symbols via `HashSet`/`HashMap`, evaluating exact 128-bit base-10 decimals, and wiping scratch memory with `Arena::reset_zeroize()`.
-- **Pure-VELO Post-Quantum Cryptography & Authenticated Envelopes (`M22–M23`, `VELO-SPEC-025`, `VELO-SPEC-026` — `v0.5.0-dev`):**
-  - [`std::sha3`](standard_library/core/sha3.velo) (NIST **FIPS 202** `Keccak-f[1600]`, `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128`, `shake256`), [`std::crypto::aead`](standard_library/core/aead.velo) (**RFC 8439 `AEAD_CHACHA20_POLY1305`** with branchless 26-bit limb Poly1305, `ct_eq`, `ct_select_u32`, and volatile `zeroize`), and [`std::crypto::pqc`](standard_library/core/pqc.velo) (NIST **FIPS 203 `ML-KEM-768`**: `ek` 1,184 B, `dk` 2,400 B, `ciphertext` 1,088 B, `shared_secret` 32 B, plus end-to-end **`VPQ\x01`** hybrid post-quantum sealed envelopes `pqc_seal` / `pqc_open` binding header, KEM ciphertext, and AAD via `SHAKE256` + `ChaCha20-Poly1305`) written 100% in pure VELO with zero external crypto dependencies.
-  - Features branchless division-free Barrett modular arithmetic and compression, in-place `&mut [Int16]` NTT/InvNTT, FIPS 203 §7.2/§7.3 key validation (`InvalidFormat = 5`), constant-time implicit rejection (`ct_eq` + `ct_select_u8`), volatile `zeroize` on intermediate secrets, Move-only key/ciphertext types (`E0402`), and Default-Deny `effects [crypto.random]` (`--allow-random`) — cross-verified bit-for-bit against **OpenSSL 3.6.2** official FIPS 203 vectors and **RFC 8439 §2.4.2/§2.5.2/§2.8.2** across both WASM/WASI and LLVM Native (`O0`/`O1`).
+- **Pure-VELO Post-Quantum Cryptography Suite (`M22–M24`, `VELO-SPEC-025`–`027` — `v0.5.0-dev`):**
+  - [`std::sha3`](standard_library/core/sha3.velo) (NIST **FIPS 202** `Keccak-f[1600]`, `sha3_256`, `sha3_512`, `shake128`, `shake256`), [`std::crypto::aead`](standard_library/core/aead.velo) (**RFC 8439 `AEAD_CHACHA20_POLY1305`** with branchless 26-bit limb Poly1305), [`std::crypto::pqc`](standard_library/core/pqc.velo) (NIST **FIPS 203 `ML-KEM-768`**: `ek` 1,184 B / `dk` 2,400 B / `ct` 1,088 B / `ss` 32 B + **`VPQ\x01`** sealed envelopes `pqc_seal`/`pqc_open`), and [`std::crypto::pqc_dsa`](standard_library/core/pqc_dsa.velo) (NIST **FIPS 204 `ML-DSA-65`** digital signatures: `pk` 1,952 B / `sk` 4,032 B / `sig` 3,309 B with Montgomery NTT over $q=8380417$, domain context separation, deterministic & hedged CSPRNG signing) — all written 100% in pure VELO with zero external crypto dependencies.
+  - Features division-free branchless Barrett/Montgomery field arithmetic and compression/decompose, in-place NTT/InvNTT, FIPS 203 §7.2/§7.3 & FIPS 204 canonical validation (`InvalidFormat = 5`), constant-time implicit rejection & verification (`ct_eq` + `ct_select_*`), volatile `zeroize` on intermediate secrets, Move-only key types (`E0402`), and Default-Deny `effects [crypto.random]` (`--allow-random`) — cross-verified bit-for-bit against **OpenSSL 3.6.2** (`ML-KEM-768` & `ML-DSA-65`) and **RFC 8439** across both WASM/WASI and LLVM Native (`O0`/`O1`).
 - **Integrated Toolchain (`velo`):** `new`, `init`, `check`, `build`, `run`, `test`, `fmt [--check]`, **`doc [path] [-o <out.md>]`** (extracts `///` doc comments, `#[repr(C)]`, generics/bounds, variants, `extern "C"`, `impl` methods, and `effects`), `lock [--check]`, and `doctor`.
 - **Dual Official Backends with Bit-for-Bit Parity:**
   - `wasm32-wasi` *(default)*: standalone ~10.6 KB `.wasm` binaries executed in Wasmtime's *Default Deny* sandbox, with `pub fn` / `pub extern "C" fn` exports and `"env"` host imports ready for browser HTML/JS and Node.js (see [`examples/web/`](examples/web/index.html) and [`examples/interop/`](examples/interop/level2_exports.velo)).
   - `native` (`--target native`): LLVM IR statically linked with `velo-rt-ffi` (`VELO_ABI_V0_4` `0x0000_0400` over `#![no_std]` `velo-rt-decimal`).
-- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **138/138** workspace tests passing, 0 Clippy warnings).
+- **Zero Third-Party Rust Crates** across all 25 workspace crates (`unsafe_code = "forbid"` in compiler & core runtime crates; **142/142** workspace tests passing, 0 Clippy warnings).
 
 ---
 
@@ -116,6 +116,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run examples/self_host_mini_compiler.velo
 ./target/debug/velo run --allow-random examples/pqc_ml_kem_768.velo
 ./target/debug/velo run --allow-random examples/pqc_sealed_envelope.velo
+./target/debug/velo run --allow-random examples/pqc_ml_dsa_65.velo
 
 # Run the exact same programs natively via LLVM
 ./target/debug/velo run --target native examples/structs_and_impl.velo
@@ -134,6 +135,7 @@ cargo build --bin velo && cargo build -p velo-rt-ffi
 ./target/debug/velo run --target native examples/self_host_mini_compiler.velo
 ./target/debug/velo run --target native --allow-random examples/pqc_ml_kem_768.velo
 ./target/debug/velo run --target native --allow-random examples/pqc_sealed_envelope.velo
+./target/debug/velo run --target native --allow-random examples/pqc_ml_dsa_65.velo
 
 # Level-1 & Level-2 C-ABI & WebAssembly Interoperability (`M11`, `M16`)
 ./target/debug/velo run --target native --profile systems \

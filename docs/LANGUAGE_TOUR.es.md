@@ -366,26 +366,35 @@ fn systems_demo() -> Result<Unit, Error> effects [sys.unsafe] {
 
 ---
 
-## 15. Criptografía Poscuántica y AEAD: `std::sha3` (FIPS 202), `std::crypto::aead` (RFC 8439) y `std::crypto::pqc` `ML-KEM-768` (FIPS 203) (`VELO-SPEC-025`, `VELO-SPEC-026`)
+## 15. Suite de Criptografía Poscuántica: `std::sha3` (FIPS 202), `std::crypto::aead` (RFC 8439), `std::crypto::pqc` `ML-KEM-768` (FIPS 203) y `std::crypto::pqc_dsa` `ML-DSA-65` (FIPS 204) (`VELO-SPEC-025`–`027`)
 
 - **NIST FIPS 202 en VELO puro (`std::sha3`):** `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128` y `shake256` construidos directamente sobre `Keccak-f[1600]` (`UInt64` + `.rotate_left`).
 - **AEAD RFC 8439 en VELO puro (`std::crypto::aead`):** `chacha20_xor`, `poly1305_mac`, `chacha20_poly1305_encrypt` / `decrypt` y `chacha20_poly1305_seal` / `open` usando Poly1305 en extremidades de 26 bits sin ramas, `ct_eq`, `ct_select_u32` y borrado volátil `zeroize`.
 - **NIST FIPS 203 y Sobres `VPQ\x01` en VELO puro (`std::crypto::pqc`):** `ML-KEM-768` (`ek` 1,184 B, `dk` 2,400 B, `ciphertext` 1,088 B, `shared_secret` 32 B) más sobres autenticados extremo a extremo `pqc_seal` / `pqc_open` que vinculan cabecera, ciphertext KEM y AAD vía `SHAKE256` + `ChaCha20-Poly1305`, protegidos por `effects [crypto.random]` (`--allow-random`).
+- **Firmas Digitales NIST FIPS 204 en VELO puro (`std::crypto::pqc_dsa`):** `ML-DSA-65` (`pk` 1,952 B, `sk` 4,032 B, `signature` 3,309 B) con separación por contexto (`ctx <= 255 B`), firma determinista (`ml_dsa_65_sign_deterministic`) y protegida *hedged* con CSPRNG (`ml_dsa_65_sign`), más verificación en tiempo constante `ml_dsa_65_verify`.
 
 ```velo
 import std::crypto { zeroize }
 import std::crypto::pqc { ml_kem_768_keygen, pqc_seal, pqc_open }
+import std::crypto::pqc_dsa { ml_dsa_65_keygen, ml_dsa_65_sign, ml_dsa_65_verify }
 
-fn pqc_sealed_transfer() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
-    let mut alice = ml_kem_768_keygen()?
+fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
+    let mut recipient = ml_kem_768_keygen()?
+    let mut signer = ml_dsa_65_keygen()?
     let payload = "TRANSFER|USD|12500.75|ACC-9001".as_bytes()
     let aad = "tx-2026-0001".as_bytes()
+    let ctx = "velo-tx-v1".as_bytes()
 
-    let envelope = pqc_seal(alice.ek.as_slice(), payload.as_slice(), aad.as_slice())?
-    let opened = pqc_open(alice.dk.as_slice(), envelope.as_slice(), aad.as_slice())?
+    // Firma con ML-DSA-65 (FIPS 204) y sella con ML-KEM-768 + ChaCha20-Poly1305 (FIPS 203 + RFC 8439)
+    let sig = ml_dsa_65_sign(signer.sk.as_slice(), payload.as_slice(), ctx.as_slice())?
+    let envelope = pqc_seal(recipient.ek.as_slice(), payload.as_slice(), aad.as_slice())?
+
+    let opened = pqc_open(recipient.dk.as_slice(), envelope.as_slice(), aad.as_slice())?
+    assert(ml_dsa_65_verify(signer.pk.as_slice(), opened.as_slice(), sig.as_slice(), ctx.as_slice())?)
     print(String::from_utf8(opened)?)
 
-    zeroize(alice.dk.as_mut_slice())
+    zeroize(recipient.dk.as_mut_slice())
+    zeroize(signer.sk.as_mut_slice())
     return Ok(())
 }
 ```

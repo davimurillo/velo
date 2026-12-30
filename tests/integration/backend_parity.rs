@@ -36,6 +36,7 @@ fn parity_all_reference_examples_wasm_vs_llvm_native() {
         "examples/self_host_mini_compiler.velo",
         "examples/pqc_ml_kem_768.velo",
         "examples/pqc_sealed_envelope.velo",
+        "examples/pqc_ml_dsa_65.velo",
     ] {
         let src = fs::read_to_string(root.join(rel)).expect("read example");
         for opt_level in [OptLevel::O0, OptLevel::O1] {

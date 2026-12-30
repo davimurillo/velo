@@ -8,7 +8,12 @@
 
 ---
 
-## `v0.5.0-dev` (In Progress — Milestones M22–M23 Verified)
+## `v0.5.0-dev` (In Progress — Milestones M22–M24 Verified)
+
+### M24 — Pure-VELO Post-Quantum Digital Signatures: `std::crypto::pqc_dsa` `ML-DSA-65` (NIST FIPS 204) (`VELO-SPEC-027`)
+- Added pure-VELO **`std::crypto::pqc_dsa`** (`standard_library/core/pqc_dsa.velo`) implementing **NIST FIPS 204 `ML-DSA-65`** (Security Category 3 / Dilithium3: $q = 8380417$, $(k,\ell) = (6,5)$, $\eta = 4$, $\tau = 49$, $\gamma_1 = 2^{19}$, $\gamma_2 = 261888$, $\omega = 55$; `pk` 1,952 B, `sk` 4,032 B, `signature` 3,309 B) with division-free branchless Montgomery reduction & NTT/InvNTT (`ZETAS_MONT[256]`), exhaustively verified `Decompose`, canonical hint packing/unpacking, domain-context separation (`M' = 0x00 || len(ctx) || ctx || M`, rejecting `ctx > 255` with `InvalidFormat = 5`), Move-only `MlDsa65KeyPair` (`E0402`), constant-time `ct_eq`, and volatile `zeroize` on secret seeds/keys.
+- Provided deterministic auditable signing (`ml_dsa_65_keygen_derand`, `ml_dsa_65_sign_derand`, `ml_dsa_65_sign_deterministic`, `ml_dsa_65_verify`) and CSPRNG hedged signing (`ml_dsa_65_keygen`, `ml_dsa_65_sign`) gated by `effects [crypto.random]` and `--allow-random`.
+- Registered `std::crypto::pqc_dsa` in `compiler/driver/src/modules.rs`, added [`examples/pqc_ml_dsa_65.velo`](examples/pqc_ml_dsa_65.velo) (included in `backend_parity.rs`), and verified bit-for-bit against **OpenSSL 3.6.2 / NIST FIPS 204 `ML-DSA-65`** across WASM/WASI and LLVM Native (`O0`/`O1`) in `AT-31a..d` (**142/142** workspace tests passing, 0 Clippy warnings).
 
 ### M23 — Pure-VELO Authenticated Encryption (`std::crypto::aead` RFC 8439) & Post-Quantum Sealed Envelopes (`VPQ\x01`) (`VELO-SPEC-026`)
 - Added pure-VELO **`std::crypto::aead`** (`standard_library/core/aead.velo`) implementing **RFC 8439 `AEAD_CHACHA20_POLY1305`**: ARX ChaCha20 over `UInt32` (zero S-box tables, counter-wrap check), exact 26-bit limb Poly1305 over $2^{130}-5$ with branchless final modular reduction (`ct_select_u32`), constant-time tag verification (`ct_eq`) before plaintext release, Move-only `AeadSealed` struct (`E0402`), volatile `zeroize` on one-time keys and keystream blocks, and both detached (`chacha20_poly1305_encrypt`/`decrypt`) and combined (`chacha20_poly1305_seal`/`open`) APIs.

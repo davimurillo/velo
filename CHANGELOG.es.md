@@ -8,7 +8,12 @@
 
 ---
 
-## `v0.5.0-dev` (En Progreso — Hitos M22–M23 Verificados)
+## `v0.5.0-dev` (En Progreso — Hitos M22–M24 Verificados)
+
+### M24 — Firmas Digitales Poscuánticas en VELO Puro: `std::crypto::pqc_dsa` `ML-DSA-65` (NIST FIPS 204) (`VELO-SPEC-027`)
+- Se añadió el módulo en VELO puro **`std::crypto::pqc_dsa`** (`standard_library/core/pqc_dsa.velo`) implementando **NIST FIPS 204 `ML-DSA-65`** (Categoría NIST 3 / Dilithium3: $q = 8380417$, $(k,\ell) = (6,5)$, $\eta = 4$, $\tau = 49$, $\gamma_1 = 2^{19}$, $\gamma_2 = 261888$, $\omega = 55$; `pk` 1,952 B, `sk` 4,032 B, `signature` 3,309 B) con reducción Montgomery y NTT/InvNTT sin divisiones ni ramas (`ZETAS_MONT[256]`), `Decompose` verificado exhaustivamente, empaquetado canónico de hints, separación de dominio por contexto (`M' = 0x00 || len(ctx) || ctx || M`, rechazando `ctx > 255` con `InvalidFormat = 5`), struct Move `MlDsa65KeyPair` (`E0402`), `ct_eq` en tiempo constante y `zeroize` volátil sobre semillas/claves secretas.
+- Se proveyó firma determinista auditable (`ml_dsa_65_keygen_derand`, `ml_dsa_65_sign_derand`, `ml_dsa_65_sign_deterministic`, `ml_dsa_65_verify`) y firma protegida *hedged* con CSPRNG (`ml_dsa_65_keygen`, `ml_dsa_65_sign`) bajo `effects [crypto.random]` y `--allow-random`.
+- Se registró `std::crypto::pqc_dsa` en `compiler/driver/src/modules.rs`, se añadió [`examples/pqc_ml_dsa_65.velo`](examples/pqc_ml_dsa_65.velo) (integrado en `backend_parity.rs`) y se verificó paridad bit-a-bit contra **OpenSSL 3.6.2 / NIST FIPS 204 `ML-DSA-65`** en WASM/WASI y LLVM Nativo (`O0`/`O1`) en `AT-31a..d` (**142/142** pruebas del workspace en verde, 0 advertencias de Clippy).
 
 ### M23 — Cifrado Autenticado en VELO Puro (`std::crypto::aead` RFC 8439) y Sobres Sellados Poscuánticos (`VPQ\x01`) (`VELO-SPEC-026`)
 - Se añadió el módulo en VELO puro **`std::crypto::aead`** (`standard_library/core/aead.velo`) implementando **RFC 8439 `AEAD_CHACHA20_POLY1305`**: ChaCha20 ARX sobre `UInt32` (cero tablas S-box, control de envoltura de contador), Poly1305 exacto en 5 extremidades de 26 bits sobre $2^{130}-5$ con reducción modular final sin ramas (`ct_select_u32`), verificación de etiqueta en tiempo constante (`ct_eq`) antes de exponer texto plano, struct Move `AeadSealed` (`E0402`), borrado volátil `zeroize` sobre claves de un solo uso y keystreams, y APIs separada (`chacha20_poly1305_encrypt`/`decrypt`) y combinada (`chacha20_poly1305_seal`/`open`).
