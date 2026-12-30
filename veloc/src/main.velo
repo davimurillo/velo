@@ -13,7 +13,7 @@
 ///   veloc build <file.velo> [-o <out.wasm>]
 
 import std::fs { read_to_string, write_bytes }
-import std::env { args }
+import std::env { args, var }
 import std::hash { sha256_hex, sha256_bytes, bytes_to_hex }
 import std::io { eprint }
 import std::process { exit }
@@ -35,7 +35,7 @@ import ast {
 }
 import parser { parse_tokens }
 import checker { check_ast_with_deps, sub_str }
-import ir { lower_and_verify_ir }
+import ir { lower_and_verify_ir, lower_and_verify_ir_with_deps }
 import codegen_wasm { compile_ir_to_wasm }
 
 fn dirname_of(path: String) -> String {
@@ -127,6 +127,79 @@ fn load_local_dep_asts(entry_dir: String, root_ast: &Ast) -> Vec<Ast> effects [f
         }
     }
     return deps
+}
+
+fn ast_imports_std_hash(ast: &Ast) -> Bool {
+    let n = ast.item_kinds.len()
+    let mut i = 0
+    while i < n {
+        if ast.item_kinds[i] == ITEM_IMPORT && ast.item_names[i] == "std::hash" {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn parent_dir_prefix(dir_pfx: String) -> String {
+    let bs = dir_pfx.as_bytes()
+    let mut n = bs.len()
+    if n > 0 && bs[n - 1] == 47u8 {
+        n = n - 1
+    }
+    let mut i = n - 1
+    while i >= 0 {
+        if bs[i] == 47u8 {
+            return sub_str(dir_pfx + "", 0, i + 1)
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+fn append_std_hash_if_needed(entry_dir: String, root_ast: &Ast, deps: &mut Vec<Ast>) -> Unit effects [fs.read, env.read] {
+    let mut need_hash = ast_imports_std_hash(root_ast)
+    let mut di = 0
+    while !need_hash && di < deps.len() {
+        let d = deps[di]
+        if ast_imports_std_hash(&d) {
+            need_hash = true
+        }
+        di = di + 1
+    }
+    if !need_hash {
+        return
+    }
+    let mut candidates = Vec::<String>::new()
+    match var("VELO_STDLIB_DIR") {
+        Ok(sdir) => {
+            if sdir != "" {
+                candidates.push(sdir + "/core/hash.velo")
+            }
+        },
+        Err(_) => {},
+    }
+    let p1 = parent_dir_prefix(entry_dir + "")
+    let p2 = parent_dir_prefix(p1 + "")
+    candidates.push(p2 + "standard_library/core/hash.velo")
+    candidates.push(p1 + "standard_library/core/hash.velo")
+    candidates.push(entry_dir + "standard_library/core/hash.velo")
+    candidates.push("standard_library/core/hash.velo")
+    let mut ci = 0
+    while ci < candidates.len() {
+        match read_to_string(candidates[ci] + "") {
+            Ok(hsrc) => {
+                let hl = lex_source(hsrc)
+                let hp = parse_tokens(hl.tokens, hl.diags)
+                if !hp.diags.has_errors() {
+                    deps.push(hp.ast)
+                    return
+                }
+            },
+            Err(_) => {},
+        }
+        ci = ci + 1
+    }
 }
 
 fn render_lex_json(file_name: String, src: String) -> (Bool, String) {
@@ -242,8 +315,8 @@ fn run_builtin_self_check() -> String {
     assert(wasm_out.len() > 64)
     assert(wasm_out[0] == 0x00u8 && wasm_out[1] == 0x61u8 && wasm_out[2] == 0x73u8 && wasm_out[3] == 0x6Du8)
 
-    // Unsupported Stage 2 Part 2 item produces explicit `E0701`
-    let u_lex = lex_source("struct Pt { x: Int64 }\nfn main() -> Unit {}\n")
+    // Unsupported Stage 3 item produces explicit `E0701`
+    let u_lex = lex_source("fn main() -> Unit {\n    let f = |x: Int64| -> Int64 { return x }\n}\n")
     let u_p = parse_tokens(u_lex.tokens, u_lex.diags)
     let u_ir = lower_and_verify_ir(u_p.ast, u_p.diags)
     assert(!u_ir.verified)
@@ -397,7 +470,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         }
         let lex_tmp = lex_source(src + "")
         let parse_tmp = parse_tokens(lex_tmp.tokens, lex_tmp.diags)
-        let deps = load_local_dep_asts(dirname_of(path + ""), &parse_tmp.ast)
+        let mut deps = load_local_dep_asts(dirname_of(path + ""), &parse_tmp.ast)
         let lex2 = lex_source(src + "")
         let parse2 = parse_tokens(lex2.tokens, lex2.diags)
         let chk = check_ast_with_deps(parse2.ast, parse2.diags, deps.as_slice(), false)
@@ -408,7 +481,8 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         }
         let lex3 = lex_source(src + "")
         let parse3 = parse_tokens(lex3.tokens, lex3.diags)
-        let ir_res = lower_and_verify_ir(parse3.ast, chk.diags)
+        append_std_hash_if_needed(dirname_of(path + ""), &parse3.ast, &mut deps)
+        let ir_res = lower_and_verify_ir_with_deps(parse3.ast, deps.as_slice(), chk.diags)
         print(ir_res.ir.to_json(path, ir_res.verified))
         if !ir_res.verified {
             exit(1)
@@ -449,7 +523,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         }
         let lex_tmp = lex_source(src + "")
         let parse_tmp = parse_tokens(lex_tmp.tokens, lex_tmp.diags)
-        let deps = load_local_dep_asts(dirname_of(in_path + ""), &parse_tmp.ast)
+        let mut deps = load_local_dep_asts(dirname_of(in_path + ""), &parse_tmp.ast)
         let lex2 = lex_source(src + "")
         let parse2 = parse_tokens(lex2.tokens, lex2.diags)
         let chk = check_ast_with_deps(parse2.ast, parse2.diags, deps.as_slice(), false)
@@ -460,7 +534,8 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         }
         let lex3 = lex_source(src + "")
         let parse3 = parse_tokens(lex3.tokens, lex3.diags)
-        let ir_res = lower_and_verify_ir(parse3.ast, chk.diags)
+        append_std_hash_if_needed(dirname_of(in_path + ""), &parse3.ast, &mut deps)
+        let ir_res = lower_and_verify_ir_with_deps(parse3.ast, deps.as_slice(), chk.diags)
         if !ir_res.verified {
             let err_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"build\",\"file\":" + json_quote(in_path + "") + ",\"output\":" + json_quote(out_path + "") + ",\"ok\":false,\"ir_verified\":false,\"diagnostics\":" + ir_res.diags.to_json_array() + "}"
             print(err_json)

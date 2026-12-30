@@ -1698,7 +1698,16 @@ impl Checker {
                 if base_ty.starts_with("Result<") { return unwrap_result_ok(base_ty) }
                 if base_ty.starts_with("Option<") { return unwrap_option_inner(base_ty) }
             }
-            if mname == "is_ok" || mname == "is_err" || mname == "is_some" || mname == "is_none" || mname == "is_empty" || mname == "contains" || mname == "contains_key" || mname == "starts_with" || mname == "ends_with" || mname == "insert" || mname == "is_cancelled" {
+            if mname == "insert" {
+                if base_ty.starts_with("HashMap<") {
+                    return "Unit"
+                }
+                return "Bool"
+            }
+            if mname == "is_ok" || mname == "is_err" || mname == "is_some" || mname == "is_none" || mname == "is_empty" || mname == "contains" || mname == "contains_key" || mname == "starts_with" || mname == "ends_with" || mname == "is_cancelled" {
+                return "Bool"
+            }
+            if mname == "remove" && base_ty.starts_with("HashSet<") {
                 return "Bool"
             }
             if mname == "len" || mname == "code" || mname == "capacity" || mname == "used" || mname == "remaining" {
@@ -1706,6 +1715,12 @@ impl Checker {
             }
             if mname == "trim" || mname == "to_upper" || mname == "to_lower" {
                 return "String"
+            }
+            if base_ty == "String" && mname == "split" {
+                return "Vec<String>"
+            }
+            if base_ty == "String" && mname == "byte_at" {
+                return "Option<UInt8>"
             }
             if mname == "as_bytes" || mname == "as_slice" {
                 if base_ty == "String" || base_ty == "Vec<UInt8>" || base_ty == "&mut [UInt8]" {
@@ -1718,6 +1733,16 @@ impl Checker {
             if mname == "as_mut_slice" && base_ty.starts_with("Vec<") {
                 return "&mut [" + extract_generic_inner(base_ty, "Vec<") + "]"
             }
+            if (base_ty.starts_with("Vec<") || base_ty.starts_with("&")) && (mname == "pop" || mname == "get") {
+                let elem = if base_ty.starts_with("Vec<") { extract_generic_inner(base_ty + "", "Vec<") } else if base_ty.starts_with("&mut [") { sub_str(base_ty + "", 6, base_ty.as_bytes().len() - 1) } else { sub_str(base_ty + "", 2, base_ty.as_bytes().len() - 1) }
+                return "Option<" + elem + ">"
+            }
+            if mname == "push" || mname == "swap" {
+                return "Unit"
+            }
+            if (mname == "wrapping_add" || mname == "wrapping_sub" || mname == "wrapping_mul" || mname == "rotate_left" || mname == "rotate_right") && is_int_type(base_ty + "") {
+                return base_ty
+            }
             if mname == "wrapping_to_u8" { return "UInt8" }
             if mname == "wrapping_to_u16" { return "UInt16" }
             if mname == "wrapping_to_u32" { return "UInt32" }
@@ -1726,12 +1751,17 @@ impl Checker {
             if mname == "wrapping_to_i16" { return "Int16" }
             if mname == "wrapping_to_i32" { return "Int32" }
             if mname == "wrapping_to_i64" { return "Int64" }
-            if base_ty.starts_with("HashMap<") && (mname == "get" || mname == "remove") {
+            if base_ty.starts_with("HashMap<") && (mname == "get" || mname == "remove" || mname == "keys" || mname == "values") {
                 let inn = extract_generic_inner(base_ty + "", "HashMap<")
                 let parts = split_top_level_comma(inn)
                 if parts.len() >= 2 {
+                    if mname == "keys" { return "Vec<" + parts[0] + ">" }
+                    if mname == "values" { return "Vec<" + parts[1] + ">" }
                     return "Option<" + parts[1] + ">"
                 }
+            }
+            if base_ty.starts_with("HashSet<") && mname == "to_vec" {
+                return "Vec<" + extract_generic_inner(base_ty + "", "HashSet<") + ">"
             }
             if base_ty == "Arena" && mname == "alloc_bytes" {
                 return "Result<&mut [UInt8], Error>"

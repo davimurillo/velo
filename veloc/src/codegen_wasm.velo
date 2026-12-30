@@ -17,6 +17,19 @@ import ir {
     IR_TY_RM,
     IR_TY_ERR,
     IR_TY_U32,
+    IR_TY_I8,
+    IR_TY_U8,
+    IR_TY_I16,
+    IR_TY_U16,
+    IR_TY_I32,
+    IR_TY_STRUCT,
+    IR_TY_ENUM,
+    IR_TY_TUPLE,
+    IR_TY_VEC,
+    IR_TY_SLICE,
+    IR_TY_OPTION,
+    IR_TY_MAP,
+    IR_TY_SET,
     CMP_EQ,
     CMP_NE,
     CMP_LT,
@@ -32,6 +45,13 @@ import ir {
     IR_OP_CONST_RM,
     IR_OP_CONST_ERR,
     IR_OP_CONST_U32,
+    IR_OP_CONST_I32,
+    IR_OP_ROTL,
+    IR_OP_ROTR,
+    IR_OP_INT_WRAP_CAST,
+    IR_OP_INT_TRY_CAST,
+    IR_OP_INT_WIDEN_CAST,
+    IR_OP_I64_PARSE,
     IR_OP_PARAM,
     IR_OP_LOCAL_GET,
     IR_OP_LOCAL_SET,
@@ -52,6 +72,9 @@ import ir {
     IR_OP_I64_TO_U64,
     IR_OP_U64_TO_I64,
     IR_OP_BOOL_EQ,
+    IR_OP_WRAP_ADD,
+    IR_OP_WRAP_SUB,
+    IR_OP_WRAP_MUL,
     IR_OP_DEC_ADD,
     IR_OP_DEC_SUB,
     IR_OP_DEC_MUL,
@@ -61,17 +84,76 @@ import ir {
     IR_OP_DEC_NEG,
     IR_OP_DEC_CMP,
     IR_OP_DEC_FROM_I64,
+    IR_OP_DEC_PARSE,
     IR_OP_STR_CONCAT,
     IR_OP_STR_EQ,
     IR_OP_STR_LEN,
+    IR_OP_STR_CONTAINS,
+    IR_OP_STR_STARTS_WITH,
+    IR_OP_STR_ENDS_WITH,
+    IR_OP_STR_TRIM,
+    IR_OP_STR_TO_UPPER,
+    IR_OP_STR_TO_LOWER,
+    IR_OP_STR_SPLIT,
     IR_OP_MAKE_OK,
     IR_OP_MAKE_ERR,
     IR_OP_IS_OK,
     IR_OP_UNWRAP_OK,
     IR_OP_UNWRAP_ERR,
+    IR_OP_MAKE_SOME,
+    IR_OP_MAKE_NONE,
+    IR_OP_IS_SOME,
+    IR_OP_UNWRAP_SOME,
     IR_OP_CALL,
     IR_OP_PRINT,
     IR_OP_ASSERT,
+    IR_OP_STRUCT_NEW,
+    IR_OP_FIELD_GET,
+    IR_OP_FIELD_SET,
+    IR_OP_TUPLE_NEW,
+    IR_OP_TUPLE_GET,
+    IR_OP_ENUM_NEW,
+    IR_OP_ENUM_TAG,
+    IR_OP_ENUM_PAYLOAD,
+    IR_OP_VEC_NEW,
+    IR_OP_VEC_PUSH,
+    IR_OP_VEC_POP,
+    IR_OP_VEC_LEN,
+    IR_OP_VEC_GET,
+    IR_OP_VEC_SET,
+    IR_OP_VEC_AS_SLICE,
+    IR_OP_SLICE_SUB,
+    IR_OP_SLICE_LEN,
+    IR_OP_SLICE_GET,
+    IR_OP_SLICE_SET,
+    IR_OP_STR_AS_BYTES,
+    IR_OP_STR_FROM_UTF8,
+    IR_OP_STR_BYTE_AT,
+    IR_OP_VEC_SWAP,
+    IR_OP_MAP_NEW,
+    IR_OP_MAP_INSERT,
+    IR_OP_MAP_GET,
+    IR_OP_MAP_CONTAINS,
+    IR_OP_MAP_REMOVE,
+    IR_OP_MAP_LEN,
+    IR_OP_MAP_KEYS,
+    IR_OP_MAP_VALUES,
+    IR_OP_SET_NEW,
+    IR_OP_SET_INSERT,
+    IR_OP_SET_CONTAINS,
+    IR_OP_SET_REMOVE,
+    IR_OP_SET_LEN,
+    IR_OP_SET_TO_VEC,
+    IR_OP_FS_READ_BYTES,
+    IR_OP_FS_READ_STR,
+    IR_OP_FS_WRITE_BYTES,
+    IR_OP_FS_WRITE_STR,
+    IR_OP_FS_EXISTS,
+    IR_OP_IO_EPRINT,
+    IR_OP_IO_READ_LINE,
+    IR_OP_ENV_ARGS,
+    IR_OP_ENV_VAR,
+    IR_OP_PROC_EXIT,
     IR_TERM_RETURN,
     IR_TERM_JUMP,
     IR_TERM_BRANCH,
@@ -84,6 +166,20 @@ import wasm_bin {
     BLOCK_I32,
     WasmFuncBody,
     WasmModuleBuilder,
+}
+import codegen_rt_col {
+    ColCoreRefs,
+    ColRtFuncs,
+    reserve_col_rt,
+    emit_col_rt_bodies,
+}
+import codegen_rt_wasi {
+    WasiNeeds,
+    WasiCoreRefs,
+    WasiRtFuncs,
+    init_wasi_rt,
+    reserve_wasi_rt,
+    emit_wasi_rt_bodies,
 }
 
 // Linear memory scratch region strictly below static data at `0x0400`
@@ -107,6 +203,13 @@ const ABI_OVERFLOW: Int64 = 1
 const ABI_DIV_ZERO: Int64 = 2
 const ABI_NON_TERM: Int64 = 3
 const ABI_INVALID_SCALE: Int64 = 4
+const ABI_INVALID_FORMAT: Int64 = 5
+const ABI_IO_ERROR: Int64 = 8
+const ABI_INDEX_OOB: Int64 = 9
+const ABI_UNWRAP_NONE: Int64 = 10
+const ABI_NOT_FOUND: Int64 = 13
+const ABI_PERMISSION_DENIED: Int64 = 14
+const ABI_INVALID_UTF8: Int64 = 17
 const ABI_ASSERT_FAILED: Int64 = 7
 
 // Exact MAX_MANTISSA = 10^38 - 1 halves
@@ -2223,6 +2326,788 @@ fn build_res_primitives(m: &mut WasmModuleBuilder, rt: &RtFuncs) -> Unit {
     m.set_func_body(rt.res_unwrap, uw)
 }
 
+fn is_signed_int_ty(ty: Int64) -> Bool {
+    return ty == IR_TY_I8 || ty == IR_TY_I16 || ty == IR_TY_I32 || ty == IR_TY_I64
+}
+
+fn int_min_val(ty: Int64) -> Int64 {
+    if ty == IR_TY_I8 { return -128 }
+    if ty == IR_TY_I16 { return -32768 }
+    if ty == IR_TY_I32 { return -2147483648 }
+    if ty == IR_TY_I64 { return (1u64 << 63u32).wrapping_to_i64() }
+    return 0
+}
+
+fn int_max_val(ty: Int64) -> Int64 {
+    if ty == IR_TY_I8 { return 127 }
+    if ty == IR_TY_U8 { return 255 }
+    if ty == IR_TY_I16 { return 32767 }
+    if ty == IR_TY_U16 { return 65535 }
+    if ty == IR_TY_I32 { return 2147483647 }
+    if ty == IR_TY_U32 { return 4294967295 }
+    if ty == IR_TY_I64 { return 9223372036854775807 }
+    return -1
+}
+
+fn int_bits(ty: Int64) -> Int64 {
+    if ty == IR_TY_I8 || ty == IR_TY_U8 { return 8 }
+    if ty == IR_TY_I16 || ty == IR_TY_U16 { return 16 }
+    if ty == IR_TY_I64 || ty == IR_TY_U64 || ty == IR_TY_STR { return 64 }
+    return 32
+}
+
+fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
+    let mut need_fs = false
+    let mut need_stdin = false
+    let mut need_env_args = false
+    let mut need_env_var = false
+    let mut need_eprint = false
+    let n = ir.inst_ops.len()
+    let mut i = 0
+    while i < n {
+        let op = ir.inst_ops[i]
+        if op >= IR_OP_FS_READ_BYTES && op <= IR_OP_FS_EXISTS { need_fs = true }
+        else if op == IR_OP_IO_EPRINT { need_eprint = true }
+        else if op == IR_OP_IO_READ_LINE { need_stdin = true }
+        else if op == IR_OP_ENV_ARGS { need_env_args = true }
+        else if op == IR_OP_ENV_VAR { need_env_var = true }
+        i = i + 1
+    }
+    return WasiNeeds {
+        need_fs: need_fs,
+        need_stdin: need_stdin,
+        need_env_args: need_env_args,
+        need_env_var: need_env_var,
+        need_eprint: need_eprint,
+    }
+}
+
+fn emit_ir_inst_m31(
+b: &mut WasmFuncBody,
+ir: &IrModule,
+ii: Int64,
+rt: &RtFuncs,
+col: &ColRtFuncs,
+wasi: &WasiRtFuncs,
+val_slots: &[Int64],
+tmp64: Int64,
+dst: Int64,
+) -> Bool {
+    let op = ir.inst_ops[ii]
+    let ty = ir.inst_tys[ii]
+    let sub = ir.inst_subs[ii]
+    let lhs = ir.inst_lhs[ii]
+    let rhs = ir.inst_rhs[ii]
+    let extra = ir.inst_extra[ii]
+
+    if op == IR_OP_CONST_ERR {
+        if extra == 1 {
+            b.local_get(val_slots[lhs])
+            b.i32_wrap_i64()
+        } else {
+            b.i32_const(lhs)
+        }
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_CONST_I32 {
+        b.i32_const(lhs)
+        b.norm_int_bits(int_bits(ty), is_signed_int_ty(ty))
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_MAKE_OK {
+        let lt = ir.inst_tys[lhs]
+        b.local_get(val_slots[lhs])
+        b.widen_if_i32(ir_val_type(lt) == VAL_I32, is_signed_int_ty(lt))
+        b.call(rt.res_ok)
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_UNWRAP_OK {
+        b.local_get(val_slots[lhs])
+        b.call(rt.res_unwrap)
+        b.narrow_if_i32(ir_val_type(ty) == VAL_I32, int_bits(ty), is_signed_int_ty(ty))
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_MAKE_SOME {
+        let lt = ir.inst_tys[lhs]
+        b.local_get(val_slots[lhs])
+        b.widen_if_i32(ir_val_type(lt) == VAL_I32, is_signed_int_ty(lt))
+        b.call(col.opt_some)
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_MAKE_NONE {
+        b.call(col.opt_none)
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_IS_SOME {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 0)
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_UNWRAP_SOME {
+        b.local_get(val_slots[lhs])
+        b.call(col.opt_unwrap)
+        b.narrow_if_i32(ir_val_type(ty) == VAL_I32, int_bits(ty), is_signed_int_ty(ty))
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_WRAP_ADD || op == IR_OP_WRAP_SUB || op == IR_OP_WRAP_MUL {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        if ir_val_type(ty) == VAL_I64 {
+            if op == IR_OP_WRAP_ADD { b.i64_add() }
+            else if op == IR_OP_WRAP_SUB { b.i64_sub() }
+            else { b.i64_mul() }
+        } else {
+            if op == IR_OP_WRAP_ADD { b.i32_add() }
+            else if op == IR_OP_WRAP_SUB { b.i32_sub() }
+            else { b.i32_mul() }
+            b.norm_int_bits(int_bits(ty), is_signed_int_ty(ty))
+        }
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_ROTL || op == IR_OP_ROTR {
+        let rty = ir.inst_tys[rhs]
+        if ir_val_type(ty) == VAL_I64 {
+            b.local_get(val_slots[lhs])
+            b.local_get(val_slots[rhs])
+            if ir_val_type(rty) == VAL_I32 { b.i64_extend_i32_u() }
+            if op == IR_OP_ROTL { b.i64_rotl() } else { b.i64_rotr() }
+            b.local_set(dst)
+            return true
+        }
+        if ty == IR_TY_U32 || ty == IR_TY_I32 {
+            b.local_get(val_slots[lhs])
+            b.local_get(val_slots[rhs])
+            if ir_val_type(rty) == VAL_I64 { b.i32_wrap_i64() }
+            if op == IR_OP_ROTL { b.i32_rotl() } else { b.i32_rotr() }
+            b.local_set(dst)
+            return true
+        }
+        let bits = if ty == IR_TY_I8 || ty == IR_TY_U8 { 8 } else { 16 }
+        let mask = if bits == 8 { 255 } else { 65535 }
+        b.local_get(val_slots[lhs])
+        b.i32_const(mask)
+        b.i32_and()
+        b.local_get(val_slots[rhs])
+        if ir_val_type(rty) == VAL_I64 { b.i32_wrap_i64() }
+        b.i32_const(bits - 1)
+        b.i32_and()
+        if op == IR_OP_ROTL { b.i32_shl() } else { b.i32_shr_u() }
+        b.local_get(val_slots[lhs])
+        b.i32_const(mask)
+        b.i32_and()
+        b.i32_const(bits)
+        b.local_get(val_slots[rhs])
+        if ir_val_type(rty) == VAL_I64 { b.i32_wrap_i64() }
+        b.i32_const(bits - 1)
+        b.i32_and()
+        b.i32_sub()
+        b.i32_const(bits - 1)
+        b.i32_and()
+        if op == IR_OP_ROTL { b.i32_shr_u() } else { b.i32_shl() }
+        b.i32_or()
+        b.norm_int_bits(bits, is_signed_int_ty(ty))
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_BIT_SHL || op == IR_OP_BIT_SHR {
+        let rty = ir.inst_tys[rhs]
+        if ir_val_type(ty) == VAL_I64 {
+            b.local_get(val_slots[lhs])
+            b.local_get(val_slots[rhs])
+            if ir_val_type(rty) == VAL_I32 { b.i64_extend_i32_u() }
+            if op == IR_OP_BIT_SHL { b.i64_shl() }
+            else if ty == IR_TY_U64 { b.i64_shr_u() }
+            else { b.i64_shr_s() }
+            b.local_set(dst)
+            return true
+        }
+        b.local_get(val_slots[lhs])
+        if op == IR_OP_BIT_SHR && !is_signed_int_ty(ty) {
+            b.norm_int_bits(int_bits(ty), false)
+        }
+        b.local_get(val_slots[rhs])
+        if ir_val_type(rty) == VAL_I64 { b.i32_wrap_i64() }
+        if op == IR_OP_BIT_SHL { b.i32_shl() }
+        else if is_signed_int_ty(ty) { b.i32_shr_s() }
+        else { b.i32_shr_u() }
+        b.norm_int_bits(int_bits(ty), is_signed_int_ty(ty))
+        b.local_set(dst)
+        return true
+    }
+
+    if ir_val_type(ty) == VAL_I32 && (ty >= IR_TY_I8 && ty <= IR_TY_I32 || ty == IR_TY_U32) {
+        if op == IR_OP_INT_ADD || op == IR_OP_INT_SUB || op == IR_OP_INT_MUL {
+            let sgn = is_signed_int_ty(ty)
+            b.local_get(val_slots[lhs])
+            b.widen_if_i32(true, sgn)
+            b.local_get(val_slots[rhs])
+            b.widen_if_i32(true, sgn)
+            if op == IR_OP_INT_ADD { b.i64_add() }
+            else if op == IR_OP_INT_SUB { b.i64_sub() }
+            else { b.i64_mul() }
+            b.local_tee(tmp64)
+            b.i64_const(int_min_val(ty))
+            b.i64_lt_s()
+            b.local_get(tmp64)
+            b.i64_const(int_max_val(ty))
+            b.i64_gt_s()
+            b.i32_or()
+            b.if_(BLOCK_EMPTY)
+            b.i32_const(ABI_OVERFLOW)
+            b.call(rt.trap)
+            b.end()
+            b.local_get(tmp64)
+            b.i32_wrap_i64()
+            b.local_set(dst)
+            return true
+        }
+        if op == IR_OP_INT_NEG {
+            b.i64_const(0)
+            b.local_get(val_slots[lhs])
+            b.widen_if_i32(true, is_signed_int_ty(ty))
+            b.i64_sub()
+            b.local_tee(tmp64)
+            b.i64_const(int_min_val(ty))
+            b.i64_lt_s()
+            b.local_get(tmp64)
+            b.i64_const(int_max_val(ty))
+            b.i64_gt_s()
+            b.i32_or()
+            b.if_(BLOCK_EMPTY)
+            b.i32_const(ABI_OVERFLOW)
+            b.call(rt.trap)
+            b.end()
+            b.local_get(tmp64)
+            b.i32_wrap_i64()
+            b.local_set(dst)
+            return true
+        }
+        if op == IR_OP_INT_DIV || op == IR_OP_INT_REM {
+            b.local_get(val_slots[rhs])
+            b.i32_eqz()
+            b.if_(BLOCK_EMPTY)
+            b.i32_const(ABI_DIV_ZERO)
+            b.call(rt.trap)
+            b.end()
+            if op == IR_OP_INT_DIV && is_signed_int_ty(ty) {
+                b.local_get(val_slots[lhs])
+                b.i32_const(int_min_val(ty))
+                b.i32_eq()
+                b.local_get(val_slots[rhs])
+                b.i32_const(-1)
+                b.i32_eq()
+                b.i32_and()
+                b.if_(BLOCK_EMPTY)
+                b.i32_const(ABI_OVERFLOW)
+                b.call(rt.trap)
+                b.end()
+            }
+            b.local_get(val_slots[lhs])
+            b.local_get(val_slots[rhs])
+            if op == IR_OP_INT_DIV {
+                if is_signed_int_ty(ty) { b.i32_div_s() } else { b.i32_div_u() }
+            } else {
+                if is_signed_int_ty(ty) { b.i32_rem_s() } else { b.i32_rem_u() }
+            }
+            b.norm_int_bits(int_bits(ty), is_signed_int_ty(ty))
+            b.local_set(dst)
+            return true
+        }
+        if op == IR_OP_BIT_AND || op == IR_OP_BIT_OR || op == IR_OP_BIT_XOR {
+            b.local_get(val_slots[lhs])
+            b.local_get(val_slots[rhs])
+            if op == IR_OP_BIT_AND { b.i32_and() }
+            else if op == IR_OP_BIT_OR { b.i32_or() }
+            else { b.i32_xor() }
+            b.norm_int_bits(int_bits(ty), is_signed_int_ty(ty))
+            b.local_set(dst)
+            return true
+        }
+        if op == IR_OP_BIT_NOT {
+            b.local_get(val_slots[lhs])
+            b.i32_const(-1)
+            b.i32_xor()
+            b.norm_int_bits(int_bits(ty), is_signed_int_ty(ty))
+            b.local_set(dst)
+            return true
+        }
+    }
+
+    if op == IR_OP_INT_WRAP_CAST || op == IR_OP_INT_WIDEN_CAST {
+        let s_is64 = ir_val_type(rhs) == VAL_I64
+        let d_is64 = ir_val_type(extra) == VAL_I64
+        b.local_get(val_slots[lhs])
+        if !s_is64 && d_is64 {
+            b.widen_if_i32(true, is_signed_int_ty(rhs))
+        } else if s_is64 && !d_is64 {
+            b.i32_wrap_i64()
+            b.norm_int_bits(int_bits(extra), is_signed_int_ty(extra))
+        } else if !s_is64 && !d_is64 {
+            b.norm_int_bits(int_bits(extra), is_signed_int_ty(extra))
+        }
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_INT_TRY_CAST {
+        b.local_get(val_slots[lhs])
+        b.widen_if_i32(ir_val_type(rhs) == VAL_I32, is_signed_int_ty(rhs))
+        b.local_set(tmp64)
+        if rhs == IR_TY_U64 {
+            if extra == IR_TY_U64 {
+                b.local_get(tmp64)
+                b.call(rt.res_ok)
+                b.local_set(dst)
+                return true
+            }
+            b.local_get(tmp64)
+            b.i64_const(int_max_val(extra))
+            b.i64_gt_u()
+        } else if extra == IR_TY_U64 {
+            b.local_get(tmp64)
+            b.i64_const(0)
+            b.i64_lt_s()
+        } else {
+            b.local_get(tmp64)
+            b.i64_const(int_min_val(extra))
+            b.i64_lt_s()
+            b.local_get(tmp64)
+            b.i64_const(int_max_val(extra))
+            b.i64_gt_s()
+            b.i32_or()
+        }
+        b.if_(BLOCK_I32)
+        b.i32_const(ABI_OVERFLOW)
+        b.call(rt.res_err)
+        b.else_()
+        b.local_get(tmp64)
+        b.call(rt.res_ok)
+        b.end()
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_I64_PARSE {
+        b.local_get(val_slots[lhs])
+        b.call(col.i64_parse)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_DEC_PARSE {
+        b.local_get(val_slots[lhs])
+        b.call(col.dec_parse)
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_STR_CONTAINS {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.call(col.str_contains)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_STR_STARTS_WITH {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.call(col.str_starts_with)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_STR_ENDS_WITH {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.call(col.str_ends_with)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_STR_TRIM {
+        b.local_get(val_slots[lhs])
+        b.call(col.str_trim)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_STR_TO_UPPER {
+        b.local_get(val_slots[lhs])
+        b.i32_const(97)
+        b.i32_const(122)
+        b.i32_const(-32)
+        b.call(col.str_case)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_STR_TO_LOWER {
+        b.local_get(val_slots[lhs])
+        b.i32_const(65)
+        b.i32_const(90)
+        b.i32_const(32)
+        b.call(col.str_case)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_STR_SPLIT {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.call(col.str_split)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_STR_AS_BYTES {
+        b.local_get(val_slots[lhs])
+        b.call(col.str_as_bytes)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_STR_FROM_UTF8 {
+        b.local_get(val_slots[lhs])
+        b.call(col.str_from_utf8)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_STR_BYTE_AT {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.call(col.str_byte_at)
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_STRUCT_NEW || op == IR_OP_TUPLE_NEW {
+        let bytes = if rhs == 0 { 8 } else { rhs * 8 }
+        b.i32_const(bytes)
+        b.call(rt.alloc)
+        b.local_set(dst)
+        let mut k = 0
+        while k < rhs {
+            let fv = ir.call_args[lhs + k]
+            let ft = ir.inst_tys[fv]
+            b.local_get(dst)
+            b.local_get(val_slots[fv])
+            b.widen_if_i32(ir_val_type(ft) == VAL_I32, is_signed_int_ty(ft))
+            b.i64_store(3, k * 8)
+            k = k + 1
+        }
+        return true
+    }
+    if op == IR_OP_FIELD_GET || op == IR_OP_TUPLE_GET {
+        b.local_get(val_slots[lhs])
+        b.i64_load(3, rhs * 8)
+        b.narrow_if_i32(ir_val_type(ty) == VAL_I32, int_bits(ty), is_signed_int_ty(ty))
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_FIELD_SET {
+        let et = ir.inst_tys[extra]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[extra])
+        b.widen_if_i32(ir_val_type(et) == VAL_I32, is_signed_int_ty(et))
+        b.i64_store(3, rhs * 8)
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ENUM_NEW {
+        let bytes = 8 + extra * 8
+        b.i32_const(bytes)
+        b.call(rt.alloc)
+        b.local_set(dst)
+        b.local_get(dst)
+        b.i64_const(lhs)
+        b.i64_store(3, 0)
+        let mut k = 0
+        while k < extra {
+            let pv = ir.call_args[rhs + k]
+            let pt = ir.inst_tys[pv]
+            b.local_get(dst)
+            b.local_get(val_slots[pv])
+            b.widen_if_i32(ir_val_type(pt) == VAL_I32, is_signed_int_ty(pt))
+            b.i64_store(3, 8 + k * 8)
+            k = k + 1
+        }
+        return true
+    }
+    if op == IR_OP_ENUM_TAG {
+        b.local_get(val_slots[lhs])
+        b.i64_load(3, 0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ENUM_PAYLOAD {
+        b.local_get(val_slots[lhs])
+        b.i64_load(3, 8 + rhs * 8)
+        b.narrow_if_i32(ir_val_type(ty) == VAL_I32, int_bits(ty), is_signed_int_ty(ty))
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_VEC_NEW {
+        b.i32_const(lhs)
+        b.i32_const(rhs)
+        b.call(col.vec_new)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_VEC_PUSH {
+        let et = ir.inst_tys[rhs]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        if extra == 1 {
+            b.call(col.vec_push_8)
+        } else {
+            b.widen_if_i32(ir_val_type(et) == VAL_I32, is_signed_int_ty(et))
+            b.call(col.vec_push_64)
+        }
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_VEC_POP {
+        b.local_get(val_slots[lhs])
+        if extra == 1 { b.call(col.vec_pop_8) } else { b.call(col.vec_pop_64) }
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_VEC_LEN || op == IR_OP_SLICE_LEN || op == IR_OP_MAP_LEN || op == IR_OP_SET_LEN {
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 4)
+        b.i64_extend_i32_u()
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_VEC_GET || op == IR_OP_SLICE_GET {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        if extra == 1 {
+            if op == IR_OP_VEC_GET { b.call(col.vec_get_8) } else { b.call(col.slice_get_8) }
+            b.norm_int_bits(int_bits(ty), is_signed_int_ty(ty))
+        } else {
+            if op == IR_OP_VEC_GET { b.call(col.vec_get_64) } else { b.call(col.slice_get_64) }
+            b.narrow_if_i32(ir_val_type(ty) == VAL_I32, int_bits(ty), is_signed_int_ty(ty))
+        }
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_VEC_SET || op == IR_OP_SLICE_SET {
+        let et = ir.inst_tys[extra]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.local_get(val_slots[extra])
+        if sub == 1 {
+            if op == IR_OP_VEC_SET { b.call(col.vec_set_8) } else { b.call(col.slice_set_8) }
+        } else {
+            b.widen_if_i32(ir_val_type(et) == VAL_I32, is_signed_int_ty(et))
+            if op == IR_OP_VEC_SET { b.call(col.vec_set_64) } else { b.call(col.slice_set_64) }
+        }
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_VEC_AS_SLICE {
+        b.local_get(val_slots[lhs])
+        b.call(col.vec_as_slice)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_SLICE_SUB {
+        if ty == IR_TY_STR {
+            b.local_get(val_slots[lhs])
+            b.local_get(val_slots[rhs])
+            b.local_get(val_slots[extra])
+            b.call(col.str_sub)
+            b.local_set(dst)
+            return true
+        }
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 0)
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 4)
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 8)
+        b.local_get(val_slots[rhs])
+        b.local_get(val_slots[extra])
+        b.call(col.slice_sub)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_VEC_SWAP {
+        let esz = sub % 16
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 0)
+        b.local_get(val_slots[lhs])
+        b.i32_load(2, 4)
+        b.i32_const(esz)
+        b.local_get(val_slots[rhs])
+        b.local_get(val_slots[extra])
+        b.call(col.buf_swap)
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_MAP_NEW || op == IR_OP_SET_NEW {
+        b.i32_const(lhs)
+        b.call(col.map_new)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_MAP_INSERT {
+        let kt = ir.inst_tys[rhs]
+        let vt = ir.inst_tys[extra]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.widen_if_i32(ir_val_type(kt) == VAL_I32, is_signed_int_ty(kt))
+        b.local_get(val_slots[extra])
+        b.widen_if_i32(ir_val_type(vt) == VAL_I32, is_signed_int_ty(vt))
+        b.call(col.map_insert)
+        b.drop_()
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_SET_INSERT {
+        let kt = ir.inst_tys[rhs]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.widen_if_i32(ir_val_type(kt) == VAL_I32, is_signed_int_ty(kt))
+        b.i64_const(1)
+        b.call(col.map_insert)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_MAP_GET {
+        let kt = ir.inst_tys[rhs]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.widen_if_i32(ir_val_type(kt) == VAL_I32, is_signed_int_ty(kt))
+        b.call(col.map_get_opt)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_MAP_CONTAINS || op == IR_OP_SET_CONTAINS {
+        let kt = ir.inst_tys[rhs]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.widen_if_i32(ir_val_type(kt) == VAL_I32, is_signed_int_ty(kt))
+        b.call(col.map_contains)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_MAP_REMOVE {
+        let kt = ir.inst_tys[rhs]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.widen_if_i32(ir_val_type(kt) == VAL_I32, is_signed_int_ty(kt))
+        b.call(col.map_remove_opt)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_SET_REMOVE {
+        let kt = ir.inst_tys[rhs]
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.widen_if_i32(ir_val_type(kt) == VAL_I32, is_signed_int_ty(kt))
+        b.call(col.map_remove_bool)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_MAP_KEYS || op == IR_OP_SET_TO_VEC {
+        b.local_get(val_slots[lhs])
+        b.call(col.map_keys)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_MAP_VALUES {
+        b.local_get(val_slots[lhs])
+        b.call(col.map_values)
+        b.local_set(dst)
+        return true
+    }
+
+    if op == IR_OP_IO_EPRINT {
+        b.local_get(val_slots[lhs])
+        b.call(wasi.eprint_str)
+        b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_IO_READ_LINE {
+        b.call(wasi.io_read_line)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_FS_READ_BYTES {
+        b.local_get(val_slots[lhs])
+        b.call(wasi.fs_read_bytes)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_FS_READ_STR {
+        b.local_get(val_slots[lhs])
+        b.call(wasi.fs_read_str)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_FS_WRITE_BYTES {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.i64_extend_i32_u()
+        b.call(wasi.fs_write_bytes)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_FS_WRITE_STR {
+        b.local_get(val_slots[lhs])
+        b.local_get(val_slots[rhs])
+        b.call(wasi.fs_write_str)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_FS_EXISTS {
+        b.local_get(val_slots[lhs])
+        b.call(wasi.fs_exists)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ENV_ARGS {
+        b.call(wasi.env_args)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_ENV_VAR {
+        b.local_get(val_slots[lhs])
+        b.call(wasi.env_var)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_PROC_EXIT {
+        b.local_get(val_slots[lhs])
+        if ir_val_type(ir.inst_tys[lhs]) == VAL_I64 { b.i32_wrap_i64() }
+        b.call(rt.wasi_proc_exit)
+        b.unreachable()
+        return true
+    }
+    return false
+}
+
 fn emit_ir_inst(
 b: &mut WasmFuncBody,
 ir: &IrModule,
@@ -2390,11 +3275,17 @@ loc_base: Int64,
 
     if op == IR_OP_INT_CMP {
         let l_ty = ir.inst_tys[lhs]
-        let is_u = l_ty == IR_TY_U64 || l_ty == IR_TY_U32
+        if ir_val_type(l_ty) == VAL_I32 {
+            let is_u = !is_signed_int_ty(l_ty)
+            b.local_get(val_slots[lhs])
+            b.local_get(val_slots[rhs])
+            b.cmp_op_i32(extra, is_u)
+            b.local_set(dst)
+            return
+        }
+        let is_u = l_ty == IR_TY_U64
         b.local_get(val_slots[lhs])
-        if l_ty == IR_TY_U32 { b.i64_extend_i32_u() }
         b.local_get(val_slots[rhs])
-        if l_ty == IR_TY_U32 { b.i64_extend_i32_u() }
         b.cmp_op(extra, is_u, false)
         b.local_set(dst)
         return
@@ -2541,8 +3432,13 @@ loc_base: Int64,
         if pty == IR_TY_STR { b.call(rt.print_str) }
         else if pty == IR_TY_I64 { b.call(rt.print_i64) }
         else if pty == IR_TY_U64 { b.call(rt.print_u64) }
-        else if pty == IR_TY_U32 { b.i64_extend_i32_u(); b.call(rt.print_u64) }
-        else if pty == IR_TY_BOOL { b.call(rt.print_bool) }
+        else if pty == IR_TY_I8 || pty == IR_TY_I16 || pty == IR_TY_I32 {
+            b.i64_extend_i32_s()
+            b.call(rt.print_i64)
+        } else if pty == IR_TY_U8 || pty == IR_TY_U16 || pty == IR_TY_U32 {
+            b.i64_extend_i32_u()
+            b.call(rt.print_u64)
+        } else if pty == IR_TY_BOOL { b.call(rt.print_bool) }
         else if pty == IR_TY_DEC || pty == IR_TY_MONEY { b.call(rt.print_dec) }
         else { b.drop_() }
         b.i32_const(0)
@@ -2567,12 +3463,15 @@ fn compile_ir_function(
 ir: &IrModule,
 fi: Int64,
 rt: &RtFuncs,
+col: &ColRtFuncs,
+wasi: &WasiRtFuncs,
 fn_wasm_map: &[Int64],
 str_ptrs: &[Int64],
 str_lens: &[Int64],
 ) -> WasmFuncBody {
     let mut b = WasmFuncBody::new()
     let p_cnt = ir.fn_p_counts[fi]
+    let tmp64 = p_cnt + b.add_local(VAL_I64)
 
     let loc_start = ir.fn_local_starts[fi]
     let loc_cnt = ir.fn_local_counts[fi]
@@ -2604,7 +3503,10 @@ str_lens: &[Int64],
         let b_ic = ir.bb_inst_counts[bb_start]
         let mut k = 0
         while k < b_ic {
-            emit_ir_inst(&mut b, ir, b_is + k, rt, fn_wasm_map, str_ptrs, str_lens, loc_slots.as_slice(), val_slots.as_slice(), loc_start)
+            let iid = b_is + k
+            if !emit_ir_inst_m31(&mut b, ir, iid, rt, col, wasi, val_slots.as_slice(), tmp64, val_slots[iid]) {
+                emit_ir_inst(&mut b, ir, iid, rt, fn_wasm_map, str_ptrs, str_lens, loc_slots.as_slice(), val_slots.as_slice(), loc_start)
+            }
             k = k + 1
         }
         let tk = ir.bb_term_kinds[bb_start]
@@ -2648,7 +3550,10 @@ str_lens: &[Int64],
         let b_ic = ir.bb_inst_counts[abs_bb]
         let mut k = 0
         while k < b_ic {
-            emit_ir_inst(&mut b, ir, b_is + k, rt, fn_wasm_map, str_ptrs, str_lens, loc_slots.as_slice(), val_slots.as_slice(), loc_start)
+            let iid = b_is + k
+            if !emit_ir_inst_m31(&mut b, ir, iid, rt, col, wasi, val_slots.as_slice(), tmp64, val_slots[iid]) {
+                emit_ir_inst(&mut b, ir, iid, rt, fn_wasm_map, str_ptrs, str_lens, loc_slots.as_slice(), val_slots.as_slice(), loc_start)
+            }
             k = k + 1
         }
         let loop_depth = bb_cnt - 1 - idx
@@ -2690,6 +3595,7 @@ fn res_fn(m: &mut WasmModuleBuilder, params: Vec<Int64>, results: Vec<Int64>) ->
 
 /// Compiles a verified `IrModule` into a standalone spec-compliant WASI `.wasm` binary.
 pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
+    let needs = scan_wasi_needs(ir)
     let mut m = WasmModuleBuilder::new(16)
     let mut pool = init_static_pool(&mut m)
 
@@ -2705,16 +3611,25 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
         si = si + 1
     }
 
+    let sb_k = intern_static_bytes(&mut m, &mut pool, "__VELO_SANDBOX".as_bytes().as_slice())
+    let ae_k = intern_static_bytes(&mut m, &mut pool, "__VELO_ALLOW_ENV".as_bytes().as_slice())
+    let vp_k = intern_static_bytes(&mut m, &mut pool, "__VELO".as_bytes().as_slice())
+
     let aligned = ((pool.next_offset + 15) >> 4) << 4
     let heap_start = if aligned < 0x1000 { 0x1000 } else { aligned }
+    let needed_pages = ((heap_start + 65535) / 65536) + 8
+    if needed_pages > m.memory_min_pages {
+        m.memory_min_pages = needed_pages
+    }
 
-    // Default-Deny minimal WASI imports (`fd_write`, `proc_exit` only)
+    // Minimal WASI imports (`fd_write`, `proc_exit` baseline + demand-driven OS/FS/Env imports)
     let fw_p = [VAL_I32, VAL_I32, VAL_I32, VAL_I32]
     let fw_r = [VAL_I32]
     let pe_p = [VAL_I32]
     let pe_r = Vec::<Int64>::new()
     let fd_write_idx = m.add_import_func("wasi_snapshot_preview1", "fd_write", fw_p.as_slice(), fw_r.as_slice())
     let proc_exit_idx = m.add_import_func("wasi_snapshot_preview1", "proc_exit", pe_p.as_slice(), pe_r.as_slice())
+    let mut wasi = init_wasi_rt(&mut m, &needs, sb_k.0, sb_k.1, ae_k.0, ae_k.1, vp_k.0, vp_k.1)
     let heap_g = m.add_global_i32(true, heap_start)
 
     let rt = RtFuncs {
@@ -2758,6 +3673,8 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
         res_err: res_fn(&mut m, [VAL_I32], [VAL_I32]),
         res_unwrap: res_fn(&mut m, [VAL_I32], [VAL_I64]),
     }
+    let col = reserve_col_rt(&mut m)
+    reserve_wasi_rt(&mut m, &mut wasi, &needs)
 
     build_alloc(&mut m, &rt)
     build_mem_copy(&mut m, &rt)
@@ -2773,6 +3690,32 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     build_big_primitives(&mut m, &rt)
     build_dec_primitives(&mut m, &rt)
     build_res_primitives(&mut m, &rt)
+
+    let col_core = ColCoreRefs {
+        alloc: rt.alloc,
+        mem_copy: rt.mem_copy,
+        str_eq: rt.str_eq,
+        trap: rt.trap,
+        res_ok: rt.res_ok,
+        res_err: rt.res_err,
+        dec_new: rt.dec_new,
+        dec_cmp: rt.dec_cmp,
+    }
+    emit_col_rt_bodies(&mut m, &col_core, &col)
+
+    let wasi_core = WasiCoreRefs {
+        alloc: rt.alloc,
+        mem_copy: rt.mem_copy,
+        write_fd: rt.write_fd,
+        res_ok: rt.res_ok,
+        res_err: rt.res_err,
+        vec_new: col.vec_new,
+        vec_grow: col.vec_grow,
+        vec_push_8: col.vec_push_8,
+        vec_push_64: col.vec_push_64,
+        str_from_utf8: col.str_from_utf8,
+    }
+    emit_wasi_rt_bodies(&mut m, &wasi_core, &wasi, &needs, fd_write_idx)
 
     // Reserve all IR functions
     let nf = ir.fn_names.len()
@@ -2798,7 +3741,7 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     // Emit user function bodies
     fi = 0
     while fi < nf {
-        let body = compile_ir_function(ir, fi, &rt, fn_wasm_map.as_slice(), str_ptrs.as_slice(), str_lens.as_slice())
+        let body = compile_ir_function(ir, fi, &rt, &col, &wasi, fn_wasm_map.as_slice(), str_ptrs.as_slice(), str_lens.as_slice())
         m.set_func_body(fn_wasm_map[fi], body)
         fi = fi + 1
     }
@@ -2827,10 +3770,13 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     m.export_memory("memory", 0)
     m.export_func("_start", start_fn)
     m.export_func("__velo_alloc", rt.alloc)
+    let mut exported = HashSet::<String>::new()
     fi = 0
     while fi < nf {
-        if ir.fn_is_pub[fi] && ir.fn_names[fi] != "_start" {
-            m.export_func(ir.fn_names[fi] + "", fn_wasm_map[fi])
+        let ename = ir.fn_names[fi] + ""
+        if ir.fn_is_pub[fi] && ename != "_start" && !ename.starts_with("__dep_") && !exported.contains(ename + "") {
+            exported.insert(ename + "")
+            m.export_func(ename, fn_wasm_map[fi])
         }
         fi = fi + 1
     }

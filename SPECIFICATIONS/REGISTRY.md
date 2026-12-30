@@ -69,6 +69,7 @@
 | `VELO-SPEC-031` | 0.6.0 | Compilador *Self-Hosting* `veloc` Etapa 1 (Parte 1: Lexer, Parser, AST y Diagnósticos JSON en 100% VELO Puro) (Hito M28) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-031-veloc-stage1-lexer-parser-ast.md` |
 | `VELO-SPEC-032` | 0.6.0 | Compilador *Self-Hosting* `veloc` Etapa 1 (Parte 2: Verificador Semántico, Decimales Exactos y Lanzamiento `v0.6.0`) (Hito M29) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-032-veloc-stage1-checker-and-v0-6-release.md` |
 | `VELO-SPEC-033` | 0.7.0-dev | Compilador *Self-Hosting* `veloc` Etapa 2 (Parte 1: `VELO IR` Tipado, `verify_ir`, Emisor Binario WebAssembly 1.0 y `veloc build` Autónomo en VELO Puro) (Hito M30) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-033-veloc-stage2-ir-and-wasm-codegen.md` |
+| `VELO-SPEC-034` | 0.7.0-dev | Compilador *Self-Hosting* `veloc` Etapa 2 (Parte 2: Tipos Compuestos, Colecciones, Enteros Fijos, WASI OS/I/O, Módulos y Bootstrap Completo) (Hito M31) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-034-veloc-stage2-composites-wasi-and-self-hosting.md` |
 
 ---
 

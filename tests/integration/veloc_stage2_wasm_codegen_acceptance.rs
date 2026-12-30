@@ -528,8 +528,8 @@ fn at_37c_veloc_stage2_negative_boundaries_default_deny_and_abort_no_wasm() {
             "E0501",
         ),
         (
-            "e0701_struct",
-            "struct Point { x: Int64 }\nfn main() -> Unit {\n    let p = Point { x: 1 }\n}\n",
+            "e0701_closure",
+            "fn main() -> Unit {\n    let f = |x: Int64| -> Int64 { return x }\n}\n",
             "E0701",
         ),
     ];

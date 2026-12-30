@@ -410,9 +410,9 @@ fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.ran
 
 ---
 
-## 17. Compilador *Self-Hosting* `veloc` Etapa 1 y Etapa 2 (`VELO-SPEC-031`, `VELO-SPEC-032`, `VELO-SPEC-033`)
+## 17. Compilador *Self-Hosting* `veloc` Etapa 1 y Etapa 2 (`VELO-SPEC-031`–`034`)
 
-`veloc/` contiene el compilador *self-hosting* escrito 100% en VELO puro (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `ir`, `wasm_bin`, `codegen_wasm`, `main`). La Etapa 1 parsea y verifica tipos, decimales y efectos, mientras la Etapa 2 Parte 1 reduce a `VELO IR` tipada SSA/CFG, ejecuta `verify_ir` (`E0901`) y emite binarios WebAssembly + WASI independientes (con runtime entero exacto `BigU512`/`Decimal128` y 6 modos de redondeo) de forma bit-a-bit idéntica en WASM/WASI y LLVM Nativo:
+`veloc/` contiene los 13 módulos del compilador *self-hosting* escrito 100% en VELO puro (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `ir`, `wasm_bin`, `codegen_rt_col`, `codegen_rt_wasi`, `codegen_wasm`, `main`). La Etapa 1 parsea y verifica tipos, decimales y efectos; la Etapa 2 Parte 1 reduce a `VELO IR` tipada SSA/CFG + `verify_ir` (`E0901`) con codegen WASM entero exacto `BigU512`/`Decimal128`; y la Etapa 2 Parte 2 (`VELO-SPEC-034`) compila enteros de ancho fijo, `struct`/`impl`, `enum`/`match`, tuplas, `Option`, `Vec`, `Bytes`, `&[T]`/`&mut [T]`, `HashMap`, `HashSet`, WASI Preview 1 modular *Default Deny*, imports locales + `std::hash` en VELO puro hasta lograr **autocompilación de punto fijo bit-a-bit (`veloc2.wasm == veloc3.wasm`)** en Wasmtime:
 
 ```zsh
 # Suite integrada de decimales exactos, verificador IR y emisor WASM
@@ -422,7 +422,7 @@ fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.ran
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check --deny unused-result examples/decimal_exact.velo
 
-# Etapa 2: emitir resumen de VELO IR verificada y compilar `.wasm` ejecutable autónomo vía `veloc`
+# Etapa 2: emitir resumen de VELO IR verificada, compilar apps y ejecutar bootstrap de punto fijo (`veloc2.wasm == veloc3.wasm`)
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- emit-ir examples/decimal_exact.velo
 ./target/debug/velo run --allow-fs . --allow-fs /tmp --allow-env veloc/src/main.velo -- build examples/decimal_exact.velo -o /tmp/decimal_exact.wasm
 wasmtime /tmp/decimal_exact.wasm

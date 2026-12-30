@@ -129,14 +129,15 @@ cd my_store
 | Audited Language Specifications | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
 <details>
-<summary><strong>For Developers: Technical Architecture & Verified Milestones (`v0.6.0` + `veloc` `VELO-SPEC-033`)</strong></summary>
+<summary><strong>For Developers: Technical Architecture & Verified Milestones (`v0.6.0` + `veloc` `VELO-SPEC-033` / `VELO-SPEC-034`)</strong></summary>
 
 - **Compiler Pipeline:** `VELO Source` → Lexer → Pratt/Recursive-Descent Parser → AST → Name/Scope → Type & Exact-Decimal Checker → Ownership & Borrowing (CFG + NLL, no mandatory GC) → Transitive Default-Deny Effects (`easy`/`pro`/`systems` profiles) → `VELO IR` → Optimizer → **WebAssembly/WASI** or **LLVM Native** (`VELO_ABI_V0_4` over `#![no_std]` `velo-rt-decimal`). Zero third-party Rust crates across all 25 workspace crates.
 - **Native Decimal Engine:** 128-bit base-10 exact arithmetic (`38` digits, zero `Float64`), fixed `Decimal<P, S>`, 6 rounding modes (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`), explicit `div_exact`/`div_round`, and typed `Money<C>`, `Percentage`, `Rate<From, To>`, `DynamicMoney`.
 - **Standard Library (`14` pure-VELO modules in `standard_library/core/`):** `math`, `finance`, `text`, `hash` (SHA-256), `sha3` (FIPS 202), `testing` (SplitMix64 property shrinking & mockable `--mock-fs`/`--mock-random`), `fs`, `io`, `env`, `process`, `crypto` (`zeroize`, `ct_eq`, OS/WASI CSPRNG), `crypto::aead` (ChaCha20-Poly1305), `crypto::pqc` (`ML-KEM-768` + `VPQ\x01`), and `crypto::pqc_dsa` (`ML-DSA-65`, verified against OpenSSL 3.6.2).
 - **Concurrency & Interop:** Scoped `TaskGroup<T>` (`fail_fast` + `CancelToken`), C99/C++11 FFI (`--emit-c-header`, `#[repr(C)]`), WebAssembly JS/TS bindings (`--emit-web-bindings`), and zero-dependency LSP 3.17 (`velo lsp`).
-- **Self-Hosting Compiler [`veloc/`](veloc/velo.toml) (100% Pure VELO):**
+- **Self-Hosting Compiler [`veloc/`](veloc/velo.toml) (100% Pure VELO — 13 Modules):**
   - **Stage 1 (`VELO-SPEC-031`, `VELO-SPEC-032`):** Full lexer, arena AST, Pratt parser, and static/decimal/effect checker (`veloc check [--deny unused-result]`).
   - **Stage 2 Part 1 (`VELO-SPEC-033`, `v0.7.0-dev`):** Typed SSA/CFG `VELO IR` + `verify_ir` (`E0901`), pure WebAssembly 1.0 binary encoder (`wasm_bin.velo`), integer-only `BigU512`/`Decimal128` WASM/WASI backend (`codegen_wasm.velo`), and `veloc emit-ir` / `veloc build` producing standalone `.wasm` executables directly runnable in Wasmtime.
+  - **Stage 2 Part 2 (`VELO-SPEC-034`, `v0.7.0-dev`):** Composites (`struct`/`impl`, `enum`/`match`, tuples, `Option`), dynamic collections (`Vec`, `Bytes`, `&[T]`/`&mut [T]`, `HashMap`, `HashSet`), fixed-width integers, modular Default-Deny WASI Preview 1 (`codegen_rt_wasi.velo`), pure-VELO `std::hash` compilation, and **bit-for-bit fixed-point self-hosting (`veloc2.wasm == veloc3.wasm`)**.
 
 </details>
