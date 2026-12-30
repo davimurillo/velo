@@ -8,6 +8,18 @@
 
 ---
 
+## `v0.7.0-dev` (In Progress — Milestone M30 `VERIFIED`)
+
+### M30 — Self-Hosting Compiler `veloc` Stage 2 (Part 1: Typed `VELO IR`, `verify_ir`, Pure-VELO WebAssembly 1.0 Binary Encoder & Standalone `veloc build`) (`VELO-SPEC-033`)
+- Evolved [`veloc/`](veloc/velo.toml) from a Stage-1 frontend/checker into a **real pure-VELO code-generating compiler** emitting standalone `.wasm` executables runnable directly under Wasmtime with zero invocation of the Stage-0 Rust compiler:
+  - [`veloc/src/ir.velo`](veloc/src/ir.velo): typed SSA/CFG `IrModule` (`Unit`, `Bool`, `Int64`, `UInt64`, `UInt32`, `Decimal` 128-bit exact, `String`, `Result<T, E>`, `Money`, `RoundingMode`, `DecimalError`, `Error`), pure integer base-10 literal parser `parse_decimal_128` (zero `Float64`), deterministic left-to-right AST→IR lowering with `UInt32` bitwise shifts and explicit `E0701` boundary diagnostics for M31 features, plus mandatory `verify_ir` invariant checker (`E0901`).
+  - [`veloc/src/wasm_bin.velo`](veloc/src/wasm_bin.velo): zero-dependency WebAssembly 1.0 binary encoder (`ByteWriter`, LEB128/SLEB128, `WasmFuncBody`, `WasmModuleBuilder`, Sections 1, 2, 3, 5, 6, 7, 10, 11).
+  - [`veloc/src/codegen_wasm.velo`](veloc/src/codegen_wasm.velo): VELO IR → WASI Preview 1 compiler (`compile_ir_to_wasm`) with multi-block `br_table` CFG state-machine dispatcher, linear-memory strings/bump allocator, and integer-only (`i32`/`i64`, zero `f32`/`f64`) `BigU512` + `Decimal128` runtime supporting all 6 rounding modes (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`).
+  - Extended [`veloc/src/parser.velo`](veloc/src/parser.velo) (`parse_if_expr` newline skip + integer radix preservation on `EXPR_INT`), [`veloc/src/checker.velo`](veloc/src/checker.velo) (`sub_str`, `&Bytes` normalization, explicit integer conversion helpers, `EXPR_TUPLE_INDEX`), and [`veloc/src/main.velo`](veloc/src/main.velo) (`veloc emit-ir` and `veloc build <file.velo> [-o <out.wasm>]` + expanded `self-check`).
+- Verified across WASM/WASI and LLVM Native in **`AT-37a..d`**: pure-VELO unit tests pass in `ir.velo`, `wasm_bin.velo`, and `main.velo`, all **11/11** `veloc/src/*.velo` modules pass `veloc check` with 0 errors, `veloc build` emits **bit-for-bit identical `.wasm` binaries** from WASM and Native hosts executing directly in Wasmtime with exact `stdout` parity vs Stage 0 `velo run`, zero float value types exist in generated `.wasm`, Default-Deny FS refuses unauthorized writes, and `E0305`/`E0306`/`E0401`/`E0701` abort cleanly without writing corrupt `.wasm` files.
+
+---
+
 ## `v0.6.0` (Verified — Milestones M26–M29)
 
 ### M29 — Self-Hosting Compiler `veloc` Stage 1 (Part 2: Semantic, Decimal & Effect Checker in Pure VELO) & Official `VELO v0.6.0` Release (`VELO-SPEC-032`)

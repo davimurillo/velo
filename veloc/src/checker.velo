@@ -77,7 +77,7 @@ fn trim_spaces(s: String) -> String {
     return s.trim()
 }
 
-fn sub_str(s: String, start: Int64, end: Int64) -> String {
+pub fn sub_str(s: String, start: Int64, end: Int64) -> String {
     let raw = s.as_bytes()
     let n = raw.len()
     let lo = if start < 0 { 0 } else { start }
@@ -140,6 +140,12 @@ pub fn norm_type(raw_ty: String) -> String {
     }
     if t == "Bytes" {
         return "Vec<UInt8>"
+    }
+    if t == "&Bytes" {
+        return "&Vec<UInt8>"
+    }
+    if t == "&mut Bytes" {
+        return "&mut Vec<UInt8>"
     }
     if t == "&[UInt8]" {
         return "&[UInt8]"
@@ -671,6 +677,11 @@ impl Checker {
         self.register_sig("Decimal::parse", ["String"], "Result<Decimal, Error>", "")
         self.register_sig("Decimal::from_i64", ["Int64"], "Decimal", "")
         self.register_sig("Int64::parse", ["String"], "Result<Int64, Error>", "")
+        self.register_sig("Int64::try_from_u64", ["UInt64"], "Result<Int64, Error>", "")
+        self.register_sig("Int64::from_u8", ["UInt8"], "Int64", "")
+        self.register_sig("UInt64::try_from_i64", ["Int64"], "Result<UInt64, Error>", "")
+        self.register_sig("UInt8::try_from_i64", ["Int64"], "Result<UInt8, Error>", "")
+        self.register_sig("UInt8::try_from_u64", ["UInt64"], "Result<UInt8, Error>", "")
         self.register_sig("Error::from_code", ["Int64"], "Error", "")
         self.register_sig("Arena::new", ["Int64"], "Result<Arena, Error>", "")
         self.register_sig0("Vec::new", "Vec<<any>>", "")
@@ -1744,8 +1755,25 @@ impl Checker {
 
         if k == EXPR_TUPLE_INDEX {
             let lhs = self.ast.expr_lhs[eid]
+            let idx_txt = self.ast.expr_texts[eid]
             let recv_ty = self.check_expr(lhs, "")
-            let _ = recv_ty
+            let base = deref_ref_type(recv_ty)
+            if base.starts_with("(") && base.ends_with(")") {
+                let nb = base.as_bytes().len()
+                if nb >= 2 {
+                    let parts = split_top_level_comma(sub_str(base, 1, nb - 1))
+                    let mut idx = 0
+                    let ib = idx_txt.as_bytes()
+                    let mut ii = 0
+                    while ii < ib.len() && ib[ii] >= 48u8 && ib[ii] <= 57u8 {
+                        idx = idx * 10 + (Int64::from_u8(ib[ii]) - 48)
+                        ii = ii + 1
+                    }
+                    if idx >= 0 && idx < parts.len() {
+                        return norm_type(parts[idx] + "")
+                    }
+                }
+            }
             return "<unknown>"
         }
 

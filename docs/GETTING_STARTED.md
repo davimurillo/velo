@@ -114,6 +114,11 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/main.velo
 ./target/debug/velo run --target native --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
 
+# Stage 2 (`VELO-SPEC-033`): inspect verified VELO IR and compile a standalone `.wasm` directly with pure-VELO `veloc`
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- emit-ir examples/decimal_exact.velo
+./target/debug/velo run --allow-fs . --allow-fs /tmp --allow-env veloc/src/main.velo -- build examples/decimal_exact.velo -o /tmp/decimal_exact.wasm
+wasmtime /tmp/decimal_exact.wasm
+
 # Build a standalone native binary and inspect emitted LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
 ./hello_native
@@ -157,7 +162,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Regression Suite & Reproducible Benchmarks
 
 ```zsh
-# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, fixed-width ints/Bytes/SHA-256, Box/&mut [T]/HashSet, Default-Deny OS/WASI I/O & CSPRNG, VELO SYSTEMS (unsafe/raw ptrs/Arena/zeroize/ct_*), self-hosting mini-compiler, post-quantum std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / VPQ envelopes / ML-DSA-65 signatures & live OpenSSL 3.6.2 interop, velo lsp, velo test v2 (std::testing property shrinking + mockable effects), pure-VELO self-hosting veloc Stage 1 (lexer/parser/AST/checker), parity, and VPM test suite (`AT-01..AT-36`)
+# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, fixed-width ints/Bytes/SHA-256, Box/&mut [T]/HashSet, Default-Deny OS/WASI I/O & CSPRNG, VELO SYSTEMS (unsafe/raw ptrs/Arena/zeroize/ct_*), self-hosting mini-compiler, post-quantum std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / VPQ envelopes / ML-DSA-65 signatures & live OpenSSL 3.6.2 interop, velo lsp, velo test v2 (std::testing property shrinking + mockable effects), pure-VELO self-hosting veloc Stage 1 & Stage 2 Part 1 (lexer/parser/AST/checker/IR/WASM codegen), parity, and VPM test suite (`AT-01..AT-37`)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

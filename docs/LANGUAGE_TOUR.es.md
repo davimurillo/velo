@@ -410,15 +410,20 @@ fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.ran
 
 ---
 
-## 17. Compilador *Self-Hosting* `veloc` Etapa 1 (`VELO-SPEC-031`, `VELO-SPEC-032`)
+## 17. Compilador *Self-Hosting* `veloc` Etapa 1 y Etapa 2 (`VELO-SPEC-031`, `VELO-SPEC-032`, `VELO-SPEC-033`)
 
-`veloc/` contiene el frontend y verificador semántico/decimal Etapa 1 escrito 100% en VELO puro (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `main`), ejecutándose de forma idéntica en WASM/WASI y LLVM Nativo:
+`veloc/` contiene el compilador *self-hosting* escrito 100% en VELO puro (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `ir`, `wasm_bin`, `codegen_wasm`, `main`). La Etapa 1 parsea y verifica tipos, decimales y efectos, mientras la Etapa 2 Parte 1 reduce a `VELO IR` tipada SSA/CFG, ejecuta `verify_ir` (`E0901`) y emite binarios WebAssembly + WASI independientes (con runtime entero exacto `BigU512`/`Decimal128` y 6 modos de redondeo) de forma bit-a-bit idéntica en WASM/WASI y LLVM Nativo:
 
 ```zsh
-# Suite integrada de decimales exactos y diagnósticos negativos
+# Suite integrada de decimales exactos, verificador IR y emisor WASM
 ./target/debug/velo run veloc/src/main.velo
 
 # Verificación estática, decimal exacta, mutabilidad y efectos Default Deny multi-archivo vía `veloc`
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check --deny unused-result examples/decimal_exact.velo
+
+# Etapa 2: emitir resumen de VELO IR verificada y compilar `.wasm` ejecutable autónomo vía `veloc`
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- emit-ir examples/decimal_exact.velo
+./target/debug/velo run --allow-fs . --allow-fs /tmp --allow-env veloc/src/main.velo -- build examples/decimal_exact.velo -o /tmp/decimal_exact.wasm
+wasmtime /tmp/decimal_exact.wasm
 ```

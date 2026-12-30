@@ -1,0 +1,1890 @@
+/// `veloc` Stage 2 — Typed VELO IR, Invariant Verifier & Deterministic AST->IR Lowering
+/// (`VELO-SPEC-005`, `VELO-SPEC-033`, M30).
+///
+/// Zero `Float32`/`Float64` usage: exact base-10 128-bit decimals are parsed verbatim
+/// using `(hi: UInt64, lo: UInt64)` limb arithmetic and verified across every IR node.
+
+import diag { DiagBag, int_to_str, json_quote }
+import ast {
+    Ast,
+    ITEM_IMPORT,
+    ITEM_FUNCTION,
+    ITEM_STRUCT,
+    ITEM_ENUM,
+    ITEM_TRAIT,
+    ITEM_IMPL,
+    ITEM_CONST,
+    ITEM_TYPE_ALIAS,
+    ITEM_EXTERN_BLOCK,
+    STMT_LET,
+    STMT_RETURN,
+    STMT_IF,
+    STMT_WHILE,
+    STMT_LOOP,
+    STMT_FOR,
+    STMT_BREAK,
+    STMT_CONTINUE,
+    STMT_DISCARD,
+    STMT_ASSERT,
+    STMT_UNSAFE,
+    STMT_ASSIGN,
+    STMT_EXPR,
+    STMT_BLOCK,
+    EXPR_INT,
+    EXPR_DEC,
+    EXPR_FLOAT,
+    EXPR_STR,
+    EXPR_BOOL,
+    EXPR_IDENT,
+    EXPR_PATH,
+    EXPR_UNARY,
+    EXPR_BINARY,
+    EXPR_CALL,
+    EXPR_METHOD,
+    EXPR_FIELD,
+    EXPR_TUPLE_INDEX,
+    EXPR_INDEX,
+    EXPR_SLICE,
+    EXPR_TRY,
+    EXPR_STRUCT_LIT,
+    EXPR_ARRAY,
+    EXPR_TUPLE,
+    EXPR_IF,
+    EXPR_MATCH,
+    EXPR_CLOSURE,
+    EXPR_UNSAFE,
+    EXPR_BLOCK,
+    EXPR_RANGE,
+    EXPR_CAST,
+}
+import checker { norm_type, sub_str }
+
+// VELO IR Types
+pub const IR_TY_INVALID: Int64 = -1
+pub const IR_TY_UNIT: Int64 = 0
+pub const IR_TY_BOOL: Int64 = 1
+pub const IR_TY_I64: Int64 = 2
+pub const IR_TY_U64: Int64 = 3
+pub const IR_TY_DEC: Int64 = 4
+pub const IR_TY_STR: Int64 = 5
+pub const IR_TY_RESULT: Int64 = 6
+pub const IR_TY_MONEY: Int64 = 7
+pub const IR_TY_RM: Int64 = 8
+pub const IR_TY_ERR: Int64 = 9
+pub const IR_TY_U32: Int64 = 10
+
+// Comparison & Rounding Constants
+pub const CMP_EQ: Int64 = 0
+pub const CMP_NE: Int64 = 1
+pub const CMP_LT: Int64 = 2
+pub const CMP_LE: Int64 = 3
+pub const CMP_GT: Int64 = 4
+pub const CMP_GE: Int64 = 5
+
+pub const RM_HALF_UP: Int64 = 0
+pub const RM_HALF_EVEN: Int64 = 1
+pub const RM_DOWN: Int64 = 2
+pub const RM_UP: Int64 = 3
+pub const RM_FLOOR: Int64 = 4
+pub const RM_CEILING: Int64 = 5
+
+// IR Opcodes
+pub const IR_OP_CONST_UNIT: Int64 = 1
+pub const IR_OP_CONST_BOOL: Int64 = 2
+pub const IR_OP_CONST_I64: Int64 = 3
+pub const IR_OP_CONST_U64: Int64 = 4
+pub const IR_OP_CONST_DEC: Int64 = 5
+pub const IR_OP_CONST_STR: Int64 = 6
+pub const IR_OP_CONST_RM: Int64 = 7
+pub const IR_OP_CONST_ERR: Int64 = 8
+pub const IR_OP_CONST_U32: Int64 = 12
+pub const IR_OP_PARAM: Int64 = 9
+
+pub const IR_OP_LOCAL_GET: Int64 = 10
+pub const IR_OP_LOCAL_SET: Int64 = 11
+
+pub const IR_OP_INT_ADD: Int64 = 20
+pub const IR_OP_INT_SUB: Int64 = 21
+pub const IR_OP_INT_MUL: Int64 = 22
+pub const IR_OP_INT_DIV: Int64 = 23
+pub const IR_OP_INT_REM: Int64 = 24
+pub const IR_OP_INT_NEG: Int64 = 25
+pub const IR_OP_INT_CMP: Int64 = 26
+pub const IR_OP_BIT_AND: Int64 = 27
+pub const IR_OP_BIT_OR: Int64 = 28
+pub const IR_OP_BIT_XOR: Int64 = 29
+pub const IR_OP_BIT_SHL: Int64 = 30
+pub const IR_OP_BIT_SHR: Int64 = 31
+pub const IR_OP_BIT_NOT: Int64 = 32
+pub const IR_OP_BOOL_NOT: Int64 = 33
+pub const IR_OP_I64_TO_U64: Int64 = 34
+pub const IR_OP_U64_TO_I64: Int64 = 35
+pub const IR_OP_BOOL_EQ: Int64 = 36
+
+pub const IR_OP_DEC_ADD: Int64 = 40
+pub const IR_OP_DEC_SUB: Int64 = 41
+pub const IR_OP_DEC_MUL: Int64 = 42
+pub const IR_OP_DEC_DIV_EXACT: Int64 = 43
+pub const IR_OP_DEC_DIV_ROUND: Int64 = 44
+pub const IR_OP_DEC_ROUND: Int64 = 45
+pub const IR_OP_DEC_NEG: Int64 = 46
+pub const IR_OP_DEC_CMP: Int64 = 47
+pub const IR_OP_DEC_FROM_I64: Int64 = 48
+
+pub const IR_OP_STR_CONCAT: Int64 = 50
+pub const IR_OP_STR_EQ: Int64 = 51
+pub const IR_OP_STR_LEN: Int64 = 52
+
+pub const IR_OP_MAKE_OK: Int64 = 60
+pub const IR_OP_MAKE_ERR: Int64 = 61
+pub const IR_OP_IS_OK: Int64 = 62
+pub const IR_OP_UNWRAP_OK: Int64 = 63
+pub const IR_OP_UNWRAP_ERR: Int64 = 64
+
+pub const IR_OP_CALL: Int64 = 70
+pub const IR_OP_PRINT: Int64 = 71
+pub const IR_OP_ASSERT: Int64 = 72
+
+// Basic Block Terminators
+pub const IR_TERM_NONE: Int64 = 0
+pub const IR_TERM_RETURN: Int64 = 1
+pub const IR_TERM_JUMP: Int64 = 2
+pub const IR_TERM_BRANCH: Int64 = 3
+pub const IR_TERM_TRAP: Int64 = 4
+
+// AbiStatus codes matching `runtime/abi/src/lib.rs`
+pub const ABI_ASSERTION_FAILED: Int64 = 7
+
+// MAX_MANTISSA = 10^38 - 1 in exact 128-bit halves
+const MAX_DEC_LO_U64: UInt64 = 687399551400673279u64
+const MAX_DEC_HI_U64: UInt64 = 5421010862427522170u64
+
+fn ir_type_name(t: Int64) -> String {
+    if t == IR_TY_UNIT { return "Unit" }
+    if t == IR_TY_BOOL { return "Bool" }
+    if t == IR_TY_I64 { return "Int64" }
+    if t == IR_TY_U64 { return "UInt64" }
+    if t == IR_TY_U32 { return "UInt32" }
+    if t == IR_TY_DEC { return "Decimal" }
+    if t == IR_TY_STR { return "String" }
+    if t == IR_TY_RESULT { return "Result" }
+    if t == IR_TY_MONEY { return "Money" }
+    if t == IR_TY_RM { return "RoundingMode" }
+    if t == IR_TY_ERR { return "Error" }
+    return "<invalid>"
+}
+
+pub fn is_dec_family(t: Int64) -> Bool {
+    return t == IR_TY_DEC || t == IR_TY_MONEY
+}
+
+pub fn is_int_family(t: Int64) -> Bool {
+    return t == IR_TY_I64 || t == IR_TY_U64 || t == IR_TY_U32
+}
+
+fn u128_le(a_lo: UInt64, a_hi: UInt64, b_lo: UInt64, b_hi: UInt64) -> Bool {
+    if a_hi < b_hi {
+        return true
+    }
+    if a_hi > b_hi {
+        return false
+    }
+    return a_lo <= b_lo
+}
+
+fn u128_mul10_add(lo: UInt64, hi: UInt64, digit: Int64) -> (Bool, UInt64, UInt64) {
+    let lo_low = lo & 4294967295u64
+    let lo_high = lo >> 32u32
+    let d_u = UInt64::try_from_i64(digit).unwrap()
+    let p0 = lo_low * 10u64 + d_u
+    let p1 = lo_high * 10u64 + (p0 >> 32u32)
+    let new_lo = (p0 & 4294967295u64) | ((p1 & 4294967295u64) << 32u32)
+    let carry = p1 >> 32u32
+
+    let hi_low = hi & 4294967295u64
+    let hi_high = hi >> 32u32
+    let hp0 = hi_low * 10u64 + carry
+    let hp1 = hi_high * 10u64 + (hp0 >> 32u32)
+    if (hp1 >> 32u32) != 0u64 {
+        return (false, 0u64, 0u64)
+    }
+    let new_hi = (hp0 & 4294967295u64) | ((hp1 & 4294967295u64) << 32u32)
+    return (true, new_lo, new_hi)
+}
+
+fn u128_div10(lo: UInt64, hi: UInt64) -> (UInt64, UInt64, Int64) {
+    // 4 x 32-bit limbs big-endian exact div/mod by 10
+    let w3 = hi >> 32u32
+    let w2 = hi & 4294967295u64
+    let w1 = lo >> 32u32
+    let w0 = lo & 4294967295u64
+
+    let q3 = w3 / 10u64
+    let r3 = w3 % 10u64
+    let c2 = (r3 << 32u32) | w2
+    let q2 = c2 / 10u64
+    let r2 = c2 % 10u64
+    let c1 = (r2 << 32u32) | w1
+    let q1 = c1 / 10u64
+    let r1 = c1 % 10u64
+    let c0 = (r1 << 32u32) | w0
+    let q0 = c0 / 10u64
+    let r0 = c0 % 10u64
+
+    let new_hi = (q3 << 32u32) | q2
+    let new_lo = (q1 << 32u32) | q0
+    let rem_i = Int64::try_from_u64(r0).unwrap()
+    return (new_lo, new_hi, rem_i)
+}
+
+/// Parses a base-10 decimal literal verbatim into `(ok, lo_i64_bits, hi_i64_bits, scale)`.
+/// Uses zero floating-point instructions.
+pub fn parse_decimal_128(raw: String) -> (Bool, Int64, Int64, Int64) {
+    let bytes = raw.as_bytes()
+    let n = bytes.len()
+    if n == 0 {
+        return (false, 0, 0, 0)
+    }
+
+    let mut i = 0
+    let mut lo = 0u64
+    let mut hi = 0u64
+    let mut frac_digits = 0
+    let mut in_frac = false
+    let mut seen_digit = false
+    let mut exp_val = 0
+    let mut exp_neg = false
+    let mut in_exp = false
+    let mut seen_exp_digit = false
+
+    while i < n {
+        let b = bytes[i]
+        if b == 95u8 {
+            i = i + 1
+            continue
+        }
+        if !in_exp {
+            if b == 46u8 {
+                if in_frac {
+                    return (false, 0, 0, 0)
+                }
+                in_frac = true
+            } else if b == 101u8 || b == 69u8 {
+                in_exp = true
+                if i + 1 < n {
+                    if bytes[i + 1] == 45u8 {
+                        exp_neg = true
+                        i = i + 1
+                    } else if bytes[i + 1] == 43u8 {
+                        i = i + 1
+                    }
+                }
+            } else if b >= 48u8 && b <= 57u8 {
+                seen_digit = true
+                let d = Int64::from_u8(b) - 48
+                let step = u128_mul10_add(lo, hi, d)
+                if !step.0 {
+                    return (false, 0, 0, 0)
+                }
+                lo = step.1
+                hi = step.2
+                if in_frac {
+                    frac_digits = frac_digits + 1
+                }
+            } else {
+                return (false, 0, 0, 0)
+            }
+        } else {
+            if b >= 48u8 && b <= 57u8 {
+                seen_exp_digit = true
+                let d = Int64::from_u8(b) - 48
+                if exp_val > 1000 {
+                    return (false, 0, 0, 0)
+                }
+                exp_val = exp_val * 10 + d
+            } else {
+                return (false, 0, 0, 0)
+            }
+        }
+        i = i + 1
+    }
+
+    if !seen_digit || (in_exp && !seen_exp_digit) {
+        return (false, 0, 0, 0)
+    }
+
+    let signed_exp = if exp_neg { 0 - exp_val } else { exp_val }
+    let mut scale = frac_digits - signed_exp
+
+    while scale < 0 {
+        let step = u128_mul10_add(lo, hi, 0)
+        if !step.0 {
+            return (false, 0, 0, 0)
+        }
+        lo = step.1
+        hi = step.2
+        scale = scale + 1
+    }
+
+    while scale > 38 {
+        let dv = u128_div10(lo, hi)
+        if dv.2 != 0 {
+            return (false, 0, 0, 0)
+        }
+        lo = dv.0
+        hi = dv.1
+        scale = scale - 1
+    }
+
+    if !u128_le(lo, hi, MAX_DEC_LO_U64, MAX_DEC_HI_U64) {
+        return (false, 0, 0, 0)
+    }
+
+    return (true, lo.wrapping_to_i64(), hi.wrapping_to_i64(), scale)
+}
+
+fn parse_int_64(raw: String) -> (Bool, Int64) {
+    let bytes = raw.as_bytes()
+    let n = bytes.len()
+    if n == 0 {
+        return (false, 0)
+    }
+    let mut radix = 10u64
+    let mut i = 0
+    if n >= 2 && bytes[0] == 48u8 {
+        let p = bytes[1]
+        if p == 120u8 || p == 88u8 {
+            radix = 16u64
+            i = 2
+        } else if p == 98u8 || p == 66u8 {
+            radix = 2u64
+            i = 2
+        } else if p == 111u8 || p == 79u8 {
+            radix = 8u64
+            i = 2
+        }
+    }
+
+    let mut acc = 0u64
+    let mut digits = 0
+    while i < n {
+        let b = bytes[i]
+        if b == 95u8 {
+            i = i + 1
+            continue
+        }
+        let mut d = -1
+        if b >= 48u8 && b <= 57u8 {
+            d = Int64::from_u8(b) - 48
+        } else if b >= 97u8 && b <= 102u8 {
+            d = Int64::from_u8(b) - 97 + 10
+        } else if b >= 65u8 && b <= 70u8 {
+            d = Int64::from_u8(b) - 65 + 10
+        }
+        if d < 0 || UInt64::try_from_i64(d).unwrap() >= radix {
+            return (false, 0)
+        }
+        digits = digits + 1
+        acc = acc.wrapping_mul(radix).wrapping_add(UInt64::try_from_i64(d).unwrap())
+        i = i + 1
+    }
+    if digits == 0 {
+        return (false, 0)
+    }
+    return (true, acc.wrapping_to_i64())
+}
+
+fn parse_ir_type_str(raw: String) -> (Int64, Int64) {
+    let t = norm_type(raw)
+    if t == "Unit" || t == "()" { return (IR_TY_UNIT, IR_TY_UNIT) }
+    if t == "Bool" { return (IR_TY_BOOL, IR_TY_UNIT) }
+    if t == "Int64" { return (IR_TY_I64, IR_TY_UNIT) }
+    if t == "UInt64" { return (IR_TY_U64, IR_TY_UNIT) }
+    if t == "UInt32" { return (IR_TY_U32, IR_TY_UNIT) }
+    if t == "Decimal" || t == "Percentage" || t.starts_with("Decimal<") { return (IR_TY_DEC, IR_TY_UNIT) }
+    if t.starts_with("Money<") { return (IR_TY_MONEY, IR_TY_DEC) }
+    if t == "String" { return (IR_TY_STR, IR_TY_UNIT) }
+    if t == "RoundingMode" { return (IR_TY_RM, IR_TY_UNIT) }
+    if t == "Error" || t == "DecimalError" { return (IR_TY_ERR, IR_TY_UNIT) }
+    if t.starts_with("Result<") && t.ends_with(">") {
+        let b = t.as_bytes()
+        let inner = sub_str(t + "", 7, b.len() - 1)
+        let mut depth = 0
+        let mut comma_pos = -1
+        let ib = inner.as_bytes()
+        let mut i = 0
+        while i < ib.len() {
+            let c = ib[i]
+            if c == 60u8 { depth = depth + 1 }
+            else if c == 62u8 { depth = depth - 1 }
+            else if c == 44u8 && depth == 0 {
+                comma_pos = i
+                break
+            }
+            i = i + 1
+        }
+        if comma_pos >= 0 {
+            let ok_str = sub_str(inner + "", 0, comma_pos)
+            let ok_pair = parse_ir_type_str(ok_str)
+            if ok_pair.0 != IR_TY_INVALID {
+                return (IR_TY_RESULT, ok_pair.0)
+            }
+        }
+    }
+    return (IR_TY_INVALID, IR_TY_UNIT)
+}
+
+fn op_to_cmp(op: String) -> Int64 {
+    if op == "==" { return CMP_EQ }
+    if op == "!=" { return CMP_NE }
+    if op == "<" { return CMP_LT }
+    if op == "<=" { return CMP_LE }
+    if op == ">" { return CMP_GT }
+    if op == ">=" { return CMP_GE }
+    return -1
+}
+
+/// Complete typed SSA/CFG VELO IR module (VELO-SPEC-005, M30).
+pub struct IrModule {
+    pub ir_major: Int64,
+    pub ir_minor: Int64,
+    pub ir_patch: Int64,
+    pub entry_fn: Int64,
+
+    // Deduplicated immutable UTF-8 string pool
+    pub strings: Vec<String>,
+    pub string_map: HashMap<String, Int64>,
+
+    // Exact 128-bit Decimal literal pool
+    pub dec_lo: Vec<Int64>,
+    pub dec_hi: Vec<Int64>,
+    pub dec_scale: Vec<Int64>,
+    pub dec_neg: Vec<Int64>,
+
+    // Functions
+    pub fn_names: Vec<String>,
+    pub fn_is_pub: Vec<Bool>,
+    pub fn_ret_types: Vec<Int64>,
+    pub fn_ret_subs: Vec<Int64>,
+    pub fn_effects: Vec<String>,
+    pub fn_p_starts: Vec<Int64>,
+    pub fn_p_counts: Vec<Int64>,
+    pub fn_local_starts: Vec<Int64>,
+    pub fn_local_counts: Vec<Int64>,
+    pub fn_bb_starts: Vec<Int64>,
+    pub fn_bb_counts: Vec<Int64>,
+
+    // Parameters & Locals
+    pub param_types: Vec<Int64>,
+    pub param_subs: Vec<Int64>,
+    pub local_types: Vec<Int64>,
+    pub local_subs: Vec<Int64>,
+
+    // Basic Blocks (contiguous per function, contiguous instructions per block)
+    pub bb_fn_ids: Vec<Int64>,
+    pub bb_inst_starts: Vec<Int64>,
+    pub bb_inst_counts: Vec<Int64>,
+    pub bb_term_kinds: Vec<Int64>,
+    pub bb_term_vals: Vec<Int64>,
+    pub bb_term_then: Vec<Int64>,
+    pub bb_term_else: Vec<Int64>,
+
+    // SSA Instructions
+    pub inst_fn_ids: Vec<Int64>,
+    pub inst_ops: Vec<Int64>,
+    pub inst_tys: Vec<Int64>,
+    pub inst_subs: Vec<Int64>,
+    pub inst_lhs: Vec<Int64>,
+    pub inst_rhs: Vec<Int64>,
+    pub inst_extra: Vec<Int64>,
+
+    // Call argument ValueIds
+    pub call_args: Vec<Int64>,
+}
+
+impl IrModule {
+    pub fn new() -> IrModule {
+        return IrModule {
+            ir_major: 0,
+            ir_minor: 4,
+            ir_patch: 0,
+            entry_fn: -1,
+            strings: Vec::<String>::new(),
+            string_map: HashMap::<String, Int64>::new(),
+            dec_lo: Vec::<Int64>::new(),
+            dec_hi: Vec::<Int64>::new(),
+            dec_scale: Vec::<Int64>::new(),
+            dec_neg: Vec::<Int64>::new(),
+            fn_names: Vec::<String>::new(),
+            fn_is_pub: Vec::<Bool>::new(),
+            fn_ret_types: Vec::<Int64>::new(),
+            fn_ret_subs: Vec::<Int64>::new(),
+            fn_effects: Vec::<String>::new(),
+            fn_p_starts: Vec::<Int64>::new(),
+            fn_p_counts: Vec::<Int64>::new(),
+            fn_local_starts: Vec::<Int64>::new(),
+            fn_local_counts: Vec::<Int64>::new(),
+            fn_bb_starts: Vec::<Int64>::new(),
+            fn_bb_counts: Vec::<Int64>::new(),
+            param_types: Vec::<Int64>::new(),
+            param_subs: Vec::<Int64>::new(),
+            local_types: Vec::<Int64>::new(),
+            local_subs: Vec::<Int64>::new(),
+            bb_fn_ids: Vec::<Int64>::new(),
+            bb_inst_starts: Vec::<Int64>::new(),
+            bb_inst_counts: Vec::<Int64>::new(),
+            bb_term_kinds: Vec::<Int64>::new(),
+            bb_term_vals: Vec::<Int64>::new(),
+            bb_term_then: Vec::<Int64>::new(),
+            bb_term_else: Vec::<Int64>::new(),
+            inst_fn_ids: Vec::<Int64>::new(),
+            inst_ops: Vec::<Int64>::new(),
+            inst_tys: Vec::<Int64>::new(),
+            inst_subs: Vec::<Int64>::new(),
+            inst_lhs: Vec::<Int64>::new(),
+            inst_rhs: Vec::<Int64>::new(),
+            inst_extra: Vec::<Int64>::new(),
+            call_args: Vec::<Int64>::new(),
+        }
+    }
+
+    pub fn add_string(&mut self, s: String) -> Int64 {
+        match self.string_map.get(s + "") {
+            Some(idx) => { return idx },
+            None => {},
+        }
+        let idx = self.strings.len()
+        self.strings.push(s + "")
+        self.string_map.insert(s, idx)
+        return idx
+    }
+
+    pub fn add_dec(&mut self, lo: Int64, hi: Int64, scale: Int64, neg: Int64) -> Int64 {
+        let id = self.dec_lo.len()
+        self.dec_lo.push(lo)
+        self.dec_hi.push(hi)
+        self.dec_scale.push(scale)
+        self.dec_neg.push(neg)
+        return id
+    }
+
+    pub fn emit_inst(
+    &mut self,
+    fn_id: Int64,
+    op: Int64,
+    ty: Int64,
+    sub_ty: Int64,
+    lhs: Int64,
+    rhs: Int64,
+    extra: Int64,
+    ) -> Int64 {
+        let vid = self.inst_ops.len()
+        self.inst_fn_ids.push(fn_id)
+        self.inst_ops.push(op)
+        self.inst_tys.push(ty)
+        self.inst_subs.push(sub_ty)
+        self.inst_lhs.push(lhs)
+        self.inst_rhs.push(rhs)
+        self.inst_extra.push(extra)
+        return vid
+    }
+
+    pub fn to_json(&self, file_name: String, verified: Bool) -> String {
+        let ok_str = if verified { "true" } else { "false" }
+        let mut fns_json = "["
+        let nf = self.fn_names.len()
+        let mut fi = 0
+        while fi < nf {
+            if fi > 0 {
+                fns_json = fns_json + ","
+            }
+            fns_json = fns_json + "{\"name\":" + json_quote(self.fn_names[fi] + "") + ",\"params\":" + int_to_str(self.fn_p_counts[fi]) + ",\"locals\":" + int_to_str(self.fn_local_counts[fi]) + ",\"blocks\":" + int_to_str(self.fn_bb_counts[fi]) + ",\"ret\":" + json_quote(ir_type_name(self.fn_ret_types[fi])) + ",\"effects\":" + json_quote(self.fn_effects[fi] + "") + "}"
+            fi = fi + 1
+        }
+        fns_json = fns_json + "]"
+        return "{\"stage\":\"veloc-stage2\",\"cmd\":\"emit-ir\",\"file\":" + json_quote(file_name) + ",\"ir_version\":\"0.4.0\",\"ir_verified\":" + ok_str + ",\"strings\":" + int_to_str(self.strings.len()) + ",\"decimals\":" + int_to_str(self.dec_lo.len()) + ",\"functions\":" + int_to_str(nf) + ",\"blocks\":" + int_to_str(self.bb_term_kinds.len()) + ",\"instructions\":" + int_to_str(self.inst_ops.len()) + ",\"entry_fn\":" + int_to_str(self.entry_fn) + ",\"fn_table\":" + fns_json + "}"
+    }
+}
+
+/// Mandatory VELO IR invariant verifier (VELO-SPEC-005 §4, E0901).
+pub fn verify_ir(ir: &IrModule, diags: &mut DiagBag) -> Bool {
+    if ir.ir_major != 0 || ir.ir_minor != 4 {
+        diags.error("E0901", "incompatible VELO IR version", 1, 1, 0, 0)
+        return false
+    }
+
+    let nf = ir.fn_names.len()
+    let n_bbs = ir.bb_term_kinds.len()
+    let n_insts = ir.inst_ops.len()
+    let n_locs = ir.local_types.len()
+    let n_strs = ir.strings.len()
+    let n_decs = ir.dec_lo.len()
+    let n_cargs = ir.call_args.len()
+
+    let mut fi = 0
+    while fi < nf {
+        let bb_start = ir.fn_bb_starts[fi]
+        let bb_cnt = ir.fn_bb_counts[fi]
+        if bb_cnt <= 0 {
+            diags.error("E0901", "IR function `" + ir.fn_names[fi] + "` has no basic blocks", 1, 1, 0, 0)
+            return false
+        }
+        let bb_end = bb_start + bb_cnt
+        let loc_start = ir.fn_local_starts[fi]
+        let loc_end = loc_start + ir.fn_local_counts[fi]
+        let ret_ty = ir.fn_ret_types[fi]
+
+        let mut bi = bb_start
+        while bi < bb_end {
+            if bi < 0 || bi >= n_bbs || ir.bb_fn_ids[bi] != fi {
+                diags.error("E0901", "invalid basic block ownership in IR", 1, 1, 0, 0)
+                return false
+            }
+            let is_start = ir.bb_inst_starts[bi]
+            let is_cnt = ir.bb_inst_counts[bi]
+            let mut ii = is_start
+            let is_end = is_start + is_cnt
+            while ii < is_end {
+                if ii < 0 || ii >= n_insts || ir.inst_fn_ids[ii] != fi {
+                    diags.error("E0901", "invalid instruction index or function ownership in IR", 1, 1, 0, 0)
+                    return false
+                }
+                let op = ir.inst_ops[ii]
+                let ty = ir.inst_tys[ii]
+                let lhs = ir.inst_lhs[ii]
+                let rhs = ir.inst_rhs[ii]
+                let extra = ir.inst_extra[ii]
+
+                if ty == IR_TY_INVALID {
+                    diags.error("E0901", "instruction has invalid IR type", 1, 1, 0, 0)
+                    return false
+                }
+                if op == IR_OP_CONST_DEC && (lhs < 0 || lhs >= n_decs || ty != IR_TY_DEC) {
+                    diags.error("E0901", "invalid ConstDecimal literal pool index or type", 1, 1, 0, 0)
+                    return false
+                }
+                if op == IR_OP_CONST_STR && (lhs < 0 || lhs >= n_strs || ty != IR_TY_STR) {
+                    diags.error("E0901", "invalid ConstString pool index or type", 1, 1, 0, 0)
+                    return false
+                }
+                if op == IR_OP_LOCAL_GET {
+                    if lhs < loc_start || lhs >= loc_end || ir.local_types[lhs] != ty {
+                        diags.error("E0901", "LocalGet index or type mismatch in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_LOCAL_SET {
+                    if lhs < loc_start || lhs >= loc_end || rhs < 0 || rhs >= n_insts || ir.inst_fn_ids[rhs] != fi {
+                        diags.error("E0901", "LocalSet operand out of bounds in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                    if ir.local_types[lhs] != ir.inst_tys[rhs] {
+                        diags.error("E0901", "LocalSet type mismatch in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op >= IR_OP_INT_ADD && op <= IR_OP_INT_CMP && op != IR_OP_INT_NEG {
+                    if lhs < 0 || rhs < 0 || lhs >= n_insts || rhs >= n_insts || ir.inst_fn_ids[lhs] != fi || ir.inst_fn_ids[rhs] != fi {
+                        diags.error("E0901", "invalid SSA integer operand ID", 1, 1, 0, 0)
+                        return false
+                    }
+                    if !is_int_family(ir.inst_tys[lhs]) || ir.inst_tys[lhs] != ir.inst_tys[rhs] {
+                        diags.error("E0901", "integer IR op requires matching integer operand types", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_BIT_AND || op == IR_OP_BIT_OR || op == IR_OP_BIT_XOR {
+                    if lhs < 0 || rhs < 0 || lhs >= n_insts || rhs >= n_insts || ir.inst_fn_ids[lhs] != fi || ir.inst_fn_ids[rhs] != fi {
+                        diags.error("E0901", "invalid SSA bitwise operand ID", 1, 1, 0, 0)
+                        return false
+                    }
+                    if !is_int_family(ir.inst_tys[lhs]) || ir.inst_tys[lhs] != ir.inst_tys[rhs] {
+                        diags.error("E0901", "bitwise IR op requires matching integer operand types", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_BIT_SHL || op == IR_OP_BIT_SHR {
+                    if lhs < 0 || rhs < 0 || lhs >= n_insts || rhs >= n_insts || ir.inst_fn_ids[lhs] != fi || ir.inst_fn_ids[rhs] != fi {
+                        diags.error("E0901", "invalid SSA shift operand ID", 1, 1, 0, 0)
+                        return false
+                    }
+                    if !is_int_family(ir.inst_tys[lhs]) || (ir.inst_tys[rhs] != IR_TY_U32 && ir.inst_tys[rhs] != ir.inst_tys[lhs]) {
+                        diags.error("E0901", "shift IR op requires integer LHS and UInt32 shift count", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_DEC_ADD || op == IR_OP_DEC_SUB || op == IR_OP_DEC_MUL || op == IR_OP_DEC_DIV_EXACT || op == IR_OP_DEC_CMP {
+                    if lhs < 0 || rhs < 0 || lhs >= n_insts || rhs >= n_insts || ir.inst_fn_ids[lhs] != fi || ir.inst_fn_ids[rhs] != fi {
+                        diags.error("E0901", "invalid SSA decimal operand ID", 1, 1, 0, 0)
+                        return false
+                    }
+                    if !is_dec_family(ir.inst_tys[lhs]) || !is_dec_family(ir.inst_tys[rhs]) {
+                        diags.error("E0901", "decimal IR op requires exact Decimal/Money operands", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_DEC_ROUND || op == IR_OP_DEC_DIV_ROUND {
+                    if lhs < 0 || lhs >= n_insts || !is_dec_family(ir.inst_tys[lhs]) {
+                        diags.error("E0901", "decimal round requires Decimal LHS", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_CALL {
+                    let target_fn = lhs
+                    let a_start = rhs
+                    let argc = extra
+                    if target_fn < 0 || target_fn >= nf || a_start < 0 || a_start + argc > n_cargs || argc != ir.fn_p_counts[target_fn] {
+                        diags.error("E0901", "Call instruction target or argument count mismatch in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                    let mut ak = 0
+                    while ak < argc {
+                        let av = ir.call_args[a_start + ak]
+                        if av < 0 || av >= n_insts || ir.inst_fn_ids[av] != fi {
+                            diags.error("E0901", "Call argument SSA ValueId out of scope", 1, 1, 0, 0)
+                            return false
+                        }
+                        let pt = ir.param_types[ir.fn_p_starts[target_fn] + ak]
+                        if ir.inst_tys[av] != pt {
+                            diags.error("E0901", "Call argument type mismatch in IR", 1, 1, 0, 0)
+                            return false
+                        }
+                        ak = ak + 1
+                    }
+                }
+                ii = ii + 1
+            }
+
+            let tk = ir.bb_term_kinds[bi]
+            let tv = ir.bb_term_vals[bi]
+            let t_then = ir.bb_term_then[bi]
+            let t_else = ir.bb_term_else[bi]
+            if tk == IR_TERM_NONE {
+                diags.error("E0901", "unterminated basic block in IR", 1, 1, 0, 0)
+                return false
+            }
+            if tk == IR_TERM_RETURN {
+                if tv < 0 || tv >= n_insts || ir.inst_fn_ids[tv] != fi {
+                    diags.error("E0901", "Return references out-of-scope ValueId", 1, 1, 0, 0)
+                    return false
+                }
+                if ir.inst_tys[tv] != ret_ty {
+                    diags.error("E0901", "Return ValueId type mismatches function return type in IR", 1, 1, 0, 0)
+                    return false
+                }
+            }
+            if tk == IR_TERM_JUMP {
+                if t_then < bb_start || t_then >= bb_end {
+                    diags.error("E0901", "Jump target block out of function bounds in IR", 1, 1, 0, 0)
+                    return false
+                }
+            }
+            if tk == IR_TERM_BRANCH {
+                if tv < 0 || tv >= n_insts || ir.inst_fn_ids[tv] != fi || ir.inst_tys[tv] != IR_TY_BOOL {
+                    diags.error("E0901", "Branch condition must be Bool SSA ValueId in IR", 1, 1, 0, 0)
+                    return false
+                }
+                if t_then < bb_start || t_then >= bb_end || t_else < bb_start || t_else >= bb_end {
+                    diags.error("E0901", "Branch targets out of function bounds in IR", 1, 1, 0, 0)
+                    return false
+                }
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+
+    let _ = n_locs
+    return true
+}
+
+struct IrBuilder {
+    pub ast: Ast,
+    pub mod_ir: IrModule,
+    pub diags: DiagBag,
+
+    pub fn_map: HashMap<String, Int64>,
+    pub const_exprs: HashMap<String, Int64>,
+    pub const_tys: HashMap<String, Int64>,
+    pub const_subs: HashMap<String, Int64>,
+
+    pub cur_fn: Int64,
+    pub cur_bb: Int64,
+    pub cur_terminated: Bool,
+
+    // Lexical scopes mapping variable names -> local IDs inside cur_fn
+    pub var_names: Vec<String>,
+    pub var_locs: Vec<Int64>,
+    pub var_depths: Vec<Int64>,
+    pub scope_depth: Int64,
+
+    // Loop break/continue BB target stacks
+    pub loop_cond_bbs: Vec<Int64>,
+    pub loop_exit_bbs: Vec<Int64>,
+}
+
+impl IrBuilder {
+    fn new(ast: Ast, diags: DiagBag) -> IrBuilder {
+        return IrBuilder {
+            ast: ast,
+            mod_ir: IrModule::new(),
+            diags: diags,
+            fn_map: HashMap::<String, Int64>::new(),
+            const_exprs: HashMap::<String, Int64>::new(),
+            const_tys: HashMap::<String, Int64>::new(),
+            const_subs: HashMap::<String, Int64>::new(),
+            cur_fn: -1,
+            cur_bb: -1,
+            cur_terminated: false,
+            var_names: Vec::<String>::new(),
+            var_locs: Vec::<Int64>::new(),
+            var_depths: Vec::<Int64>::new(),
+            scope_depth: 0,
+            loop_cond_bbs: Vec::<Int64>::new(),
+            loop_exit_bbs: Vec::<Int64>::new(),
+        }
+    }
+
+    fn err_unsupported(&mut self, msg: String, line: Int64, col: Int64) -> Unit {
+        self.diags.error("E0701", msg, line, col, 0, 0)
+    }
+
+    fn push_scope(&mut self) -> Unit {
+        self.scope_depth = self.scope_depth + 1
+    }
+
+    fn pop_scope(&mut self) -> Unit {
+        while self.var_depths.len() > 0 {
+            let last = self.var_depths.len() - 1
+            if self.var_depths[last] < self.scope_depth {
+                break
+            }
+            let _ = self.var_names.pop()
+            let _ = self.var_locs.pop()
+            let _ = self.var_depths.pop()
+        }
+        if self.scope_depth > 0 {
+            self.scope_depth = self.scope_depth - 1
+        }
+    }
+
+    fn bind_local(&mut self, name: String, ty: Int64, sub_ty: Int64) -> Int64 {
+        let loc_id = self.mod_ir.local_types.len()
+        self.mod_ir.local_types.push(ty)
+        self.mod_ir.local_subs.push(sub_ty)
+        let f_id = self.cur_fn
+        let sl = self.mod_ir.fn_local_counts.as_mut_slice()
+        sl[f_id] = sl[f_id] + 1
+        if name != "" && name != "_" {
+            self.var_names.push(name)
+            self.var_locs.push(loc_id)
+            let d = self.scope_depth
+            self.var_depths.push(d)
+        }
+        return loc_id
+    }
+
+    fn lookup_local(&self, name: String) -> Int64 {
+        let mut i = self.var_names.len() - 1
+        while i >= 0 {
+            if self.var_names[i] == name {
+                return self.var_locs[i]
+            }
+            i = i - 1
+        }
+        return -1
+    }
+
+    fn alloc_bb(&mut self) -> Int64 {
+        let bb = self.mod_ir.bb_term_kinds.len()
+        let fid = self.cur_fn
+        self.mod_ir.bb_fn_ids.push(fid)
+        self.mod_ir.bb_inst_starts.push(0)
+        self.mod_ir.bb_inst_counts.push(0)
+        self.mod_ir.bb_term_kinds.push(IR_TERM_NONE)
+        self.mod_ir.bb_term_vals.push(-1)
+        self.mod_ir.bb_term_then.push(-1)
+        self.mod_ir.bb_term_else.push(-1)
+        let sl = self.mod_ir.fn_bb_counts.as_mut_slice()
+        sl[fid] = sl[fid] + 1
+        return bb
+    }
+
+    fn start_bb(&mut self, bb: Int64) -> Unit {
+        self.cur_bb = bb
+        self.cur_terminated = false
+        let n_inst = self.mod_ir.inst_ops.len()
+        let sl = self.mod_ir.bb_inst_starts.as_mut_slice()
+        sl[bb] = n_inst
+    }
+
+    fn finish_bb(&mut self, kind: Int64, val: Int64, then_bb: Int64, else_bb: Int64) -> Unit {
+        if self.cur_terminated {
+            return
+        }
+        let bb = self.cur_bb
+        let start = self.mod_ir.bb_inst_starts[bb]
+        let cnt = self.mod_ir.inst_ops.len() - start
+        let cs = self.mod_ir.bb_inst_counts.as_mut_slice()
+        cs[bb] = cnt
+        let ks = self.mod_ir.bb_term_kinds.as_mut_slice()
+        ks[bb] = kind
+        let vs = self.mod_ir.bb_term_vals.as_mut_slice()
+        vs[bb] = val
+        let ts = self.mod_ir.bb_term_then.as_mut_slice()
+        ts[bb] = then_bb
+        let es = self.mod_ir.bb_term_else.as_mut_slice()
+        es[bb] = else_bb
+        self.cur_terminated = true
+    }
+
+    fn emit(&mut self, op: Int64, ty: Int64, sub_ty: Int64, lhs: Int64, rhs: Int64, extra: Int64) -> Int64 {
+        let fid = self.cur_fn
+        return self.mod_ir.emit_inst(fid, op, ty, sub_ty, lhs, rhs, extra)
+    }
+
+    fn emit_unit(&mut self) -> Int64 {
+        return self.emit(IR_OP_CONST_UNIT, IR_TY_UNIT, IR_TY_UNIT, 0, 0, 0)
+    }
+
+    fn register_items(&mut self) -> Unit {
+        let n = self.ast.item_kinds.len()
+        let mut i = 0
+        while i < n {
+            let k = self.ast.item_kinds[i]
+            let name = self.ast.item_names[i]
+            let il = self.ast.item_lines[i]
+            let ic = self.ast.item_cols[i]
+            if k == ITEM_IMPORT {
+                if name == "std::finance" {
+                    // `RoundingMode` is built-in without codegen FFI
+                } else {
+                    self.err_unsupported("imports outside core built-ins require Stage 2 Part 2 (`" + name + "`)", il, ic)
+                }
+            } else if k == ITEM_STRUCT || k == ITEM_ENUM || k == ITEM_TRAIT || k == ITEM_IMPL || k == ITEM_TYPE_ALIAS || k == ITEM_EXTERN_BLOCK {
+                self.err_unsupported("user item `" + name + "` requires Stage 2 Part 2 (`M31`)", il, ic)
+            } else if k == ITEM_CONST {
+                let rty_s = self.ast.item_ret_types[i]
+                let cb = self.ast.item_bodies[i]
+                let pt = parse_ir_type_str(rty_s + "")
+                if pt.0 == IR_TY_INVALID {
+                    self.err_unsupported("unsupported const type `" + rty_s + "`", il, ic)
+                } else {
+                    self.const_exprs.insert(name + "", cb)
+                    self.const_tys.insert(name + "", pt.0)
+                    self.const_subs.insert(name + "", pt.1)
+                }
+            } else if k == ITEM_FUNCTION {
+                let fn_ret_s = self.ast.item_ret_types[i]
+                let is_p = self.ast.item_is_pub[i]
+                let fn_eff_s = self.ast.item_effects[i]
+                let ret_pair = parse_ir_type_str(fn_ret_s + "")
+                if ret_pair.0 == IR_TY_INVALID {
+                    self.err_unsupported("unsupported return type `" + fn_ret_s + "` in fn `" + name + "`", il, ic)
+                    i = i + 1
+                    continue
+                }
+                let f_id = self.mod_ir.fn_names.len()
+                let p_start = self.mod_ir.param_types.len()
+                let mut p_cnt = 0
+                let np = self.ast.param_item_ids.len()
+                let mut pi = 0
+                while pi < np {
+                    if self.ast.param_item_ids[pi] == i {
+                        let p_raw_ty = self.ast.param_types[pi]
+                        let pp = parse_ir_type_str(p_raw_ty + "")
+                        if pp.0 == IR_TY_INVALID {
+                            self.err_unsupported("unsupported param type `" + p_raw_ty + "`", il, ic)
+                        }
+                        let pt_val = if pp.0 == IR_TY_INVALID { IR_TY_I64 } else { pp.0 }
+                        self.mod_ir.param_types.push(pt_val)
+                        self.mod_ir.param_subs.push(pp.1)
+                        p_cnt = p_cnt + 1
+                    }
+                    pi = pi + 1
+                }
+                self.mod_ir.fn_names.push(name + "")
+                self.mod_ir.fn_is_pub.push(is_p)
+                self.mod_ir.fn_ret_types.push(ret_pair.0)
+                self.mod_ir.fn_ret_subs.push(ret_pair.1)
+                self.mod_ir.fn_effects.push(fn_eff_s)
+                self.mod_ir.fn_p_starts.push(p_start)
+                self.mod_ir.fn_p_counts.push(p_cnt)
+                self.mod_ir.fn_local_starts.push(0)
+                self.mod_ir.fn_local_counts.push(0)
+                self.mod_ir.fn_bb_starts.push(0)
+                self.mod_ir.fn_bb_counts.push(0)
+                self.fn_map.insert(name + "", f_id)
+                if name == "main" {
+                    self.mod_ir.entry_fn = f_id
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    fn lower_block(&mut self, sid: Int64, want_val: Bool, exp_ty: Int64) -> Int64 {
+        if sid < 0 || sid >= self.ast.stmt_kinds.len() {
+            return self.emit_unit()
+        }
+        let start = self.ast.stmt_lhs[sid]
+        let count = self.ast.stmt_rhs[sid]
+        self.push_scope()
+        let mut i = 0
+        let mut last_val = -1
+        while i < count {
+            if self.cur_terminated {
+                break
+            }
+            let st_id = self.ast.block_stmts[start + i]
+            if want_val && i + 1 == count {
+                let sk = self.ast.stmt_kinds[st_id]
+                if sk == STMT_EXPR || sk == STMT_IF {
+                    let eid = self.ast.stmt_lhs[st_id]
+                    last_val = self.lower_expr(eid, exp_ty)
+                } else {
+                    self.lower_stmt(st_id)
+                }
+            } else {
+                self.lower_stmt(st_id)
+            }
+            i = i + 1
+        }
+        self.pop_scope()
+        if want_val && !self.cur_terminated && last_val >= 0 {
+            return last_val
+        }
+        return self.emit_unit()
+    }
+
+    fn lower_stmt(&mut self, sid: Int64) -> Unit {
+        if sid < 0 || sid >= self.ast.stmt_kinds.len() || self.cur_terminated {
+            return
+        }
+        let k = self.ast.stmt_kinds[sid]
+        let line = self.ast.stmt_lines[sid]
+        let col = self.ast.stmt_cols[sid]
+
+        if k == STMT_BLOCK {
+            let _ = self.lower_block(sid, false, IR_TY_INVALID)
+            return
+        }
+
+        if k == STMT_LET {
+            let vname = self.ast.stmt_names[sid]
+            let ann = self.ast.stmt_type_ann[sid]
+            let init_id = self.ast.stmt_lhs[sid]
+            let ann_pair = if ann != "" { parse_ir_type_str(ann + "") } else { (IR_TY_INVALID, IR_TY_UNIT) }
+            if ann != "" && ann_pair.0 == IR_TY_INVALID {
+                self.err_unsupported("unsupported type annotation `" + ann + "`", line, col)
+            }
+            let val = self.lower_expr(init_id, ann_pair.0)
+            if self.cur_terminated {
+                return
+            }
+            let vty = self.mod_ir.inst_tys[val]
+            let vsub = self.mod_ir.inst_subs[val]
+            let final_ty = if ann_pair.0 != IR_TY_INVALID { ann_pair.0 } else { vty }
+            let final_sub = if ann_pair.0 != IR_TY_INVALID { ann_pair.1 } else { vsub }
+            let loc_id = self.bind_local(vname, final_ty, final_sub)
+            let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, val, 0)
+            return
+        }
+
+        if k == STMT_ASSIGN {
+            let lhs_id = self.ast.stmt_lhs[sid]
+            let rhs_id = self.ast.stmt_rhs[sid]
+            if lhs_id < 0 || self.ast.expr_kinds[lhs_id] != EXPR_IDENT {
+                self.err_unsupported("complex assignment target requires Stage 2 Part 2", line, col)
+                return
+            }
+            let vname = self.ast.expr_texts[lhs_id]
+            let loc_id = self.lookup_local(vname + "")
+            if loc_id < 0 {
+                self.err_unsupported("unknown local assignment `" + vname + "`", line, col)
+                return
+            }
+            let l_ty = self.mod_ir.local_types[loc_id]
+            let r_val = self.lower_expr(rhs_id, l_ty)
+            if !self.cur_terminated {
+                let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, r_val, 0)
+            }
+            return
+        }
+
+        if k == STMT_RETURN {
+            let expr_id = self.ast.stmt_lhs[sid]
+            let ret_ty = self.mod_ir.fn_ret_types[self.cur_fn]
+            let val = if expr_id < 0 {
+                self.emit_unit()
+            } else {
+                self.lower_expr(expr_id, ret_ty)
+            }
+            if !self.cur_terminated {
+                self.finish_bb(IR_TERM_RETURN, val, -1, -1)
+            }
+            return
+        }
+
+        if k == STMT_IF {
+            let expr_id = self.ast.stmt_lhs[sid]
+            let _ = self.lower_expr(expr_id, IR_TY_UNIT)
+            return
+        }
+
+        if k == STMT_WHILE {
+            let cond_id = self.ast.stmt_lhs[sid]
+            let body_id = self.ast.stmt_rhs[sid]
+            let cond_bb = self.alloc_bb()
+            let body_bb = self.alloc_bb()
+            let exit_bb = self.alloc_bb()
+
+            self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+            self.start_bb(cond_bb)
+            let cv = self.lower_expr(cond_id, IR_TY_BOOL)
+            self.finish_bb(IR_TERM_BRANCH, cv, body_bb, exit_bb)
+
+            self.loop_cond_bbs.push(cond_bb)
+            self.loop_exit_bbs.push(exit_bb)
+            self.start_bb(body_bb)
+            let _ = self.lower_block(body_id, false, IR_TY_INVALID)
+            if !self.cur_terminated {
+                self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+            }
+            let _ = self.loop_cond_bbs.pop()
+            let _ = self.loop_exit_bbs.pop()
+
+            self.start_bb(exit_bb)
+            return
+        }
+
+        if k == STMT_LOOP {
+            let body_id = self.ast.stmt_lhs[sid]
+            let body_bb = self.alloc_bb()
+            let exit_bb = self.alloc_bb()
+
+            self.finish_bb(IR_TERM_JUMP, -1, body_bb, -1)
+            self.loop_cond_bbs.push(body_bb)
+            self.loop_exit_bbs.push(exit_bb)
+            self.start_bb(body_bb)
+            let _ = self.lower_block(body_id, false, IR_TY_INVALID)
+            if !self.cur_terminated {
+                self.finish_bb(IR_TERM_JUMP, -1, body_bb, -1)
+            }
+            let _ = self.loop_cond_bbs.pop()
+            let _ = self.loop_exit_bbs.pop()
+
+            self.start_bb(exit_bb)
+            return
+        }
+
+        if k == STMT_FOR {
+            let vname = self.ast.stmt_names[sid]
+            let iter_id = self.ast.stmt_lhs[sid]
+            let body_id = self.ast.stmt_rhs[sid]
+            if iter_id < 0 || self.ast.expr_kinds[iter_id] != EXPR_RANGE {
+                self.err_unsupported("`for` over collections requires Stage 2 Part 2", line, col)
+                return
+            }
+            let s_expr = self.ast.expr_lhs[iter_id]
+            let e_expr = self.ast.expr_rhs[iter_id]
+            let s_val = self.lower_expr(s_expr, IR_TY_I64)
+            let e_val = self.lower_expr(e_expr, IR_TY_I64)
+
+            self.push_scope()
+            let idx_loc = self.bind_local(vname, IR_TY_I64, IR_TY_UNIT)
+            let end_loc = self.bind_local("", IR_TY_I64, IR_TY_UNIT)
+            let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, idx_loc, s_val, 0)
+            let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, end_loc, e_val, 0)
+
+            let cond_bb = self.alloc_bb()
+            let body_bb = self.alloc_bb()
+            let step_bb = self.alloc_bb()
+            let exit_bb = self.alloc_bb()
+
+            self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+            self.start_bb(cond_bb)
+            let iv = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, IR_TY_UNIT, idx_loc, 0, 0)
+            let ev = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, IR_TY_UNIT, end_loc, 0, 0)
+            let cmp = self.emit(IR_OP_INT_CMP, IR_TY_BOOL, IR_TY_UNIT, iv, ev, CMP_LT)
+            self.finish_bb(IR_TERM_BRANCH, cmp, body_bb, exit_bb)
+
+            self.loop_cond_bbs.push(step_bb)
+            self.loop_exit_bbs.push(exit_bb)
+            self.start_bb(body_bb)
+            let _ = self.lower_block(body_id, false, IR_TY_INVALID)
+            if !self.cur_terminated {
+                self.finish_bb(IR_TERM_JUMP, -1, step_bb, -1)
+            }
+            let _ = self.loop_cond_bbs.pop()
+            let _ = self.loop_exit_bbs.pop()
+
+            self.start_bb(step_bb)
+            let iv2 = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, IR_TY_UNIT, idx_loc, 0, 0)
+            let one = self.emit(IR_OP_CONST_I64, IR_TY_I64, IR_TY_UNIT, 1, 0, 0)
+            let next_i = self.emit(IR_OP_INT_ADD, IR_TY_I64, IR_TY_UNIT, iv2, one, 0)
+            let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, idx_loc, next_i, 0)
+            self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+
+            self.start_bb(exit_bb)
+            self.pop_scope()
+            return
+        }
+
+        if k == STMT_BREAK {
+            let n_l = self.loop_exit_bbs.len()
+            if n_l > 0 {
+                let target = self.loop_exit_bbs[n_l - 1]
+                self.finish_bb(IR_TERM_JUMP, -1, target, -1)
+            }
+            return
+        }
+
+        if k == STMT_CONTINUE {
+            let n_l = self.loop_cond_bbs.len()
+            if n_l > 0 {
+                let target = self.loop_cond_bbs[n_l - 1]
+                self.finish_bb(IR_TERM_JUMP, -1, target, -1)
+            }
+            return
+        }
+
+        if k == STMT_DISCARD || k == STMT_EXPR {
+            let eid = self.ast.stmt_lhs[sid]
+            let _ = self.lower_expr(eid, IR_TY_INVALID)
+            return
+        }
+
+        if k == STMT_ASSERT {
+            let cond_id = self.ast.stmt_lhs[sid]
+            let cond_v = self.lower_expr(cond_id, IR_TY_BOOL)
+            if !self.cur_terminated {
+                let _ = self.emit(IR_OP_ASSERT, IR_TY_UNIT, IR_TY_UNIT, cond_v, 0, 0)
+            }
+            return
+        }
+
+        if k == STMT_UNSAFE {
+            self.err_unsupported("`unsafe` blocks require Stage 2 Part 2", line, col)
+            return
+        }
+    }
+
+    fn lower_expr(&mut self, eid: Int64, exp_ty: Int64) -> Int64 {
+        if eid < 0 || eid >= self.ast.expr_kinds.len() || self.cur_terminated {
+            return self.emit_unit()
+        }
+        let k = self.ast.expr_kinds[eid]
+        let line = self.ast.expr_lines[eid]
+        let col = self.ast.expr_cols[eid]
+
+        if k == EXPR_BOOL {
+            let b = if self.ast.expr_texts[eid] == "true" { 1 } else { 0 }
+            return self.emit(IR_OP_CONST_BOOL, IR_TY_BOOL, IR_TY_UNIT, b, 0, 0)
+        }
+
+        if k == EXPR_INT {
+            let raw = self.ast.expr_texts[eid]
+            let suf = self.ast.expr_ops[eid]
+            let rad = self.ast.expr_lhs[eid]
+            let int_txt = if rad == 16 { "0x" + raw } else if rad == 2 { "0b" + raw } else if rad == 8 { "0o" + raw } else { raw + "" }
+            let parsed = parse_int_64(int_txt)
+            let val = if parsed.0 { parsed.1 } else { 0 }
+            if suf == "u64" || (suf == "" && exp_ty == IR_TY_U64) {
+                return self.emit(IR_OP_CONST_U64, IR_TY_U64, IR_TY_UNIT, val, 0, 0)
+            }
+            if suf == "u32" || (suf == "" && exp_ty == IR_TY_U32) {
+                return self.emit(IR_OP_CONST_U32, IR_TY_U32, IR_TY_UNIT, val, 0, 0)
+            }
+            if suf == "" || suf == "i64" {
+                return self.emit(IR_OP_CONST_I64, IR_TY_I64, IR_TY_UNIT, val, 0, 0)
+            }
+            self.err_unsupported("fixed-width int suffix `" + suf + "` requires Stage 2 Part 2", line, col)
+            return self.emit(IR_OP_CONST_I64, IR_TY_I64, IR_TY_UNIT, val, 0, 0)
+        }
+
+        if k == EXPR_DEC {
+            let raw = self.ast.expr_texts[eid]
+            let dec = parse_decimal_128(raw + "")
+            let d_id = self.mod_ir.add_dec(dec.1, dec.2, dec.3, 0)
+            return self.emit(IR_OP_CONST_DEC, IR_TY_DEC, IR_TY_UNIT, d_id, 0, 0)
+        }
+
+        if k == EXPR_STR {
+            let txt = self.ast.expr_texts[eid]
+            let s_id = self.mod_ir.add_string(txt)
+            return self.emit(IR_OP_CONST_STR, IR_TY_STR, IR_TY_UNIT, s_id, 0, 0)
+        }
+
+        if k == EXPR_IDENT {
+            let name = self.ast.expr_texts[eid]
+            let loc_id = self.lookup_local(name + "")
+            if loc_id >= 0 {
+                let lty = self.mod_ir.local_types[loc_id]
+                let lsub = self.mod_ir.local_subs[loc_id]
+                return self.emit(IR_OP_LOCAL_GET, lty, lsub, loc_id, 0, 0)
+            }
+            match self.const_exprs.get(name + "") {
+                Some(ceid) => {
+                    let cty = match self.const_tys.get(name + "") { Some(t) => t, None => IR_TY_I64 }
+                    return self.lower_expr(ceid, cty)
+                },
+                None => {},
+            }
+            self.err_unsupported("unsupported identifier `" + name + "` in IR", line, col)
+            return self.emit_unit()
+        }
+
+        if k == EXPR_PATH {
+            let p = self.ast.expr_texts[eid]
+            if p == "RoundingMode::HALF_UP" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_HALF_UP, 0, 0) }
+            if p == "RoundingMode::HALF_EVEN" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_HALF_EVEN, 0, 0) }
+            if p == "RoundingMode::DOWN" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_DOWN, 0, 0) }
+            if p == "RoundingMode::UP" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_UP, 0, 0) }
+            if p == "RoundingMode::FLOOR" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_FLOOR, 0, 0) }
+            if p == "RoundingMode::CEILING" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_CEILING, 0, 0) }
+            self.err_unsupported("unsupported path `" + p + "` in Stage 2 Part 1", line, col)
+            return self.emit_unit()
+        }
+
+        if k == EXPR_TUPLE {
+            let argc = self.ast.expr_rhs[eid]
+            if argc <= 0 {
+                return self.emit_unit()
+            }
+            self.err_unsupported("non-empty tuples require Stage 2 Part 2", line, col)
+            return self.emit_unit()
+        }
+
+        if k == EXPR_UNARY {
+            let op = self.ast.expr_ops[eid]
+            let inner_id = self.ast.expr_lhs[eid]
+            let iv = self.lower_expr(inner_id, exp_ty)
+            let ity = self.mod_ir.inst_tys[iv]
+            if op == "-" {
+                if is_dec_family(ity) {
+                    return self.emit(IR_OP_DEC_NEG, ity, IR_TY_UNIT, iv, 0, 0)
+                }
+                return self.emit(IR_OP_INT_NEG, ity, IR_TY_UNIT, iv, 0, 0)
+            }
+            if op == "!" {
+                return self.emit(IR_OP_BOOL_NOT, IR_TY_BOOL, IR_TY_UNIT, iv, 0, 0)
+            }
+            if op == "~" {
+                return self.emit(IR_OP_BIT_NOT, ity, IR_TY_UNIT, iv, 0, 0)
+            }
+            self.err_unsupported("unary `" + op + "` requires Stage 2 Part 2", line, col)
+            return self.emit_unit()
+        }
+
+        if k == EXPR_BINARY {
+            let op = self.ast.expr_ops[eid]
+            let l_id = self.ast.expr_lhs[eid]
+            let r_id = self.ast.expr_rhs[eid]
+
+            // Short-circuit logical `&&` and `||` preserving deterministic left-to-right semantics
+            if op == "&&" || op == "||" {
+                let res_loc = self.bind_local("", IR_TY_BOOL, IR_TY_UNIT)
+                let lv = self.lower_expr(l_id, IR_TY_BOOL)
+                let rhs_bb = self.alloc_bb()
+                let short_bb = self.alloc_bb()
+                let merge_bb = self.alloc_bb()
+                if op == "&&" {
+                    self.finish_bb(IR_TERM_BRANCH, lv, rhs_bb, short_bb)
+                } else {
+                    self.finish_bb(IR_TERM_BRANCH, lv, short_bb, rhs_bb)
+                }
+                self.start_bb(short_bb)
+                let s_val = self.emit(IR_OP_CONST_BOOL, IR_TY_BOOL, IR_TY_UNIT, if op == "&&" { 0 } else { 1 }, 0, 0)
+                let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, res_loc, s_val, 0)
+                self.finish_bb(IR_TERM_JUMP, -1, merge_bb, -1)
+
+                self.start_bb(rhs_bb)
+                let rv = self.lower_expr(r_id, IR_TY_BOOL)
+                if !self.cur_terminated {
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, res_loc, rv, 0)
+                    self.finish_bb(IR_TERM_JUMP, -1, merge_bb, -1)
+                }
+                self.start_bb(merge_bb)
+                return self.emit(IR_OP_LOCAL_GET, IR_TY_BOOL, IR_TY_UNIT, res_loc, 0, 0)
+            }
+
+            let lv = self.lower_expr(l_id, exp_ty)
+            let lty = self.mod_ir.inst_tys[lv]
+            let r_exp = if op == "<<" || op == ">>" { IR_TY_U32 } else { lty }
+            let rv = self.lower_expr(r_id, r_exp)
+            let cmp = op_to_cmp(op + "")
+
+            if cmp >= 0 {
+                if is_dec_family(lty) {
+                    return self.emit(IR_OP_DEC_CMP, IR_TY_BOOL, IR_TY_UNIT, lv, rv, cmp)
+                }
+                if lty == IR_TY_STR {
+                    let eq = self.emit(IR_OP_STR_EQ, IR_TY_BOOL, IR_TY_UNIT, lv, rv, 0)
+                    if cmp == CMP_NE {
+                        return self.emit(IR_OP_BOOL_NOT, IR_TY_BOOL, IR_TY_UNIT, eq, 0, 0)
+                    }
+                    return eq
+                }
+                if lty == IR_TY_BOOL {
+                    let eq = self.emit(IR_OP_BOOL_EQ, IR_TY_BOOL, IR_TY_UNIT, lv, rv, 0)
+                    if cmp == CMP_NE {
+                        return self.emit(IR_OP_BOOL_NOT, IR_TY_BOOL, IR_TY_UNIT, eq, 0, 0)
+                    }
+                    return eq
+                }
+                return self.emit(IR_OP_INT_CMP, IR_TY_BOOL, IR_TY_UNIT, lv, rv, cmp)
+            }
+
+            if lty == IR_TY_STR && op == "+" {
+                return self.emit(IR_OP_STR_CONCAT, IR_TY_STR, IR_TY_UNIT, lv, rv, 0)
+            }
+            if is_dec_family(lty) {
+                if op == "+" { return self.emit(IR_OP_DEC_ADD, lty, IR_TY_UNIT, lv, rv, 0) }
+                if op == "-" { return self.emit(IR_OP_DEC_SUB, lty, IR_TY_UNIT, lv, rv, 0) }
+                if op == "*" { return self.emit(IR_OP_DEC_MUL, lty, IR_TY_UNIT, lv, rv, 0) }
+            }
+            if op == "+" { return self.emit(IR_OP_INT_ADD, lty, IR_TY_UNIT, lv, rv, 0) }
+            if op == "-" { return self.emit(IR_OP_INT_SUB, lty, IR_TY_UNIT, lv, rv, 0) }
+            if op == "*" { return self.emit(IR_OP_INT_MUL, lty, IR_TY_UNIT, lv, rv, 0) }
+            if op == "/" { return self.emit(IR_OP_INT_DIV, lty, IR_TY_UNIT, lv, rv, 0) }
+            if op == "%" { return self.emit(IR_OP_INT_REM, lty, IR_TY_UNIT, lv, rv, 0) }
+            if op == "&" { return self.emit(IR_OP_BIT_AND, lty, IR_TY_UNIT, lv, rv, 0) }
+            if op == "|" { return self.emit(IR_OP_BIT_OR, lty, IR_TY_UNIT, lv, rv, 0) }
+            if op == "^" { return self.emit(IR_OP_BIT_XOR, lty, IR_TY_UNIT, lv, rv, 0) }
+            if op == "<<" { return self.emit(IR_OP_BIT_SHL, lty, IR_TY_UNIT, lv, rv, 0) }
+            if op == ">>" { return self.emit(IR_OP_BIT_SHR, lty, IR_TY_UNIT, lv, rv, 0) }
+
+            self.err_unsupported("unsupported binary op `" + op + "`", line, col)
+            return self.emit_unit()
+        }
+
+        if k == EXPR_CAST {
+            let lhs_id = self.ast.expr_lhs[eid]
+            let tgt = parse_ir_type_str(self.ast.expr_texts[eid])
+            let lv = self.lower_expr(lhs_id, IR_TY_INVALID)
+            let lty = self.mod_ir.inst_tys[lv]
+            if lty == tgt.0 {
+                return lv
+            }
+            if lty == IR_TY_I64 && tgt.0 == IR_TY_U64 {
+                return self.emit(IR_OP_I64_TO_U64, IR_TY_U64, IR_TY_UNIT, lv, 0, 0)
+            }
+            if lty == IR_TY_U64 && tgt.0 == IR_TY_I64 {
+                return self.emit(IR_OP_U64_TO_I64, IR_TY_I64, IR_TY_UNIT, lv, 0, 0)
+            }
+            let cast_txt = self.ast.expr_texts[eid]
+            self.err_unsupported("cast to `" + cast_txt + "` requires Stage 2 Part 2", line, col)
+            return lv
+        }
+
+        if k == EXPR_CALL {
+            let callee_id = self.ast.expr_lhs[eid]
+            let argc = self.ast.expr_rhs[eid]
+            let arg_start = self.ast.expr_extra[eid]
+
+            if callee_id >= 0 && self.ast.expr_kinds[callee_id] == EXPR_IDENT {
+                let cname = self.ast.expr_texts[callee_id]
+                if cname == "print" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let v0 = self.lower_expr(a0, IR_TY_INVALID)
+                    return self.emit(IR_OP_PRINT, IR_TY_UNIT, IR_TY_UNIT, v0, 0, 0)
+                }
+                if cname == "Ok" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let ok_exp = if self.cur_fn >= 0 && self.mod_ir.fn_ret_types[self.cur_fn] == IR_TY_RESULT { self.mod_ir.fn_ret_subs[self.cur_fn] } else { IR_TY_INVALID }
+                    let v0 = self.lower_expr(a0, ok_exp)
+                    let vty = self.mod_ir.inst_tys[v0]
+                    return self.emit(IR_OP_MAKE_OK, IR_TY_RESULT, vty, v0, 0, 0)
+                }
+                if cname == "Err" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let v0 = self.lower_expr(a0, IR_TY_ERR)
+                    let ok_exp = if self.cur_fn >= 0 && self.mod_ir.fn_ret_types[self.cur_fn] == IR_TY_RESULT { self.mod_ir.fn_ret_subs[self.cur_fn] } else { IR_TY_UNIT }
+                    return self.emit(IR_OP_MAKE_ERR, IR_TY_RESULT, ok_exp, v0, 0, 0)
+                }
+                if cname == "assert" && argc >= 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let v0 = self.lower_expr(a0, IR_TY_BOOL)
+                    return self.emit(IR_OP_ASSERT, IR_TY_UNIT, IR_TY_UNIT, v0, 0, 0)
+                }
+                if cname == "assert_eq" && argc == 2 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let a1 = self.ast.arg_exprs[arg_start + 1]
+                    let v0 = self.lower_expr(a0, IR_TY_INVALID)
+                    let v0ty = self.mod_ir.inst_tys[v0]
+                    let v1 = self.lower_expr(a1, v0ty)
+                    let eq = if is_dec_family(v0ty) {
+                        self.emit(IR_OP_DEC_CMP, IR_TY_BOOL, IR_TY_UNIT, v0, v1, CMP_EQ)
+                    } else if v0ty == IR_TY_STR {
+                        self.emit(IR_OP_STR_EQ, IR_TY_BOOL, IR_TY_UNIT, v0, v1, 0)
+                    } else {
+                        self.emit(IR_OP_INT_CMP, IR_TY_BOOL, IR_TY_UNIT, v0, v1, CMP_EQ)
+                    }
+                    return self.emit(IR_OP_ASSERT, IR_TY_UNIT, IR_TY_UNIT, eq, 0, 0)
+                }
+                if cname == "discard" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let _ = self.lower_expr(a0, IR_TY_INVALID)
+                    return self.emit_unit()
+                }
+                match self.fn_map.get(cname + "") {
+                    Some(target_fn) => {
+                        let p_start = self.mod_ir.fn_p_starts[target_fn]
+                        let p_cnt = self.mod_ir.fn_p_counts[target_fn]
+                        let mut vals = Vec::<Int64>::new()
+                        let mut i = 0
+                        while i < argc {
+                            let aid = self.ast.arg_exprs[arg_start + i]
+                            let p_exp = if i < p_cnt { self.mod_ir.param_types[p_start + i] } else { IR_TY_INVALID }
+                            vals.push(self.lower_expr(aid, p_exp))
+                            i = i + 1
+                        }
+                        let ca_start = self.mod_ir.call_args.len()
+                        let mut j = 0
+                        while j < vals.len() {
+                            self.mod_ir.call_args.push(vals[j])
+                            j = j + 1
+                        }
+                        let rty = self.mod_ir.fn_ret_types[target_fn]
+                        let rsub = self.mod_ir.fn_ret_subs[target_fn]
+                        return self.emit(IR_OP_CALL, rty, rsub, target_fn, ca_start, argc)
+                    },
+                    None => {},
+                }
+            }
+
+            if callee_id >= 0 && self.ast.expr_kinds[callee_id] == EXPR_PATH {
+                let p = self.ast.expr_texts[callee_id]
+                if p == "Decimal::from_i64" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let v0 = self.lower_expr(a0, IR_TY_I64)
+                    return self.emit(IR_OP_DEC_FROM_I64, IR_TY_DEC, IR_TY_UNIT, v0, 0, 0)
+                }
+                if p == "Error::from_code" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let v0 = self.lower_expr(a0, IR_TY_I64)
+                    return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, v0, 0, 0)
+                }
+                if p.starts_with("Money::<") && p.ends_with(">::new") && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let v0 = self.lower_expr(a0, IR_TY_DEC)
+                    let z_id = self.mod_ir.add_dec(0, 0, 0, 0)
+                    let zv = self.emit(IR_OP_CONST_DEC, IR_TY_DEC, IR_TY_UNIT, z_id, 0, 0)
+                    return self.emit(IR_OP_DEC_ADD, IR_TY_MONEY, IR_TY_DEC, v0, zv, 0)
+                }
+                self.err_unsupported("unsupported path call `" + p + "` in Stage 2 Part 1", line, col)
+                return self.emit_unit()
+            }
+
+            self.err_unsupported("unsupported call target in Stage 2 Part 1", line, col)
+            return self.emit_unit()
+        }
+
+        if k == EXPR_METHOD {
+            let mname = self.ast.expr_texts[eid]
+            let recv_id = self.ast.expr_lhs[eid]
+            let argc = self.ast.expr_rhs[eid]
+            let arg_start = self.ast.expr_extra[eid]
+            let rv = self.lower_expr(recv_id, IR_TY_INVALID)
+            let rty = self.mod_ir.inst_tys[rv]
+            let rsub = self.mod_ir.inst_subs[rv]
+
+            if mname == "discard" && argc == 0 {
+                return self.emit_unit()
+            }
+            if rty == IR_TY_STR && mname == "len" && argc == 0 {
+                return self.emit(IR_OP_STR_LEN, IR_TY_I64, IR_TY_UNIT, rv, 0, 0)
+            }
+            if is_dec_family(rty) {
+                if mname == "div_exact" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let v0 = self.lower_expr(a0, IR_TY_DEC)
+                    return self.emit(IR_OP_DEC_DIV_EXACT, IR_TY_RESULT, rty, rv, v0, 0)
+                }
+                if mname == "div_round" && argc == 3 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let a1 = self.ast.arg_exprs[arg_start + 1]
+                    let a2 = self.ast.arg_exprs[arg_start + 2]
+                    let v0 = self.lower_expr(a0, IR_TY_DEC)
+                    let v1 = self.lower_expr(a1, IR_TY_I64)
+                    let v2 = self.lower_expr(a2, IR_TY_RM)
+                    let args_pos = self.mod_ir.call_args.len()
+                    self.mod_ir.call_args.push(v0)
+                    self.mod_ir.call_args.push(v1)
+                    self.mod_ir.call_args.push(v2)
+                    return self.emit(IR_OP_DEC_DIV_ROUND, IR_TY_RESULT, rty, rv, args_pos, 3)
+                }
+                if mname == "round" && argc == 2 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let a1 = self.ast.arg_exprs[arg_start + 1]
+                    let v0 = self.lower_expr(a0, IR_TY_I64)
+                    let v1 = self.lower_expr(a1, IR_TY_RM)
+                    return self.emit(IR_OP_DEC_ROUND, IR_TY_RESULT, rty, rv, v0, v1)
+                }
+                if rty == IR_TY_MONEY && mname == "amount" && argc == 0 {
+                    // Copy decimal pointer under IR_TY_DEC via + 0 or neg twice? Emit DecAdd with 0!
+                    let z_id = self.mod_ir.add_dec(0, 0, 0, 0)
+                    let zv = self.emit(IR_OP_CONST_DEC, IR_TY_DEC, IR_TY_UNIT, z_id, 0, 0)
+                    return self.emit(IR_OP_DEC_ADD, IR_TY_DEC, IR_TY_UNIT, rv, zv, 0)
+                }
+            }
+            if rty == IR_TY_RESULT {
+                if mname == "is_ok" && argc == 0 {
+                    return self.emit(IR_OP_IS_OK, IR_TY_BOOL, IR_TY_UNIT, rv, 0, 0)
+                }
+                if mname == "is_err" && argc == 0 {
+                    let ok = self.emit(IR_OP_IS_OK, IR_TY_BOOL, IR_TY_UNIT, rv, 0, 0)
+                    return self.emit(IR_OP_BOOL_NOT, IR_TY_BOOL, IR_TY_UNIT, ok, 0, 0)
+                }
+                if mname == "unwrap" && argc == 0 {
+                    return self.emit(IR_OP_UNWRAP_OK, rsub, IR_TY_UNIT, rv, 0, 0)
+                }
+                if mname == "unwrap_or" && argc == 1 {
+                    let a0 = self.ast.arg_exprs[arg_start]
+                    let res_loc = self.bind_local("", rsub, IR_TY_UNIT)
+                    let is_ok = self.emit(IR_OP_IS_OK, IR_TY_BOOL, IR_TY_UNIT, rv, 0, 0)
+                    let ok_bb = self.alloc_bb()
+                    let err_bb = self.alloc_bb()
+                    let merge_bb = self.alloc_bb()
+                    self.finish_bb(IR_TERM_BRANCH, is_ok, ok_bb, err_bb)
+                    self.start_bb(ok_bb)
+                    let uv = self.emit(IR_OP_UNWRAP_OK, rsub, IR_TY_UNIT, rv, 0, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, res_loc, uv, 0)
+                    self.finish_bb(IR_TERM_JUMP, -1, merge_bb, -1)
+                    self.start_bb(err_bb)
+                    let dv = self.lower_expr(a0, rsub)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, res_loc, dv, 0)
+                    self.finish_bb(IR_TERM_JUMP, -1, merge_bb, -1)
+                    self.start_bb(merge_bb)
+                    return self.emit(IR_OP_LOCAL_GET, rsub, IR_TY_UNIT, res_loc, 0, 0)
+                }
+            }
+
+            self.err_unsupported("unsupported method `." + mname + "` in Stage 2 Part 1", line, col)
+            return self.emit_unit()
+        }
+
+        if k == EXPR_TRY {
+            let lhs_id = self.ast.expr_lhs[eid]
+            let rv = self.lower_expr(lhs_id, IR_TY_INVALID)
+            let rsub = self.mod_ir.inst_subs[rv]
+            let is_ok = self.emit(IR_OP_IS_OK, IR_TY_BOOL, IR_TY_UNIT, rv, 0, 0)
+            let ok_bb = self.alloc_bb()
+            let err_bb = self.alloc_bb()
+            self.finish_bb(IR_TERM_BRANCH, is_ok, ok_bb, err_bb)
+
+            self.start_bb(err_bb)
+            let e_code = self.emit(IR_OP_UNWRAP_ERR, IR_TY_ERR, IR_TY_UNIT, rv, 0, 0)
+            let fn_ok = self.mod_ir.fn_ret_subs[self.cur_fn]
+            let e_res = self.emit(IR_OP_MAKE_ERR, IR_TY_RESULT, fn_ok, e_code, 0, 0)
+            self.finish_bb(IR_TERM_RETURN, e_res, -1, -1)
+
+            self.start_bb(ok_bb)
+            return self.emit(IR_OP_UNWRAP_OK, rsub, IR_TY_UNIT, rv, 0, 0)
+        }
+
+        if k == EXPR_IF {
+            let cond_id = self.ast.expr_lhs[eid]
+            let then_blk = self.ast.expr_rhs[eid]
+            let else_id = self.ast.expr_extra[eid]
+            let else_kind = self.ast.expr_ops[eid]
+            let want_val = exp_ty != IR_TY_UNIT
+
+            let cv = self.lower_expr(cond_id, IR_TY_BOOL)
+            let then_bb = self.alloc_bb()
+            let else_bb = self.alloc_bb()
+            let merge_bb = self.alloc_bb()
+
+            self.finish_bb(IR_TERM_BRANCH, cv, then_bb, else_bb)
+
+            self.start_bb(then_bb)
+            let t_val = self.lower_block(then_blk, want_val && else_id >= 0, exp_ty)
+            let t_ended = self.cur_terminated
+            let mut val_ty = if t_ended { exp_ty } else { self.mod_ir.inst_tys[t_val] }
+            let mut val_sub = if t_ended { IR_TY_UNIT } else { self.mod_ir.inst_subs[t_val] }
+            let mut res_loc = if want_val && else_id >= 0 && !t_ended { self.bind_local("", val_ty, val_sub) } else { -1 }
+            if !t_ended {
+                if res_loc >= 0 {
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, res_loc, t_val, 0)
+                }
+                self.finish_bb(IR_TERM_JUMP, -1, merge_bb, -1)
+            }
+
+            self.start_bb(else_bb)
+            let mut e_ended = false
+            if else_id >= 0 {
+                let target_ty = if exp_ty != IR_TY_INVALID { exp_ty } else { val_ty }
+                let e_val = if else_kind == "else_if" {
+                    self.lower_expr(else_id, target_ty)
+                } else {
+                    self.lower_block(else_id, want_val, target_ty)
+                }
+                e_ended = self.cur_terminated
+                if !e_ended {
+                    if want_val && res_loc < 0 {
+                        val_ty = self.mod_ir.inst_tys[e_val]
+                        val_sub = self.mod_ir.inst_subs[e_val]
+                        res_loc = self.bind_local("", val_ty, val_sub)
+                    }
+                    if res_loc >= 0 {
+                        let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, res_loc, e_val, 0)
+                    }
+                    self.finish_bb(IR_TERM_JUMP, -1, merge_bb, -1)
+                }
+            } else {
+                self.finish_bb(IR_TERM_JUMP, -1, merge_bb, -1)
+            }
+
+            if t_ended && e_ended {
+                self.start_bb(merge_bb)
+                self.finish_bb(IR_TERM_TRAP, ABI_ASSERTION_FAILED, -1, -1)
+                return self.emit_unit()
+            }
+            self.start_bb(merge_bb)
+            if res_loc >= 0 {
+                return self.emit(IR_OP_LOCAL_GET, val_ty, val_sub, res_loc, 0, 0)
+            }
+            return self.emit_unit()
+        }
+
+        if k == EXPR_BLOCK {
+            let blk = self.ast.expr_lhs[eid]
+            return self.lower_block(blk, exp_ty != IR_TY_UNIT, exp_ty)
+        }
+
+        let _ = EXPR_FLOAT
+        let _ = EXPR_FIELD
+        let _ = EXPR_TUPLE_INDEX
+        let _ = EXPR_INDEX
+        let _ = EXPR_SLICE
+        let _ = EXPR_STRUCT_LIT
+        let _ = EXPR_ARRAY
+        let _ = EXPR_MATCH
+        let _ = EXPR_CLOSURE
+        let _ = EXPR_UNSAFE
+        let _ = EXPR_RANGE
+        self.err_unsupported("AST expression kind `" + int_to_str(k) + "` requires Stage 2 Part 2", line, col)
+        return self.emit_unit()
+    }
+
+    fn run(&mut self) -> Unit {
+        self.register_items()
+        let n = self.ast.item_kinds.len()
+        let mut i = 0
+        while i < n {
+            if self.ast.item_kinds[i] == ITEM_FUNCTION {
+                let body_id = self.ast.item_bodies[i]
+                if body_id >= 0 {
+                    let name = self.ast.item_names[i]
+                    match self.fn_map.get(name + "") {
+                        Some(f_id) => {
+                            self.cur_fn = f_id
+                            self.var_names = Vec::<String>::new()
+                            self.var_locs = Vec::<Int64>::new()
+                            self.var_depths = Vec::<Int64>::new()
+                            self.scope_depth = 0
+                            let loc_start = self.mod_ir.local_types.len()
+                            let lss = self.mod_ir.fn_local_starts.as_mut_slice()
+                            lss[f_id] = loc_start
+                            let bbs_start = self.mod_ir.bb_term_kinds.len()
+                            let bss = self.mod_ir.fn_bb_starts.as_mut_slice()
+                            bss[f_id] = bbs_start
+
+                            let entry_bb = self.alloc_bb()
+                            self.start_bb(entry_bb)
+                            self.push_scope()
+
+                            // Bind parameter locals initialized from IR_OP_PARAM(idx)
+                            let mut p_idx = 0
+                            let np = self.ast.param_item_ids.len()
+                            let mut pi = 0
+                            while pi < np {
+                                if self.ast.param_item_ids[pi] == i {
+                                    let pty = self.mod_ir.param_types[self.mod_ir.fn_p_starts[f_id] + p_idx]
+                                    let psub = self.mod_ir.param_subs[self.mod_ir.fn_p_starts[f_id] + p_idx]
+                                    let pname = self.ast.param_names[pi]
+                                    let loc_id = self.bind_local(pname, pty, psub)
+                                    let pv = self.emit(IR_OP_PARAM, pty, psub, p_idx, 0, 0)
+                                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, pv, 0)
+                                    p_idx = p_idx + 1
+                                }
+                                pi = pi + 1
+                            }
+
+                            let _ = self.lower_block(body_id, false, IR_TY_INVALID)
+                            if !self.cur_terminated {
+                                let rty = self.mod_ir.fn_ret_types[f_id]
+                                if rty == IR_TY_UNIT {
+                                    let uv = self.emit_unit()
+                                    self.finish_bb(IR_TERM_RETURN, uv, -1, -1)
+                                } else {
+                                    self.finish_bb(IR_TERM_TRAP, ABI_ASSERTION_FAILED, -1, -1)
+                                }
+                            }
+                            self.pop_scope()
+                            self.cur_fn = -1
+                        },
+                        None => {},
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+}
+
+pub struct LowerIrResult {
+    pub ir: IrModule,
+    pub diags: DiagBag,
+    pub verified: Bool,
+}
+
+/// Lowers an AST to typed VELO IR and runs mandatory IR invariant verification.
+pub fn lower_and_verify_ir(ast: Ast, existing_diags: DiagBag) -> LowerIrResult {
+    let mut builder = IrBuilder::new(ast, existing_diags)
+    builder.run()
+    let ir_out = builder.mod_ir
+    let mut diag_out = builder.diags
+    let ok = if diag_out.has_errors() { false } else { verify_ir(&ir_out, &mut diag_out) }
+    return LowerIrResult {
+        ir: ir_out,
+        diags: diag_out,
+        verified: ok,
+    }
+}
+
+fn test_veloc_ir_decimal128_and_verifier() -> Unit {
+    // 1. Exact 128-bit base-10 decimal literal parsing (38 digits)
+    let p1 = parse_decimal_128("0.1")
+    assert(p1.0 && p1.1 == 1 && p1.2 == 0 && p1.3 == 1)
+    let pmax = parse_decimal_128("99999999999999999999999999999999999999")
+    assert(pmax.0 && pmax.1 == MAX_DEC_LO_U64.wrapping_to_i64() && pmax.2 == MAX_DEC_HI_U64.wrapping_to_i64() && pmax.3 == 0)
+    let pover = parse_decimal_128("100000000000000000000000000000000000000")
+    assert(!pover.0)
+
+    // 2. Corrupt IR rejection by verify_ir (E0901)
+    let mut bad = IrModule::new()
+    bad.fn_names.push("corrupt")
+    bad.fn_is_pub.push(false)
+    bad.fn_ret_types.push(IR_TY_I64)
+    bad.fn_ret_subs.push(IR_TY_UNIT)
+    bad.fn_effects.push("")
+    bad.fn_p_starts.push(0)
+    bad.fn_p_counts.push(0)
+    bad.fn_local_starts.push(0)
+    bad.fn_local_counts.push(0)
+    bad.fn_bb_starts.push(0)
+    bad.fn_bb_counts.push(1)
+    bad.bb_fn_ids.push(0)
+    bad.bb_inst_starts.push(0)
+    bad.bb_inst_counts.push(1)
+    let bval = bad.emit_inst(0, IR_OP_CONST_BOOL, IR_TY_BOOL, IR_TY_UNIT, 1, 0, 0)
+    bad.bb_term_kinds.push(IR_TERM_RETURN)
+    bad.bb_term_vals.push(bval)
+    bad.bb_term_then.push(-1)
+    bad.bb_term_else.push(-1)
+    let mut d = DiagBag::new()
+    assert(!verify_ir(&bad, &mut d))
+    assert(d.to_json_array().contains("E0901"))
+}

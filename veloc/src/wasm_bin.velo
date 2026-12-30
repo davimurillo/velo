@@ -1,0 +1,752 @@
+/// `veloc` Stage 2 — Zero-Dependency WebAssembly 1.0 Binary Encoder (`VELO-SPEC-033`, M30).
+///
+/// Pure VELO binary encoder emitting spec-compliant WebAssembly 1.0 `.wasm` modules
+/// validated by Wasmtime, including LEB128 encoders, typed instructions, CFG `br_table`,
+/// WASI imports, linear memory, globals, exports, and static data segments.
+
+pub const VAL_I32: Int64 = 127
+pub const VAL_I64: Int64 = 126
+pub const VAL_F32: Int64 = 125
+pub const VAL_F64: Int64 = 124
+
+pub const BLOCK_EMPTY: Int64 = 64
+pub const BLOCK_I32: Int64 = 127
+pub const BLOCK_I64: Int64 = 126
+
+fn to_byte(v: Int64) -> UInt8 {
+    return UInt8::try_from_i64(v & 255).unwrap()
+}
+
+/// Reusable byte writer with spec-exact LEB128/SLEB128/UTF-8 encoders.
+pub struct ByteWriter {
+    pub buf: Bytes,
+}
+
+impl ByteWriter {
+    pub fn new() -> ByteWriter {
+        return ByteWriter { buf: Bytes::new() }
+    }
+
+    pub fn byte(&mut self, v: Int64) -> Unit {
+        self.buf.push(to_byte(v))
+    }
+
+    pub fn u32(&mut self, val: Int64) -> Unit {
+        let mut v = val & 4294967295
+        while true {
+            let mut b = v & 127
+            v = v >> 7
+            if v != 0 {
+                b = b | 128
+            }
+            self.buf.push(to_byte(b))
+            if v == 0 {
+                break
+            }
+        }
+    }
+
+    pub fn i32(&mut self, val: Int64) -> Unit {
+        let mut v = (val << 32) >> 32
+        while true {
+            let b = v & 127
+            v = v >> 7
+            let sign_bit = (b & 64) != 0
+            if (v == 0 && !sign_bit) || (v == -1 && sign_bit) {
+                self.buf.push(to_byte(b))
+                break
+            }
+            self.buf.push(to_byte(b | 128))
+        }
+    }
+
+    pub fn i64(&mut self, val: Int64) -> Unit {
+        let mut v = val
+        while true {
+            let b = v & 127
+            v = v >> 7
+            let sign_bit = (b & 64) != 0
+            if (v == 0 && !sign_bit) || (v == -1 && sign_bit) {
+                self.buf.push(to_byte(b))
+                break
+            }
+            self.buf.push(to_byte(b | 128))
+        }
+    }
+
+    pub fn append_bytes(&mut self, src: &Bytes) -> Unit {
+        let n = src.len()
+        let mut i = 0
+        while i < n {
+            self.buf.push(src[i])
+            i = i + 1
+        }
+    }
+
+    pub fn str_utf8(&mut self, s: String) -> Unit {
+        let raw = s.as_bytes()
+        let n = raw.len()
+        self.u32(n)
+        let mut i = 0
+        while i < n {
+            self.buf.push(raw[i])
+            i = i + 1
+        }
+    }
+
+    pub fn section(&mut self, sec_id: Int64, payload: &Bytes) -> Unit {
+        self.byte(sec_id)
+        self.u32(payload.len())
+        self.append_bytes(payload)
+    }
+}
+
+/// Typed WebAssembly function body builder.
+pub struct WasmFuncBody {
+    pub locals: Vec<Int64>,
+    pub w: ByteWriter,
+}
+
+impl WasmFuncBody {
+    pub fn new() -> WasmFuncBody {
+        return WasmFuncBody {
+            locals: Vec::<Int64>::new(),
+            w: ByteWriter::new(),
+        }
+    }
+
+    pub fn add_local(&mut self, val_type: Int64) -> Int64 {
+        let idx = self.locals.len()
+        self.locals.push(val_type)
+        return idx
+    }
+
+    pub fn op(&mut self, opcode: Int64) -> Unit {
+        self.w.byte(opcode)
+    }
+
+    pub fn op_u32(&mut self, opcode: Int64, arg: Int64) -> Unit {
+        self.w.byte(opcode)
+        self.w.u32(arg)
+    }
+
+    pub fn op_mem(&mut self, opcode: Int64, align: Int64, offset: Int64) -> Unit {
+        self.w.byte(opcode)
+        self.w.u32(align)
+        self.w.u32(offset)
+    }
+
+    pub fn unreachable(&mut self) -> Unit {
+        self.op(0x00)
+    }
+
+    pub fn nop(&mut self) -> Unit {
+        self.op(0x01)
+    }
+
+    pub fn block(&mut self, bt: Int64) -> Unit {
+        self.op(0x02)
+        self.w.byte(bt)
+    }
+
+    pub fn loop_(&mut self, bt: Int64) -> Unit {
+        self.op(0x03)
+        self.w.byte(bt)
+    }
+
+    pub fn if_(&mut self, bt: Int64) -> Unit {
+        self.op(0x04)
+        self.w.byte(bt)
+    }
+
+    pub fn else_(&mut self) -> Unit {
+        self.op(0x05)
+    }
+
+    pub fn end(&mut self) -> Unit {
+        self.op(0x0B)
+    }
+
+    pub fn br(&mut self, depth: Int64) -> Unit {
+        self.op_u32(0x0C, depth)
+    }
+
+    pub fn br_if(&mut self, depth: Int64) -> Unit {
+        self.op_u32(0x0D, depth)
+    }
+
+    pub fn br_table(&mut self, targets: &[Int64], default_target: Int64) -> Unit {
+        self.op(0x0E)
+        self.w.u32(targets.len())
+        let mut i = 0
+        while i < targets.len() {
+            self.w.u32(targets[i])
+            i = i + 1
+        }
+        self.w.u32(default_target)
+    }
+
+    pub fn return_(&mut self) -> Unit {
+        self.op(0x0F)
+    }
+
+    pub fn call(&mut self, func_idx: Int64) -> Unit {
+        self.op_u32(0x10, func_idx)
+    }
+
+    pub fn drop_(&mut self) -> Unit {
+        self.op(0x1A)
+    }
+
+    pub fn select(&mut self) -> Unit {
+        self.op(0x1B)
+    }
+
+    pub fn local_get(&mut self, idx: Int64) -> Unit {
+        self.op_u32(0x20, idx)
+    }
+
+    pub fn local_set(&mut self, idx: Int64) -> Unit {
+        self.op_u32(0x21, idx)
+    }
+
+    pub fn local_tee(&mut self, idx: Int64) -> Unit {
+        self.op_u32(0x22, idx)
+    }
+
+    pub fn global_get(&mut self, idx: Int64) -> Unit {
+        self.op_u32(0x23, idx)
+    }
+
+    pub fn global_set(&mut self, idx: Int64) -> Unit {
+        self.op_u32(0x24, idx)
+    }
+
+    pub fn i32_load(&mut self, align: Int64, offset: Int64) -> Unit {
+        self.op_mem(0x28, align, offset)
+    }
+
+    pub fn i64_load(&mut self, align: Int64, offset: Int64) -> Unit {
+        self.op_mem(0x29, align, offset)
+    }
+
+    pub fn i32_load8_u(&mut self, align: Int64, offset: Int64) -> Unit {
+        self.op_mem(0x2D, align, offset)
+    }
+
+    pub fn i64_load32_u(&mut self, align: Int64, offset: Int64) -> Unit {
+        self.op_mem(0x35, align, offset)
+    }
+
+    pub fn i32_store(&mut self, align: Int64, offset: Int64) -> Unit {
+        self.op_mem(0x36, align, offset)
+    }
+
+    pub fn i64_store(&mut self, align: Int64, offset: Int64) -> Unit {
+        self.op_mem(0x37, align, offset)
+    }
+
+    pub fn i32_store8(&mut self, align: Int64, offset: Int64) -> Unit {
+        self.op_mem(0x3A, align, offset)
+    }
+
+    pub fn memory_size(&mut self) -> Unit {
+        self.op(0x3F)
+        self.w.byte(0)
+    }
+
+    pub fn memory_grow(&mut self) -> Unit {
+        self.op(0x40)
+        self.w.byte(0)
+    }
+
+    pub fn i32_const(&mut self, v: Int64) -> Unit {
+        self.op(0x41)
+        self.w.i32(v)
+    }
+
+    pub fn i64_const(&mut self, v: Int64) -> Unit {
+        self.op(0x42)
+        self.w.i64(v)
+    }
+
+    // Comparisons & arithmetic (i32)
+    pub fn i32_eqz(&mut self) -> Unit { self.op(0x45) }
+    pub fn i32_eq(&mut self) -> Unit { self.op(0x46) }
+    pub fn i32_ne(&mut self) -> Unit { self.op(0x47) }
+    pub fn i32_lt_s(&mut self) -> Unit { self.op(0x48) }
+    pub fn i32_lt_u(&mut self) -> Unit { self.op(0x49) }
+    pub fn i32_gt_s(&mut self) -> Unit { self.op(0x4A) }
+    pub fn i32_gt_u(&mut self) -> Unit { self.op(0x4B) }
+    pub fn i32_le_s(&mut self) -> Unit { self.op(0x4C) }
+    pub fn i32_ge_s(&mut self) -> Unit { self.op(0x4E) }
+    pub fn i32_ge_u(&mut self) -> Unit { self.op(0x4F) }
+
+    // Comparisons & arithmetic (i64)
+    pub fn i64_eqz(&mut self) -> Unit { self.op(0x50) }
+    pub fn i64_eq(&mut self) -> Unit { self.op(0x51) }
+    pub fn i64_ne(&mut self) -> Unit { self.op(0x52) }
+    pub fn i64_lt_s(&mut self) -> Unit { self.op(0x53) }
+    pub fn i64_lt_u(&mut self) -> Unit { self.op(0x54) }
+    pub fn i64_gt_s(&mut self) -> Unit { self.op(0x55) }
+    pub fn i64_gt_u(&mut self) -> Unit { self.op(0x56) }
+    pub fn i64_le_s(&mut self) -> Unit { self.op(0x57) }
+    pub fn i64_le_u(&mut self) -> Unit { self.op(0x58) }
+    pub fn i64_ge_s(&mut self) -> Unit { self.op(0x59) }
+    pub fn i64_ge_u(&mut self) -> Unit { self.op(0x5A) }
+
+    pub fn i32_clz(&mut self) -> Unit { self.op(0x67) }
+    pub fn i32_add(&mut self) -> Unit { self.op(0x6A) }
+    pub fn i32_sub(&mut self) -> Unit { self.op(0x6B) }
+    pub fn i32_mul(&mut self) -> Unit { self.op(0x6C) }
+    pub fn i32_div_u(&mut self) -> Unit { self.op(0x6E) }
+    pub fn i32_rem_u(&mut self) -> Unit { self.op(0x70) }
+    pub fn i32_and(&mut self) -> Unit { self.op(0x71) }
+    pub fn i32_or(&mut self) -> Unit { self.op(0x72) }
+    pub fn i32_xor(&mut self) -> Unit { self.op(0x73) }
+    pub fn i32_shl(&mut self) -> Unit { self.op(0x74) }
+    pub fn i32_shr_u(&mut self) -> Unit { self.op(0x76) }
+
+    pub fn i64_add(&mut self) -> Unit { self.op(0x7C) }
+    pub fn i64_sub(&mut self) -> Unit { self.op(0x7D) }
+    pub fn i64_mul(&mut self) -> Unit { self.op(0x7E) }
+    pub fn i64_div_s(&mut self) -> Unit { self.op(0x7F) }
+    pub fn i64_div_u(&mut self) -> Unit { self.op(0x80) }
+    pub fn i64_rem_s(&mut self) -> Unit { self.op(0x81) }
+    pub fn i64_rem_u(&mut self) -> Unit { self.op(0x82) }
+    pub fn i64_and(&mut self) -> Unit { self.op(0x83) }
+    pub fn i64_or(&mut self) -> Unit { self.op(0x84) }
+    pub fn i64_xor(&mut self) -> Unit { self.op(0x85) }
+    pub fn i64_shl(&mut self) -> Unit { self.op(0x86) }
+    pub fn i64_shr_s(&mut self) -> Unit { self.op(0x87) }
+    pub fn i64_shr_u(&mut self) -> Unit { self.op(0x88) }
+
+    pub fn i32_wrap_i64(&mut self) -> Unit { self.op(0xA7) }
+    pub fn i64_extend_i32_s(&mut self) -> Unit { self.op(0xAC) }
+    pub fn i64_extend_i32_u(&mut self) -> Unit { self.op(0xAD) }
+
+    pub fn cmp_op(&mut self, cmp_kind: Int64, is_unsigned: Bool, zero_rhs: Bool) -> Unit {
+        if zero_rhs {
+            if cmp_kind == 0 { self.i32_eqz(); return }
+            if cmp_kind == 1 { self.i32_const(0); self.i32_ne(); return }
+            if cmp_kind == 2 { self.i32_const(0); self.i32_lt_s(); return }
+            if cmp_kind == 3 { self.i32_const(0); self.i32_le_s(); return }
+            if cmp_kind == 4 { self.i32_const(0); self.i32_gt_s(); return }
+            self.i32_const(0)
+            self.i32_ge_s()
+            return
+        }
+        if cmp_kind == 0 { self.i64_eq(); return }
+        if cmp_kind == 1 { self.i64_ne(); return }
+        if is_unsigned {
+            if cmp_kind == 2 { self.i64_lt_u(); return }
+            if cmp_kind == 3 { self.i64_le_u(); return }
+            if cmp_kind == 4 { self.i64_gt_u(); return }
+            self.i64_ge_u()
+            return
+        }
+        if cmp_kind == 2 { self.i64_lt_s(); return }
+        if cmp_kind == 3 { self.i64_le_s(); return }
+        if cmp_kind == 4 { self.i64_gt_s(); return }
+        self.i64_ge_s()
+    }
+
+    pub fn wrap_i64_bounded(&mut self, slot_i64: Int64, max_inclusive: Int64) -> Unit {
+        self.local_get(slot_i64)
+        self.i64_const(0)
+        self.i64_lt_s()
+        self.local_get(slot_i64)
+        self.i64_const(max_inclusive)
+        self.i64_gt_s()
+        self.i32_or()
+        self.if_(BLOCK_I32)
+        self.i32_const(-1)
+        self.else_()
+        self.local_get(slot_i64)
+        self.i32_wrap_i64()
+        self.end()
+    }
+
+    pub fn encode_bytes(&self) -> Bytes {
+        let mut bw = ByteWriter::new()
+        let mut run_tys = Vec::<Int64>::new()
+        let mut run_cnts = Vec::<Int64>::new()
+        let n_loc = self.locals.len()
+        let mut i = 0
+        while i < n_loc {
+            let t = self.locals[i]
+            let rn = run_tys.len()
+            if rn > 0 && run_tys[rn - 1] == t {
+                let sl = run_cnts.as_mut_slice()
+                sl[rn - 1] = sl[rn - 1] + 1
+            } else {
+                run_tys.push(t)
+                run_cnts.push(1)
+            }
+            i = i + 1
+        }
+        bw.u32(run_tys.len())
+        let mut ri = 0
+        while ri < run_tys.len() {
+            bw.u32(run_cnts[ri])
+            bw.byte(run_tys[ri])
+            ri = ri + 1
+        }
+        bw.append_bytes(&self.w.buf)
+        bw.byte(0x0B)
+        return bw.buf
+    }
+}
+
+/// Complete WebAssembly 1.0 module builder using flat arena storage.
+pub struct WasmModuleBuilder {
+    pub type_p_starts: Vec<Int64>,
+    pub type_p_counts: Vec<Int64>,
+    pub type_params: Vec<Int64>,
+    pub type_r_starts: Vec<Int64>,
+    pub type_r_counts: Vec<Int64>,
+    pub type_results: Vec<Int64>,
+
+    pub import_mods: Vec<String>,
+    pub import_names: Vec<String>,
+    pub import_type_idxs: Vec<Int64>,
+
+    pub fn_type_idxs: Vec<Int64>,
+    pub fn_bodies: Vec<WasmFuncBody>,
+
+    pub memory_min_pages: Int64,
+
+    pub global_tys: Vec<Int64>,
+    pub global_muts: Vec<Bool>,
+    pub global_inits: Vec<Int64>,
+
+    pub export_names: Vec<String>,
+    pub export_kinds: Vec<Int64>,
+    pub export_idxs: Vec<Int64>,
+
+    pub data_offsets: Vec<Int64>,
+    pub data_blob_starts: Vec<Int64>,
+    pub data_blob_lens: Vec<Int64>,
+    pub data_blobs: Bytes,
+}
+
+impl WasmModuleBuilder {
+    pub fn new(memory_min_pages: Int64) -> WasmModuleBuilder {
+        return WasmModuleBuilder {
+            type_p_starts: Vec::<Int64>::new(),
+            type_p_counts: Vec::<Int64>::new(),
+            type_params: Vec::<Int64>::new(),
+            type_r_starts: Vec::<Int64>::new(),
+            type_r_counts: Vec::<Int64>::new(),
+            type_results: Vec::<Int64>::new(),
+            import_mods: Vec::<String>::new(),
+            import_names: Vec::<String>::new(),
+            import_type_idxs: Vec::<Int64>::new(),
+            fn_type_idxs: Vec::<Int64>::new(),
+            fn_bodies: Vec::<WasmFuncBody>::new(),
+            memory_min_pages: memory_min_pages,
+            global_tys: Vec::<Int64>::new(),
+            global_muts: Vec::<Bool>::new(),
+            global_inits: Vec::<Int64>::new(),
+            export_names: Vec::<String>::new(),
+            export_kinds: Vec::<Int64>::new(),
+            export_idxs: Vec::<Int64>::new(),
+            data_offsets: Vec::<Int64>::new(),
+            data_blob_starts: Vec::<Int64>::new(),
+            data_blob_lens: Vec::<Int64>::new(),
+            data_blobs: Bytes::new(),
+        }
+    }
+
+    pub fn intern_type(&mut self, params: &[Int64], results: &[Int64]) -> Int64 {
+        let nt = self.type_p_starts.len()
+        let mut ti = 0
+        while ti < nt {
+            if self.type_p_counts[ti] == params.len() && self.type_r_counts[ti] == results.len() {
+                let ps = self.type_p_starts[ti]
+                let rs = self.type_r_starts[ti]
+                let mut eq = true
+                let mut pi = 0
+                while pi < params.len() {
+                    if self.type_params[ps + pi] != params[pi] {
+                        eq = false
+                        break
+                    }
+                    pi = pi + 1
+                }
+                if eq {
+                    let mut ri = 0
+                    while ri < results.len() {
+                        if self.type_results[rs + ri] != results[ri] {
+                            eq = false
+                            break
+                        }
+                        ri = ri + 1
+                    }
+                }
+                if eq {
+                    return ti
+                }
+            }
+            ti = ti + 1
+        }
+        let p_start = self.type_params.len()
+        let mut i = 0
+        while i < params.len() {
+            self.type_params.push(params[i])
+            i = i + 1
+        }
+        let r_start = self.type_results.len()
+        let mut j = 0
+        while j < results.len() {
+            self.type_results.push(results[j])
+            j = j + 1
+        }
+        self.type_p_starts.push(p_start)
+        self.type_p_counts.push(params.len())
+        self.type_r_starts.push(r_start)
+        self.type_r_counts.push(results.len())
+        return nt
+    }
+
+    pub fn add_import_func(
+    &mut self,
+    mod_name: String,
+    fn_name: String,
+    params: &[Int64],
+    results: &[Int64],
+    ) -> Int64 {
+        let ty_idx = self.intern_type(params, results)
+        let f_idx = self.import_mods.len()
+        self.import_mods.push(mod_name)
+        self.import_names.push(fn_name)
+        self.import_type_idxs.push(ty_idx)
+        return f_idx
+    }
+
+    pub fn reserve_func(&mut self, params: &[Int64], results: &[Int64]) -> Int64 {
+        let ty_idx = self.intern_type(params, results)
+        let f_idx = self.import_mods.len() + self.fn_type_idxs.len()
+        self.fn_type_idxs.push(ty_idx)
+        self.fn_bodies.push(WasmFuncBody::new())
+        return f_idx
+    }
+
+    pub fn set_func_body(&mut self, func_idx: Int64, body: WasmFuncBody) -> Unit {
+        let def_idx = func_idx - self.import_mods.len()
+        let sl = self.fn_bodies.as_mut_slice()
+        sl[def_idx] = body
+    }
+
+    pub fn add_global_i32(&mut self, is_mut: Bool, init_val: Int64) -> Int64 {
+        let idx = self.global_tys.len()
+        self.global_tys.push(VAL_I32)
+        self.global_muts.push(is_mut)
+        self.global_inits.push(init_val)
+        return idx
+    }
+
+    pub fn export_func(&mut self, name: String, func_idx: Int64) -> Unit {
+        self.export_names.push(name)
+        self.export_kinds.push(0)
+        self.export_idxs.push(func_idx)
+    }
+
+    pub fn export_memory(&mut self, name: String, mem_idx: Int64) -> Unit {
+        self.export_names.push(name)
+        self.export_kinds.push(2)
+        self.export_idxs.push(mem_idx)
+    }
+
+    pub fn add_data(&mut self, offset: Int64, raw: &[UInt8]) -> Unit {
+        let start = self.data_blobs.len()
+        let n = raw.len()
+        let mut i = 0
+        while i < n {
+            self.data_blobs.push(raw[i])
+            i = i + 1
+        }
+        self.data_offsets.push(offset)
+        self.data_blob_starts.push(start)
+        self.data_blob_lens.push(n)
+    }
+
+    /// Emits complete spec-compliant WebAssembly 1.0 `.wasm` bytes.
+    pub fn finish(&self) -> Bytes {
+        let mut out = ByteWriter::new()
+        // Magic `\0asm` + Version 1
+        out.byte(0x00)
+        out.byte(0x61)
+        out.byte(0x73)
+        out.byte(0x6D)
+        out.byte(0x01)
+        out.byte(0x00)
+        out.byte(0x00)
+        out.byte(0x00)
+
+        // Section 1: Type
+        let nt = self.type_p_starts.len()
+        if nt > 0 {
+            let mut sec = ByteWriter::new()
+            sec.u32(nt)
+            let mut ti = 0
+            while ti < nt {
+                sec.byte(0x60)
+                let ps = self.type_p_starts[ti]
+                let pc = self.type_p_counts[ti]
+                sec.u32(pc)
+                let mut pi = 0
+                while pi < pc {
+                    sec.byte(self.type_params[ps + pi])
+                    pi = pi + 1
+                }
+                let rs = self.type_r_starts[ti]
+                let rc = self.type_r_counts[ti]
+                sec.u32(rc)
+                let mut ri = 0
+                while ri < rc {
+                    sec.byte(self.type_results[rs + ri])
+                    ri = ri + 1
+                }
+                ti = ti + 1
+            }
+            out.section(1, &sec.buf)
+        }
+
+        // Section 2: Import
+        let ni = self.import_mods.len()
+        if ni > 0 {
+            let mut sec = ByteWriter::new()
+            sec.u32(ni)
+            let mut ii = 0
+            while ii < ni {
+                sec.str_utf8(self.import_mods[ii] + "")
+                sec.str_utf8(self.import_names[ii] + "")
+                sec.byte(0x00)
+                sec.u32(self.import_type_idxs[ii])
+                ii = ii + 1
+            }
+            out.section(2, &sec.buf)
+        }
+
+        // Section 3: Function
+        let nf = self.fn_type_idxs.len()
+        if nf > 0 {
+            let mut sec = ByteWriter::new()
+            sec.u32(nf)
+            let mut fi = 0
+            while fi < nf {
+                sec.u32(self.fn_type_idxs[fi])
+                fi = fi + 1
+            }
+            out.section(3, &sec.buf)
+        }
+
+        // Section 5: Memory
+        let mut mem_sec = ByteWriter::new()
+        mem_sec.u32(1)
+        mem_sec.byte(0x00)
+        mem_sec.u32(self.memory_min_pages)
+        out.section(5, &mem_sec.buf)
+
+        // Section 6: Global
+        let ng = self.global_tys.len()
+        if ng > 0 {
+            let mut sec = ByteWriter::new()
+            sec.u32(ng)
+            let mut gi = 0
+            while gi < ng {
+                sec.byte(self.global_tys[gi])
+                sec.byte(if self.global_muts[gi] { 1 } else { 0 })
+                sec.byte(0x41)
+                sec.i32(self.global_inits[gi])
+                sec.byte(0x0B)
+                gi = gi + 1
+            }
+            out.section(6, &sec.buf)
+        }
+
+        // Section 7: Export
+        let ne = self.export_names.len()
+        if ne > 0 {
+            let mut sec = ByteWriter::new()
+            sec.u32(ne)
+            let mut ei = 0
+            while ei < ne {
+                sec.str_utf8(self.export_names[ei] + "")
+                sec.byte(self.export_kinds[ei])
+                sec.u32(self.export_idxs[ei])
+                ei = ei + 1
+            }
+            out.section(7, &sec.buf)
+        }
+
+        // Section 10: Code
+        if nf > 0 {
+            let mut sec = ByteWriter::new()
+            sec.u32(nf)
+            let mut fi = 0
+            while fi < nf {
+                let encoded = self.fn_bodies[fi].encode_bytes()
+                sec.u32(encoded.len())
+                sec.append_bytes(&encoded)
+                fi = fi + 1
+            }
+            out.section(10, &sec.buf)
+        }
+
+        // Section 11: Data
+        let nd = self.data_offsets.len()
+        if nd > 0 {
+            let mut sec = ByteWriter::new()
+            sec.u32(nd)
+            let mut di = 0
+            while di < nd {
+                sec.byte(0x00)
+                sec.byte(0x41)
+                sec.i32(self.data_offsets[di])
+                sec.byte(0x0B)
+                let st = self.data_blob_starts[di]
+                let ln = self.data_blob_lens[di]
+                sec.u32(ln)
+                let mut k = 0
+                while k < ln {
+                    sec.buf.push(self.data_blobs[st + k])
+                    k = k + 1
+                }
+                di = di + 1
+            }
+            out.section(11, &sec.buf)
+        }
+
+        return out.buf
+    }
+}
+
+fn test_veloc_wasm_bin_leb128_and_magic() -> Unit {
+    let mut w = ByteWriter::new()
+    w.u32(624485)
+    assert(w.buf.len() == 3)
+    assert(w.buf[0] == 0xE5u8 && w.buf[1] == 0x8Eu8 && w.buf[2] == 0x26u8)
+
+    let mut sw = ByteWriter::new()
+    sw.i32(-123456)
+    assert(sw.buf.len() == 3)
+    assert(sw.buf[0] == 0xC0u8 && sw.buf[1] == 0xBBu8 && sw.buf[2] == 0x78u8)
+
+    let mut m = WasmModuleBuilder::new(1)
+    let p = [VAL_I32]
+    let r = [VAL_I32]
+    let fid = m.reserve_func(p.as_slice(), r.as_slice())
+    let mut body = WasmFuncBody::new()
+    body.local_get(0)
+    body.i32_const(1)
+    body.i32_add()
+    body.return_()
+    m.set_func_body(fid, body)
+    m.export_func("inc", fid)
+    let wasm = m.finish()
+    assert(wasm.len() > 20)
+    assert(wasm[0] == 0x00u8 && wasm[1] == 0x61u8 && wasm[2] == 0x73u8 && wasm[3] == 0x6Du8)
+    assert(wasm[4] == 0x01u8 && wasm[5] == 0x00u8 && wasm[6] == 0x00u8 && wasm[7] == 0x00u8)
+}

@@ -1169,9 +1169,12 @@ impl Parser {
         let _ = self.expect(TK_KW_IF)
         let cond = self.parse_expr(0, false)
         let then_blk = self.parse_block()
+        let saved_else = self.pos
+        self.skip_newlines()
         let mut else_kind = ""
         let else_blk = if self.peek_kind() == TK_KW_ELSE {
             let _ = self.bump()
+            self.skip_newlines()
             if self.peek_kind() == TK_KW_IF {
                 else_kind = "else_if"
                 self.parse_if_expr()
@@ -1180,6 +1183,7 @@ impl Parser {
                 self.parse_block()
             }
         } else {
+            self.pos = saved_else
             -1
         }
         return self.ast.add_expr_ext(EXPR_IF, "if", else_kind, cond, then_blk, else_blk, line, col)
@@ -1429,8 +1433,9 @@ impl Parser {
         if k == TK_INT_LIT {
             let txt = self.cur_text()
             let suf = self.ts.suffixes[self.pos]
+            let radix = self.ts.radices[self.pos]
             let _ = self.bump()
-            return self.ast.add_expr(EXPR_INT, txt, suf, -1, -1, line, col)
+            return self.ast.add_expr(EXPR_INT, txt, suf, radix, -1, line, col)
         }
 
         if k == TK_DEC_LIT {
