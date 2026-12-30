@@ -528,9 +528,9 @@ fn at_37c_veloc_stage2_negative_boundaries_default_deny_and_abort_no_wasm() {
             "E0501",
         ),
         (
-            "e0701_closure",
-            "fn main() -> Unit {\n    let f = |x: Int64| -> Int64 { return x }\n}\n",
-            "E0701",
+            "e0601_extern_pascal",
+            "extern \"Pascal\" {\n    fn p_add(a: Int64, b: Int64) -> Int64\n}\nfn main() -> Unit {}\n",
+            "E0601",
         ),
     ];
 

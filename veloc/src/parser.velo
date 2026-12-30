@@ -1261,7 +1261,11 @@ impl Parser {
             while self.peek_kind() == TK_COLON_COLON {
                 has_path = true
                 let _ = self.bump()
-                full = full + "::" + self.expect_ident("pattern segment")
+                if self.peek_kind() == TK_LT {
+                    full = full + "::" + self.parse_turbofish_args()
+                } else {
+                    full = full + "::" + self.expect_ident("pattern segment")
+                }
             }
             if self.peek_kind() == TK_LPAREN {
                 let _ = self.bump()
@@ -1704,9 +1708,10 @@ impl Parser {
                     lhs = self.ast.add_expr(EXPR_TUPLE_INDEX, idx_txt, "", lhs, -1, line, col)
                 } else {
                     let member = self.expect_ident("field or method name")
+                    let mut m_targs = ""
                     if self.peek_kind() == TK_COLON_COLON && self.peek_raw_kind(1) == TK_LT {
                         let _ = self.bump()
-                        let _ = self.parse_turbofish_args()
+                        m_targs = self.parse_turbofish_args()
                     }
                     if self.peek_kind() == TK_LPAREN {
                         let _ = self.bump()
@@ -1724,7 +1729,7 @@ impl Parser {
                         }
                         let _ = self.expect(TK_RPAREN)
                         let start = self.ast.push_arg_exprs(arg_ids.as_slice())
-                        lhs = self.ast.add_expr_ext(EXPR_METHOD, member, "", lhs, arg_ids.len(), start, line, col)
+                        lhs = self.ast.add_expr_ext(EXPR_METHOD, member, m_targs, lhs, arg_ids.len(), start, line, col)
                     } else {
                         lhs = self.ast.add_expr(EXPR_FIELD, member, "", lhs, -1, line, col)
                     }
