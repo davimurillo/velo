@@ -194,6 +194,12 @@ impl WasmFuncBody {
         self.op_u32(0x10, func_idx)
     }
 
+    pub fn call_indirect(&mut self, type_idx: Int64) -> Unit {
+        self.op(0x11)
+        self.w.u32(type_idx)
+        self.w.byte(0)
+    }
+
     pub fn drop_(&mut self) -> Unit {
         self.op(0x1A)
     }
@@ -493,6 +499,9 @@ pub struct WasmModuleBuilder {
     pub fn_type_idxs: Vec<Int64>,
     pub fn_bodies: Vec<WasmFuncBody>,
 
+    pub table_funcs: Vec<Int64>,
+    pub uses_indirect_table: Bool,
+
     pub memory_min_pages: Int64,
 
     pub global_tys: Vec<Int64>,
@@ -523,6 +532,8 @@ impl WasmModuleBuilder {
             import_type_idxs: Vec::<Int64>::new(),
             fn_type_idxs: Vec::<Int64>::new(),
             fn_bodies: Vec::<WasmFuncBody>::new(),
+            table_funcs: Vec::<Int64>::new(),
+            uses_indirect_table: false,
             memory_min_pages: memory_min_pages,
             global_tys: Vec::<Int64>::new(),
             global_muts: Vec::<Bool>::new(),
@@ -615,6 +626,23 @@ impl WasmModuleBuilder {
         let def_idx = func_idx - self.import_mods.len()
         let sl = self.fn_bodies.as_mut_slice()
         sl[def_idx] = body
+    }
+
+    pub fn add_table_func(&mut self, func_idx: Int64) -> Int64 {
+        let mut i = 0
+        while i < self.table_funcs.len() {
+            if self.table_funcs[i] == func_idx {
+                return i
+            }
+            i = i + 1
+        }
+        let slot = self.table_funcs.len()
+        self.table_funcs.push(func_idx)
+        return slot
+    }
+
+    pub fn require_indirect_table(&mut self) -> Unit {
+        self.uses_indirect_table = true
     }
 
     pub fn add_global_i32(&mut self, is_mut: Bool, init_val: Int64) -> Int64 {
@@ -721,6 +749,18 @@ impl WasmModuleBuilder {
             out.section(3, &sec.buf)
         }
 
+        // Section 4: Table (`funcref` table 0 for first-class functions & closures)
+        let ntab = self.table_funcs.len()
+        if ntab > 0 || self.uses_indirect_table {
+            let mut sec = ByteWriter::new()
+            sec.u32(1)
+            sec.byte(0x70)
+            sec.byte(0x01)
+            sec.u32(ntab)
+            sec.u32(ntab)
+            out.section(4, &sec.buf)
+        }
+
         // Section 5: Memory
         let mut mem_sec = ByteWriter::new()
         mem_sec.u32(1)
@@ -758,6 +798,23 @@ impl WasmModuleBuilder {
                 ei = ei + 1
             }
             out.section(7, &sec.buf)
+        }
+
+        // Section 9: Element (populates `funcref` table 0)
+        if ntab > 0 {
+            let mut sec = ByteWriter::new()
+            sec.u32(1)
+            sec.byte(0x00)
+            sec.byte(0x41)
+            sec.i32(0)
+            sec.byte(0x0B)
+            sec.u32(ntab)
+            let mut ti = 0
+            while ti < ntab {
+                sec.u32(self.table_funcs[ti])
+                ti = ti + 1
+            }
+            out.section(9, &sec.buf)
         }
 
         // Section 10: Code

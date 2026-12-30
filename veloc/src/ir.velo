@@ -58,6 +58,18 @@ import ast {
     EXPR_CAST,
 }
 import checker { norm_type, sub_str }
+import generics {
+    parse_tparams_meta,
+    split_trait_bounds,
+    split_base_and_targs,
+    split_fn_type_str,
+    subst_type_expr,
+    unify_type_pat,
+    mangle_inst_name,
+    split_impl_name,
+    build_item_parent_map,
+    peel_ref,
+}
 
 // VELO IR Types
 pub const IR_TY_INVALID: Int64 = -1
@@ -85,6 +97,13 @@ pub const IR_TY_SLICE: Int64 = 24
 pub const IR_TY_OPTION: Int64 = 25
 pub const IR_TY_MAP: Int64 = 26
 pub const IR_TY_SET: Int64 = 27
+pub const IR_TY_FN: Int64 = 28
+pub const IR_TY_BOX: Int64 = 29
+pub const IR_TY_ARENA: Int64 = 30
+pub const IR_TY_PTR: Int64 = 31
+pub const IR_TY_TASK_GROUP: Int64 = 32
+pub const IR_TY_CANCEL_TOKEN: Int64 = 33
+pub const IR_TY_TASK_REPORT: Int64 = 34
 
 // Comparison & Rounding Constants
 pub const CMP_EQ: Int64 = 0
@@ -230,6 +249,44 @@ pub const IR_OP_ENV_ARGS: Int64 = 137
 pub const IR_OP_ENV_VAR: Int64 = 138
 pub const IR_OP_PROC_EXIT: Int64 = 139
 
+pub const IR_OP_CRYPTO_RANDOM: Int64 = 140
+pub const IR_OP_CRYPTO_ZEROIZE: Int64 = 141
+pub const IR_OP_CRYPTO_CT_EQ: Int64 = 142
+pub const IR_OP_CRYPTO_CT_SELECT: Int64 = 143
+pub const IR_OP_ARENA_NEW: Int64 = 144
+pub const IR_OP_ARENA_CAP: Int64 = 145
+pub const IR_OP_ARENA_USED: Int64 = 146
+pub const IR_OP_ARENA_RESET: Int64 = 147
+pub const IR_OP_ARENA_ALLOC_BYTES: Int64 = 148
+pub const IR_OP_ARENA_ALLOC_RAW: Int64 = 149
+pub const IR_OP_BOX_NEW: Int64 = 150
+pub const IR_OP_BOX_AS_REF: Int64 = 151
+pub const IR_OP_BOX_GET: Int64 = 152
+pub const IR_OP_BOX_SET: Int64 = 153
+pub const IR_OP_PTR_NULL: Int64 = 154
+pub const IR_OP_PTR_OF: Int64 = 155
+pub const IR_OP_PTR_IS_NULL: Int64 = 156
+pub const IR_OP_PTR_AS_CONST: Int64 = 157
+pub const IR_OP_PTR_OFFSET: Int64 = 158
+pub const IR_OP_PTR_READ: Int64 = 159
+pub const IR_OP_PTR_WRITE: Int64 = 160
+pub const IR_OP_MAKE_CLOSURE: Int64 = 161
+pub const IR_OP_CALL_INDIRECT: Int64 = 162
+pub const IR_OP_ERR_CODE: Int64 = 163
+pub const IR_OP_TASK_GROUP_NEW: Int64 = 164
+pub const IR_OP_TASK_GROUP_SPAWN: Int64 = 165
+pub const IR_OP_TASK_GROUP_CANCEL: Int64 = 166
+pub const IR_OP_TASK_GROUP_LEN: Int64 = 167
+pub const IR_OP_TASK_GROUP_RUN: Int64 = 168
+pub const IR_OP_TASK_TOKEN_IS_CANCELLED: Int64 = 169
+pub const IR_OP_TASK_TOKEN_CHECK: Int64 = 170
+pub const IR_OP_TASK_REPORT_IS_OK: Int64 = 171
+pub const IR_OP_TASK_REPORT_RESULTS: Int64 = 172
+pub const IR_OP_TASK_REPORT_PRIMARY_ERR: Int64 = 173
+pub const IR_OP_TASK_REPORT_SEC_ERRS: Int64 = 174
+pub const IR_OP_TASK_REPORT_COUNT: Int64 = 175
+pub const IR_OP_TASK_REPORT_POLICY: Int64 = 176
+
 // Basic Block Terminators
 pub const IR_TERM_NONE: Int64 = 0
 pub const IR_TERM_RETURN: Int64 = 1
@@ -269,6 +326,13 @@ fn ir_type_name(t: Int64) -> String {
     if t == IR_TY_OPTION { return "Option" }
     if t == IR_TY_MAP { return "HashMap" }
     if t == IR_TY_SET { return "HashSet" }
+    if t == IR_TY_FN { return "Fn" }
+    if t == IR_TY_BOX { return "Box" }
+    if t == IR_TY_ARENA { return "Arena" }
+    if t == IR_TY_PTR { return "RawPtr" }
+    if t == IR_TY_TASK_GROUP { return "TaskGroup" }
+    if t == IR_TY_CANCEL_TOKEN { return "CancelToken" }
+    if t == IR_TY_TASK_REPORT { return "TaskReport" }
     return "<invalid>"
 }
 
@@ -503,10 +567,13 @@ fn split_top_csv(inner: String) -> Vec<String> {
 
 fn strip_ref_prefix(raw: String) -> String {
     let t = norm_type(raw)
-    if t.starts_with("&mut ") && !t.starts_with("&mut [") {
+    if t.starts_with("&mut [") || t.starts_with("&[") {
+        return t
+    }
+    if t.starts_with("&mut ") {
         return sub_str(t + "", 5, t.as_bytes().len())
     }
-    if t.starts_with("&") && !t.starts_with("&[") {
+    if t.starts_with("&") {
         return sub_str(t + "", 1, t.as_bytes().len())
     }
     return t
@@ -577,6 +644,15 @@ pub struct IrModule {
     pub tuple_elem_subs: Vec<Int64>,
     pub tuple_map: HashMap<String, Int64>,
 
+    // First-Class Function & Closure Signatures
+    pub fn_sig_p_starts: Vec<Int64>,
+    pub fn_sig_p_counts: Vec<Int64>,
+    pub fn_sig_p_tys: Vec<Int64>,
+    pub fn_sig_p_subs: Vec<Int64>,
+    pub fn_sig_ret_tys: Vec<Int64>,
+    pub fn_sig_ret_subs: Vec<Int64>,
+    pub fn_sig_map: HashMap<String, Int64>,
+
     // Deduplicated immutable UTF-8 string pool
     pub strings: Vec<String>,
     pub string_map: HashMap<String, Int64>,
@@ -593,6 +669,7 @@ pub struct IrModule {
     pub fn_ret_types: Vec<Int64>,
     pub fn_ret_subs: Vec<Int64>,
     pub fn_effects: Vec<String>,
+    pub fn_extern_abi: Vec<String>,
     pub fn_p_starts: Vec<Int64>,
     pub fn_p_counts: Vec<Int64>,
     pub fn_local_starts: Vec<Int64>,
@@ -659,6 +736,13 @@ impl IrModule {
             tuple_elem_tys: Vec::<Int64>::new(),
             tuple_elem_subs: Vec::<Int64>::new(),
             tuple_map: HashMap::<String, Int64>::new(),
+            fn_sig_p_starts: Vec::<Int64>::new(),
+            fn_sig_p_counts: Vec::<Int64>::new(),
+            fn_sig_p_tys: Vec::<Int64>::new(),
+            fn_sig_p_subs: Vec::<Int64>::new(),
+            fn_sig_ret_tys: Vec::<Int64>::new(),
+            fn_sig_ret_subs: Vec::<Int64>::new(),
+            fn_sig_map: HashMap::<String, Int64>::new(),
             strings: Vec::<String>::new(),
             string_map: HashMap::<String, Int64>::new(),
             dec_lo: Vec::<Int64>::new(),
@@ -670,6 +754,7 @@ impl IrModule {
             fn_ret_types: Vec::<Int64>::new(),
             fn_ret_subs: Vec::<Int64>::new(),
             fn_effects: Vec::<String>::new(),
+            fn_extern_abi: Vec::<String>::new(),
             fn_p_starts: Vec::<Int64>::new(),
             fn_p_counts: Vec::<Int64>::new(),
             fn_local_starts: Vec::<Int64>::new(),
@@ -737,6 +822,53 @@ impl IrModule {
         self.tuple_counts.push(tys.len())
         self.tuple_map.insert(key, tid)
         return tid
+    }
+
+    pub fn add_fn_sig(&mut self, p_tys: &[Int64], p_subs: &[Int64], r_ty: Int64, r_sub: Int64) -> Int64 {
+        let mut key = int_to_str(r_ty) + "." + int_to_str(r_sub) + "("
+        let mut i = 0
+        while i < p_tys.len() {
+            if i > 0 { key = key + "," }
+            key = key + int_to_str(p_tys[i]) + "." + int_to_str(p_subs[i])
+            i = i + 1
+        }
+        key = key + ")"
+        match self.fn_sig_map.get(key + "") {
+            Some(sid) => { return sid },
+            None => {},
+        }
+        let sid = self.fn_sig_p_starts.len()
+        let st = self.fn_sig_p_tys.len()
+        let mut j = 0
+        while j < p_tys.len() {
+            self.fn_sig_p_tys.push(p_tys[j])
+            self.fn_sig_p_subs.push(p_subs[j])
+            j = j + 1
+        }
+        self.fn_sig_p_starts.push(st)
+        self.fn_sig_p_counts.push(p_tys.len())
+        self.fn_sig_ret_tys.push(r_ty)
+        self.fn_sig_ret_subs.push(r_sub)
+        self.fn_sig_map.insert(key, sid)
+        return sid
+    }
+
+    pub fn max_enum_payloads(&self, eid: Int64) -> Int64 {
+        if eid < 0 || eid >= self.enum_v_starts.len() {
+            return 0
+        }
+        let vs = self.enum_v_starts[eid]
+        let vc = self.enum_v_counts[eid]
+        let mut max_p = 0
+        let mut vi = 0
+        while vi < vc {
+            let pc = self.enum_v_p_counts[vs + vi]
+            if pc > max_p {
+                max_p = pc
+            }
+            vi = vi + 1
+        }
+        return max_p
     }
 
     pub fn add_string(&mut self, s: String) -> Int64 {
@@ -826,6 +958,10 @@ pub fn verify_ir(ir: &IrModule, diags: &mut DiagBag) -> Bool {
     while fi < nf {
         let bb_start = ir.fn_bb_starts[fi]
         let bb_cnt = ir.fn_bb_counts[fi]
+        if ir.fn_extern_abi[fi] == "import:C" {
+            fi = fi + 1
+            continue
+        }
         if bb_cnt <= 0 {
             diags.error("E0901", "IR function `" + ir.fn_names[fi] + "` has no basic blocks", 1, 1, 0, 0)
             return false
@@ -996,6 +1132,55 @@ pub fn verify_ir(ir: &IrModule, diags: &mut DiagBag) -> Bool {
                         ak = ak + 1
                     }
                 }
+                if op == IR_OP_MAKE_CLOSURE {
+                    if lhs < 0 || lhs >= nf || ty != IR_TY_FN || sub < 0 || sub >= ir.fn_sig_p_starts.len() {
+                        diags.error("E0901", "MakeClosure invalid target or fn signature in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                    if ir.fn_p_counts[lhs] != 1 + ir.fn_sig_p_counts[sub] {
+                        diags.error("E0901", "MakeClosure target arity mismatch in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                    if rhs >= 0 && !verify_val(ir, rhs, fi, n_insts) {
+                        diags.error("E0901", "MakeClosure invalid env ValueId in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_CALL_INDIRECT {
+                    if !verify_val(ir, lhs, fi, n_insts) || ir.inst_tys[lhs] != IR_TY_FN {
+                        diags.error("E0901", "CallIndirect requires Fn callee in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                    let sig_id = ir.inst_subs[lhs]
+                    if sig_id < 0 || sig_id >= ir.fn_sig_p_starts.len() || rhs < 0 || rhs + extra > n_cargs || extra != ir.fn_sig_p_counts[sig_id] {
+                        diags.error("E0901", "CallIndirect signature or argument count mismatch in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_BOX_NEW || op == IR_OP_BOX_AS_REF || op == IR_OP_BOX_GET {
+                    if !verify_val(ir, lhs, fi, n_insts) {
+                        diags.error("E0901", "invalid Box operand ValueId in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_BOX_SET || op == IR_OP_PTR_WRITE {
+                    if !verify_val(ir, lhs, fi, n_insts) || !verify_val(ir, rhs, fi, n_insts) {
+                        diags.error("E0901", "invalid BoxSet/PtrWrite operands in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_PTR_IS_NULL || op == IR_OP_PTR_AS_CONST || op == IR_OP_PTR_READ {
+                    if !verify_val(ir, lhs, fi, n_insts) || ir.inst_tys[lhs] != IR_TY_PTR {
+                        diags.error("E0901", "Ptr op requires RawPtr operand in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                }
+                if op == IR_OP_PTR_OFFSET {
+                    if !verify_val(ir, lhs, fi, n_insts) || ir.inst_tys[lhs] != IR_TY_PTR || !verify_val(ir, rhs, fi, n_insts) {
+                        diags.error("E0901", "PtrOffset requires RawPtr and Int64 delta in IR", 1, 1, 0, 0)
+                        return false
+                    }
+                }
                 ii = ii + 1
             }
 
@@ -1085,12 +1270,76 @@ fn parse_impl_owner_str(extra: String) -> String {
 struct IrBuilder {
     pub mod_ir: IrModule,
     pub diags: DiagBag,
+    pub lang_profile: String,
 
     pub struct_map: HashMap<String, Int64>,
+    pub struct_velo_names: Vec<String>,
     pub enum_map: HashMap<String, Int64>,
+    pub enum_velo_names: Vec<String>,
     pub enum_ctor_eid: HashMap<String, Int64>,
     pub enum_ctor_vid: HashMap<String, Int64>,
     pub alias_map: HashMap<String, String>,
+
+    // Generic templates & trait metadata for on-demand monomorphization
+    pub gen_struct_mod: HashMap<String, Int64>,
+    pub gen_struct_item: HashMap<String, Int64>,
+    pub gen_enum_mod: HashMap<String, Int64>,
+    pub gen_enum_item: HashMap<String, Int64>,
+    pub gen_fn_mod: HashMap<String, Int64>,
+    pub gen_fn_item: HashMap<String, Int64>,
+    pub gen_impl_owner_base: Vec<String>,
+    pub gen_impl_owner_pat: Vec<String>,
+    pub gen_impl_tparams: Vec<String>,
+    pub gen_impl_trait: Vec<String>,
+    pub gen_impl_mname: Vec<String>,
+    pub gen_impl_mod: Vec<Int64>,
+    pub gen_impl_item: Vec<Int64>,
+    pub concrete_trait_impls: HashSet<String>,
+    pub cond_trait_traits: Vec<String>,
+    pub cond_trait_targets: Vec<String>,
+    pub cond_trait_tparams: Vec<String>,
+
+    // Worklist of specialized generic functions awaiting IR lowering
+    pub mono_f_ids: Vec<Int64>,
+    pub mono_f_mods: Vec<Int64>,
+    pub mono_f_items: Vec<Int64>,
+    pub mono_f_owners: Vec<String>,
+    pub mono_f_tp_starts: Vec<Int64>,
+    pub mono_f_tp_counts: Vec<Int64>,
+    pub mono_tp_names: Vec<String>,
+    pub mono_tp_vals: Vec<String>,
+    pub mono_depth: Int64,
+
+    // Active generic substitution context
+    pub type_subst_names: Vec<String>,
+    pub type_subst_vals: Vec<String>,
+
+    // Named functions & closures queued for deferred lowering
+    pub fn_wrapper_map: HashMap<Int64, Int64>,
+    pub fn_wrapper_sig_map: HashMap<Int64, Int64>,
+    pub wrap_f_ids: Vec<Int64>,
+    pub wrap_target_ids: Vec<Int64>,
+    pub clos_f_ids: Vec<Int64>,
+    pub clos_mods: Vec<Int64>,
+    pub clos_body_ids: Vec<Int64>,
+    pub clos_is_blocks: Vec<Bool>,
+    pub clos_env_sids: Vec<Int64>,
+    pub clos_self_owners: Vec<String>,
+    pub clos_cp_starts: Vec<Int64>,
+    pub clos_cp_counts: Vec<Int64>,
+    pub clos_cap_starts: Vec<Int64>,
+    pub clos_cap_counts: Vec<Int64>,
+    pub clos_tp_starts: Vec<Int64>,
+    pub clos_tp_counts: Vec<Int64>,
+    pub clos_cp_names: Vec<String>,
+    pub clos_cp_tys: Vec<Int64>,
+    pub clos_cp_subs: Vec<Int64>,
+    pub clos_cap_names: Vec<String>,
+    pub clos_cap_tys: Vec<Int64>,
+    pub clos_cap_subs: Vec<Int64>,
+    pub clos_tp_names: Vec<String>,
+    pub clos_tp_vals: Vec<String>,
+    pub closure_seq: Int64,
 
     // Functions keyed by exact fn / Owner::method, plus module-qualified aliases
     pub fn_map: HashMap<String, Int64>,
@@ -1123,15 +1372,71 @@ struct IrBuilder {
 }
 
 impl IrBuilder {
-    fn new(diags: DiagBag) -> IrBuilder {
+    fn new(diags: DiagBag, lang_profile: String) -> IrBuilder {
         return IrBuilder {
             mod_ir: IrModule::new(),
             diags: diags,
+            lang_profile: lang_profile,
             struct_map: HashMap::<String, Int64>::new(),
+            struct_velo_names: Vec::<String>::new(),
             enum_map: HashMap::<String, Int64>::new(),
+            enum_velo_names: Vec::<String>::new(),
             enum_ctor_eid: HashMap::<String, Int64>::new(),
             enum_ctor_vid: HashMap::<String, Int64>::new(),
             alias_map: HashMap::<String, String>::new(),
+            gen_struct_mod: HashMap::<String, Int64>::new(),
+            gen_struct_item: HashMap::<String, Int64>::new(),
+            gen_enum_mod: HashMap::<String, Int64>::new(),
+            gen_enum_item: HashMap::<String, Int64>::new(),
+            gen_fn_mod: HashMap::<String, Int64>::new(),
+            gen_fn_item: HashMap::<String, Int64>::new(),
+            gen_impl_owner_base: Vec::<String>::new(),
+            gen_impl_owner_pat: Vec::<String>::new(),
+            gen_impl_tparams: Vec::<String>::new(),
+            gen_impl_trait: Vec::<String>::new(),
+            gen_impl_mname: Vec::<String>::new(),
+            gen_impl_mod: Vec::<Int64>::new(),
+            gen_impl_item: Vec::<Int64>::new(),
+            concrete_trait_impls: HashSet::<String>::new(),
+            cond_trait_traits: Vec::<String>::new(),
+            cond_trait_targets: Vec::<String>::new(),
+            cond_trait_tparams: Vec::<String>::new(),
+            mono_f_ids: Vec::<Int64>::new(),
+            mono_f_mods: Vec::<Int64>::new(),
+            mono_f_items: Vec::<Int64>::new(),
+            mono_f_owners: Vec::<String>::new(),
+            mono_f_tp_starts: Vec::<Int64>::new(),
+            mono_f_tp_counts: Vec::<Int64>::new(),
+            mono_tp_names: Vec::<String>::new(),
+            mono_tp_vals: Vec::<String>::new(),
+            mono_depth: 0,
+            type_subst_names: Vec::<String>::new(),
+            type_subst_vals: Vec::<String>::new(),
+            fn_wrapper_map: HashMap::<Int64, Int64>::new(),
+            fn_wrapper_sig_map: HashMap::<Int64, Int64>::new(),
+            wrap_f_ids: Vec::<Int64>::new(),
+            wrap_target_ids: Vec::<Int64>::new(),
+            clos_f_ids: Vec::<Int64>::new(),
+            clos_mods: Vec::<Int64>::new(),
+            clos_body_ids: Vec::<Int64>::new(),
+            clos_is_blocks: Vec::<Bool>::new(),
+            clos_env_sids: Vec::<Int64>::new(),
+            clos_self_owners: Vec::<String>::new(),
+            clos_cp_starts: Vec::<Int64>::new(),
+            clos_cp_counts: Vec::<Int64>::new(),
+            clos_cap_starts: Vec::<Int64>::new(),
+            clos_cap_counts: Vec::<Int64>::new(),
+            clos_tp_starts: Vec::<Int64>::new(),
+            clos_tp_counts: Vec::<Int64>::new(),
+            clos_cp_names: Vec::<String>::new(),
+            clos_cp_tys: Vec::<Int64>::new(),
+            clos_cp_subs: Vec::<Int64>::new(),
+            clos_cap_names: Vec::<String>::new(),
+            clos_cap_tys: Vec::<Int64>::new(),
+            clos_cap_subs: Vec::<Int64>::new(),
+            clos_tp_names: Vec::<String>::new(),
+            clos_tp_vals: Vec::<String>::new(),
+            closure_seq: 0,
             fn_map: HashMap::<String, Int64>::new(),
             mod_fn_map: HashMap::<String, Int64>::new(),
             mod_import_syms: HashMap::<String, String>::new(),
@@ -1272,14 +1577,188 @@ impl IrBuilder {
         return self.emit(IR_OP_CONST_I64, IR_TY_I64, IR_TY_UNIT, val, 0, 0)
     }
 
-    fn parse_ty(&mut self, raw: String) -> (Int64, Int64) {
-        let mut t = strip_ref_prefix(raw + "")
-        match self.alias_map.get(t + "") {
-            Some(resolved) => { t = strip_ref_prefix(resolved + "") },
-            None => {},
+    fn subst_raw_ty(&self, raw: String) -> String {
+        if raw == "" {
+            return ""
+        }
+        if self.type_subst_names.len() == 0 && self.cur_self_owner == "" {
+            return raw
+        }
+        return subst_type_expr(
+        raw + "",
+        self.type_subst_names.as_slice(),
+        self.type_subst_vals.as_slice(),
+        self.cur_self_owner + "",
+        )
+    }
+
+    fn format_generic_velo(&self, base: String, targs: &[String]) -> String {
+        if targs.len() == 0 {
+            return base
+        }
+        let mut out = base + "<"
+        let mut i = 0
+        while i < targs.len() {
+            if i > 0 {
+                out = out + ", "
+            }
+            out = out + norm_type(targs[i] + "")
+            i = i + 1
+        }
+        return out + ">"
+    }
+
+    fn ir_type_to_str(&self, ty: Int64, sub: Int64) -> String {
+        if ty == IR_TY_UNIT { return "Unit" }
+        if ty == IR_TY_BOOL { return "Bool" }
+        if ty == IR_TY_I8 { return "Int8" }
+        if ty == IR_TY_U8 { return "UInt8" }
+        if ty == IR_TY_I16 { return "Int16" }
+        if ty == IR_TY_U16 { return "UInt16" }
+        if ty == IR_TY_I32 { return "Int32" }
+        if ty == IR_TY_U32 { return "UInt32" }
+        if ty == IR_TY_I64 { return "Int64" }
+        if ty == IR_TY_U64 { return "UInt64" }
+        if ty == IR_TY_DEC { return "Decimal" }
+        if ty == IR_TY_MONEY { return "Money" }
+        if ty == IR_TY_STR { return "String" }
+        if ty == IR_TY_RM { return "RoundingMode" }
+        if ty == IR_TY_ERR { return "Error" }
+        if ty == IR_TY_ARENA { return "Arena" }
+        if ty == IR_TY_STRUCT && sub >= 0 && sub < self.struct_velo_names.len() {
+            return self.struct_velo_names[sub] + ""
+        }
+        if ty == IR_TY_ENUM && sub >= 0 && sub < self.enum_velo_names.len() {
+            return self.enum_velo_names[sub] + ""
+        }
+        if (ty == IR_TY_VEC || ty == IR_TY_SLICE || ty == IR_TY_OPTION || ty == IR_TY_SET || ty == IR_TY_BOX || ty == IR_TY_PTR) && sub >= 0 && sub < self.mod_ir.td_p0.len() {
+            let inn = self.ir_type_to_str(self.mod_ir.td_p0[sub], self.mod_ir.td_s0[sub])
+            if ty == IR_TY_VEC { return "Vec<" + inn + ">" }
+            if ty == IR_TY_SLICE { return "&[" + inn + "]" }
+            if ty == IR_TY_OPTION { return "Option<" + inn + ">" }
+            if ty == IR_TY_SET { return "HashSet<" + inn + ">" }
+            if ty == IR_TY_BOX { return "Box<" + inn + ">" }
+            if self.mod_ir.td_p1[sub] == 1 { return "*mut " + inn }
+            return "*const " + inn
+        }
+        if (ty == IR_TY_RESULT || ty == IR_TY_MAP) && sub >= 0 && sub < self.mod_ir.td_p0.len() {
+            let a = self.ir_type_to_str(self.mod_ir.td_p0[sub], self.mod_ir.td_s0[sub])
+            let b = self.ir_type_to_str(self.mod_ir.td_p1[sub], self.mod_ir.td_s1[sub])
+            if ty == IR_TY_RESULT { return "Result<" + a + ", " + b + ">" }
+            return "HashMap<" + a + ", " + b + ">"
+        }
+        if ty == IR_TY_TUPLE && sub >= 0 && sub < self.mod_ir.tuple_starts.len() {
+            let st = self.mod_ir.tuple_starts[sub]
+            let cnt = self.mod_ir.tuple_counts[sub]
+            let mut out = "("
+            let mut i = 0
+            while i < cnt {
+                if i > 0 { out = out + ", " }
+                out = out + self.ir_type_to_str(self.mod_ir.tuple_elem_tys[st + i], self.mod_ir.tuple_elem_subs[st + i])
+                i = i + 1
+            }
+            return out + ")"
+        }
+        if ty == IR_TY_FN && sub >= 0 && sub < self.mod_ir.fn_sig_p_starts.len() {
+            let st = self.mod_ir.fn_sig_p_starts[sub]
+            let cnt = self.mod_ir.fn_sig_p_counts[sub]
+            let mut out = "fn("
+            let mut i = 0
+            while i < cnt {
+                if i > 0 { out = out + ", " }
+                out = out + self.ir_type_to_str(self.mod_ir.fn_sig_p_tys[st + i], self.mod_ir.fn_sig_p_subs[st + i])
+                i = i + 1
+            }
+            return out + ") -> " + self.ir_type_to_str(self.mod_ir.fn_sig_ret_tys[sub], self.mod_ir.fn_sig_ret_subs[sub])
+        }
+        return "<unknown>"
+    }
+
+    fn ir_type_owner_name(&self, ty: Int64, sub: Int64) -> String {
+        if ty == IR_TY_STRUCT && sub >= 0 && sub < self.mod_ir.struct_names.len() {
+            return self.mod_ir.struct_names[sub] + ""
+        }
+        if ty == IR_TY_ENUM && sub >= 0 && sub < self.mod_ir.enum_names.len() {
+            return self.mod_ir.enum_names[sub] + ""
+        }
+        return self.ir_type_to_str(ty, sub)
+    }
+
+    fn ir_satisfies_trait(&self, trait_name: String, concrete_ty: String, depth: Int64) -> Bool {
+        if depth > 8 || trait_name == "" {
+            return false
+        }
+        let ct = norm_type(strip_ref_prefix(concrete_ty + ""))
+        if self.concrete_trait_impls.contains(trait_name + "::" + ct) {
+            return true
+        }
+        let nc = self.cond_trait_traits.len()
+        let mut ci = 0
+        while ci < nc {
+            if self.cond_trait_traits[ci] == trait_name {
+                let tp = parse_tparams_meta(self.cond_trait_tparams[ci])
+                let mut bvals = Vec::<String>::new()
+                let mut k = 0
+                while k < tp.0.len() {
+                    bvals.push("")
+                    k = k + 1
+                }
+                if unify_type_pat(self.cond_trait_targets[ci], ct + "", tp.0.as_slice(), &mut bvals) {
+                    let mut all_ok = true
+                    k = 0
+                    while k < tp.0.len() {
+                        if bvals[k] == "" {
+                            all_ok = false
+                            break
+                        }
+                        let bnds = split_trait_bounds(tp.1[k] + "")
+                        let mut bi = 0
+                        while bi < bnds.len() {
+                            if !self.ir_satisfies_trait(bnds[bi], bvals[k], depth + 1) {
+                                all_ok = false
+                                break
+                            }
+                            bi = bi + 1
+                        }
+                        if !all_ok { break }
+                        k = k + 1
+                    }
+                    if all_ok { return true }
+                }
+            }
+            ci = ci + 1
+        }
+        return false
+    }
+
+    fn find_enum_variant(&self, eid_num: Int64, raw_vname: String) -> Int64 {
+        if eid_num < 0 || eid_num >= self.mod_ir.enum_v_starts.len() {
+            return -1
+        }
+        let vn = strip_mod_qualifier(raw_vname + "")
+        let st = self.mod_ir.enum_v_starts[eid_num]
+        let cnt = self.mod_ir.enum_v_counts[eid_num]
+        let mut i = 0
+        while i < cnt {
+            if self.mod_ir.enum_v_names[st + i] == vn {
+                return i
+            }
+            i = i + 1
+        }
+        return -1
+    }
+
+    fn parse_ty(&mut self, raw: String, deps: &[Ast], root_ast: &Ast) -> (Int64, Int64) {
+        let mut t = norm_type(strip_ref_prefix(self.subst_raw_ty(raw + "")))
+        let resolved_opt = match self.alias_map.get(t + "") {
+            Some(resolved) => resolved + "",
+            None => "",
+        }
+        if resolved_opt != "" {
+            t = norm_type(strip_ref_prefix(resolved_opt))
         }
         if t == "Self" && self.cur_self_owner != "" {
-            t = self.cur_self_owner + ""
+            t = norm_type(strip_ref_prefix(self.cur_self_owner + ""))
         }
         if t == "Unit" || t == "()" { return (IR_TY_UNIT, IR_TY_UNIT) }
         if t == "Bool" { return (IR_TY_BOOL, IR_TY_UNIT) }
@@ -1298,31 +1777,85 @@ impl IrBuilder {
         if t == "String" { return (IR_TY_STR, IR_TY_UNIT) }
         if t == "RoundingMode" { return (IR_TY_RM, IR_TY_UNIT) }
         if t == "Error" || t == "DecimalError" { return (IR_TY_ERR, IR_TY_UNIT) }
+        if t == "Arena" { return (IR_TY_ARENA, IR_TY_UNIT) }
+        if t == "CancelToken" { return (IR_TY_CANCEL_TOKEN, IR_TY_UNIT) }
+        if t.starts_with("TaskGroup<") && t.ends_with(">") {
+            let inn = sub_str(t + "", 10, t.as_bytes().len() - 1)
+            let ep = self.parse_ty(inn, deps, root_ast)
+            if ep.0 == IR_TY_INVALID { return (IR_TY_INVALID, 0) }
+            let td = self.mod_ir.add_td(ep.0, ep.1, 0, 0)
+            return (IR_TY_TASK_GROUP, td)
+        }
+        if t.starts_with("TaskReport<") && t.ends_with(">") {
+            let inn = sub_str(t + "", 11, t.as_bytes().len() - 1)
+            let ep = self.parse_ty(inn, deps, root_ast)
+            if ep.0 == IR_TY_INVALID { return (IR_TY_INVALID, 0) }
+            let td = self.mod_ir.add_td(ep.0, ep.1, 0, 0)
+            return (IR_TY_TASK_REPORT, td)
+        }
         if t == "Bytes" {
             let td = self.mod_ir.add_td(IR_TY_U8, 0, 0, 0)
             return (IR_TY_VEC, td)
         }
+        if t.starts_with("*mut ") {
+            let inn = sub_str(t + "", 5, t.as_bytes().len())
+            let ip = self.parse_ty(inn, deps, root_ast)
+            if ip.0 == IR_TY_INVALID { return (IR_TY_INVALID, 0) }
+            let td = self.mod_ir.add_td(ip.0, ip.1, 1, 0)
+            return (IR_TY_PTR, td)
+        }
+        if t.starts_with("*const ") {
+            let inn = sub_str(t + "", 7, t.as_bytes().len())
+            let ip = self.parse_ty(inn, deps, root_ast)
+            if ip.0 == IR_TY_INVALID { return (IR_TY_INVALID, 0) }
+            let td = self.mod_ir.add_td(ip.0, ip.1, 0, 0)
+            return (IR_TY_PTR, td)
+        }
+        if t.starts_with("fn(") {
+            let fp = split_fn_type_str(t + "")
+            let mut pts = Vec::<Int64>::new()
+            let mut pss = Vec::<Int64>::new()
+            let mut pi = 0
+            while pi < fp.0.len() {
+                let pp = self.parse_ty(fp.0[pi], deps, root_ast)
+                if pp.0 == IR_TY_INVALID { return (IR_TY_INVALID, 0) }
+                pts.push(pp.0)
+                pss.push(pp.1)
+                pi = pi + 1
+            }
+            let rt = self.parse_ty(fp.1 + "", deps, root_ast)
+            if rt.0 == IR_TY_INVALID { return (IR_TY_INVALID, 0) }
+            let sig_id = self.mod_ir.add_fn_sig(pts.as_slice(), pss.as_slice(), rt.0, rt.1)
+            return (IR_TY_FN, sig_id)
+        }
+        if t.starts_with("Box<") && t.ends_with(">") {
+            let inn = sub_str(t + "", 4, t.as_bytes().len() - 1)
+            let ip = self.parse_ty(inn, deps, root_ast)
+            if ip.0 == IR_TY_INVALID { return (IR_TY_INVALID, 0) }
+            let td = self.mod_ir.add_td(ip.0, ip.1, 0, 0)
+            return (IR_TY_BOX, td)
+        }
         if t.starts_with("&mut [") && t.ends_with("]") {
             let inn = sub_str(t + "", 6, t.as_bytes().len() - 1)
-            let ep = self.parse_ty(inn)
+            let ep = self.parse_ty(inn, deps, root_ast)
             let td = self.mod_ir.add_td(ep.0, ep.1, 0, 0)
             return (IR_TY_SLICE, td)
         }
         if t.starts_with("&[") && t.ends_with("]") {
             let inn = sub_str(t + "", 2, t.as_bytes().len() - 1)
-            let ep = self.parse_ty(inn)
+            let ep = self.parse_ty(inn, deps, root_ast)
             let td = self.mod_ir.add_td(ep.0, ep.1, 0, 0)
             return (IR_TY_SLICE, td)
         }
         if t.starts_with("Vec<") && t.ends_with(">") {
             let inn = sub_str(t + "", 4, t.as_bytes().len() - 1)
-            let ep = self.parse_ty(inn)
+            let ep = self.parse_ty(inn, deps, root_ast)
             let td = self.mod_ir.add_td(ep.0, ep.1, 0, 0)
             return (IR_TY_VEC, td)
         }
         if t.starts_with("Option<") && t.ends_with(">") {
             let inn = sub_str(t + "", 7, t.as_bytes().len() - 1)
-            let ip = self.parse_ty(inn)
+            let ip = self.parse_ty(inn, deps, root_ast)
             let td = self.mod_ir.add_td(ip.0, ip.1, 0, 0)
             return (IR_TY_OPTION, td)
         }
@@ -1330,8 +1863,8 @@ impl IrBuilder {
             let inn = sub_str(t + "", 7, t.as_bytes().len() - 1)
             let parts = split_top_csv(inn)
             if parts.len() == 2 {
-                let op = self.parse_ty(parts[0])
-                let ep = self.parse_ty(parts[1])
+                let op = self.parse_ty(parts[0], deps, root_ast)
+                let ep = self.parse_ty(parts[1], deps, root_ast)
                 let td = self.mod_ir.add_td(op.0, op.1, ep.0, ep.1)
                 return (IR_TY_RESULT, td)
             }
@@ -1340,15 +1873,15 @@ impl IrBuilder {
             let inn = sub_str(t + "", 8, t.as_bytes().len() - 1)
             let parts = split_top_csv(inn)
             if parts.len() == 2 {
-                let kp = self.parse_ty(parts[0])
-                let vp = self.parse_ty(parts[1])
+                let kp = self.parse_ty(parts[0], deps, root_ast)
+                let vp = self.parse_ty(parts[1], deps, root_ast)
                 let td = self.mod_ir.add_td(kp.0, kp.1, vp.0, vp.1)
                 return (IR_TY_MAP, td)
             }
         }
         if t.starts_with("HashSet<") && t.ends_with(">") {
             let inn = sub_str(t + "", 8, t.as_bytes().len() - 1)
-            let ep = self.parse_ty(inn)
+            let ep = self.parse_ty(inn, deps, root_ast)
             let td = self.mod_ir.add_td(ep.0, ep.1, 0, 0)
             return (IR_TY_SET, td)
         }
@@ -1359,7 +1892,7 @@ impl IrBuilder {
             let mut ss = Vec::<Int64>::new()
             let mut pi = 0
             while pi < parts.len() {
-                let pp = self.parse_ty(parts[pi])
+                let pp = self.parse_ty(parts[pi], deps, root_ast)
                 if pp.0 == IR_TY_INVALID { return (IR_TY_INVALID, 0) }
                 ts.push(pp.0)
                 ss.push(pp.1)
@@ -1377,42 +1910,519 @@ impl IrBuilder {
             Some(eid) => { return (IR_TY_ENUM, eid) },
             None => {},
         }
+        let sp = split_base_and_targs(plain + "")
+        if sp.1.len() > 0 {
+            if self.gen_struct_mod.contains_key(sp.0 + "") {
+                let sid = self.ensure_struct_inst(sp.0 + "", sp.1.as_slice(), deps, root_ast)
+                if sid >= 0 { return (IR_TY_STRUCT, sid) }
+            }
+            if self.gen_enum_mod.contains_key(sp.0 + "") {
+                let eid = self.ensure_enum_inst(sp.0 + "", sp.1.as_slice(), deps, root_ast)
+                if eid >= 0 { return (IR_TY_ENUM, eid) }
+            }
+        }
         return (IR_TY_INVALID, IR_TY_UNIT)
     }
 
-    fn parse_ty_opt(&mut self, raw: String) -> (Int64, Int64) {
+    fn parse_ty_opt(&mut self, raw: String, deps: &[Ast], root_ast: &Ast) -> (Int64, Int64) {
         if raw == "" { return (IR_TY_INVALID, 0) }
-        return self.parse_ty(raw)
+        return self.parse_ty(raw, deps, root_ast)
     }
 
-    // Pass 1a: Register struct, enum, and type alias names before field resolution
-    fn register_type_names(&mut self, cur_ast: &Ast) -> Unit {
+    fn ensure_struct_inst(&mut self, base: String, targs: &[String], deps: &[Ast], root_ast: &Ast) -> Int64 {
+        let mangled = mangle_inst_name(base + "", targs)
+        match self.struct_map.get(mangled + "") {
+            Some(sid) => { return sid },
+            None => {},
+        }
+        if !self.gen_struct_mod.contains_key(base + "") {
+            return -1
+        }
+        let m_id = match self.gen_struct_mod.get(base + "") { Some(v) => v, None => - 1 }
+        let it_id = match self.gen_struct_item.get(base + "") { Some(v) => v, None => - 1 }
+        if m_id < 0 || it_id < 0 { return -1 }
+
+        let mut clean_targs = Vec::<String>::new()
+        let mut ti = 0
+        while ti < targs.len() {
+            clean_targs.push(norm_type(self.subst_raw_ty(targs[ti] + "")))
+            ti = ti + 1
+        }
+        let velo_ty = self.format_generic_velo(base + "", clean_targs.as_slice())
+        let sid = self.mod_ir.struct_names.len()
+        self.mod_ir.struct_names.push(mangled + "")
+        self.mod_ir.struct_f_starts.push(0)
+        self.mod_ir.struct_f_counts.push(0)
+        self.struct_velo_names.push(velo_ty + "")
+        self.struct_map.insert(mangled + "", sid)
+        self.struct_map.insert(velo_ty + "", sid)
+
+        let saved_names = self.type_subst_names
+        let saved_vals = self.type_subst_vals
+        let saved_owner = self.cur_self_owner + ""
+
+        let mut raw_f_names = Vec::<String>::new()
+        let mut raw_f_types = Vec::<String>::new()
+        let mut tp_extra = ""
+        let mut il = 1
+        let mut ic = 1
+        if m_id == deps.len() {
+            tp_extra = root_ast.item_extra[it_id] + ""
+            il = root_ast.item_lines[it_id]
+            ic = root_ast.item_cols[it_id]
+            let nf = root_ast.field_item_ids.len()
+            let mut fi = 0
+            while fi < nf {
+                if root_ast.field_item_ids[fi] == it_id {
+                    raw_f_names.push(root_ast.field_names[fi] + "")
+                    raw_f_types.push(root_ast.field_types[fi] + "")
+                }
+                fi = fi + 1
+            }
+        } else {
+            let d = deps[m_id]
+            tp_extra = d.item_extra[it_id] + ""
+            il = d.item_lines[it_id]
+            ic = d.item_cols[it_id]
+            let nf = d.field_item_ids.len()
+            let mut fi = 0
+            while fi < nf {
+                if d.field_item_ids[fi] == it_id {
+                    raw_f_names.push(d.field_names[fi] + "")
+                    raw_f_types.push(d.field_types[fi] + "")
+                }
+                fi = fi + 1
+            }
+        }
+
+        let tp = parse_tparams_meta(tp_extra)
+        self.type_subst_names = tp.0
+        self.type_subst_vals = clean_targs
+        self.cur_self_owner = velo_ty + ""
+
+        let mut f_tys = Vec::<Int64>::new()
+        let mut f_subs = Vec::<Int64>::new()
+        let mut fi = 0
+        while fi < raw_f_names.len() {
+            let ft = self.parse_ty(raw_f_types[fi], deps, root_ast)
+            if ft.0 == IR_TY_INVALID {
+                self.err_unsupported("unsupported generic struct field type `" + raw_f_types[fi] + "`", il, ic)
+            }
+            f_tys.push(if ft.0 == IR_TY_INVALID { IR_TY_I64 } else { ft.0 })
+            f_subs.push(ft.1)
+            fi = fi + 1
+        }
+        self.type_subst_names = saved_names
+        self.type_subst_vals = saved_vals
+        self.cur_self_owner = saved_owner
+
+        let f_start = self.mod_ir.struct_f_names.len()
+        fi = 0
+        while fi < raw_f_names.len() {
+            self.mod_ir.struct_f_names.push(raw_f_names[fi] + "")
+            self.mod_ir.struct_f_tys.push(f_tys[fi])
+            self.mod_ir.struct_f_subs.push(f_subs[fi])
+            fi = fi + 1
+        }
+        let ss = self.mod_ir.struct_f_starts.as_mut_slice()
+        ss[sid] = f_start
+        let cs = self.mod_ir.struct_f_counts.as_mut_slice()
+        cs[sid] = raw_f_names.len()
+        return sid
+    }
+
+    fn ensure_enum_inst(&mut self, base: String, targs: &[String], deps: &[Ast], root_ast: &Ast) -> Int64 {
+        let mangled = mangle_inst_name(base + "", targs)
+        match self.enum_map.get(mangled + "") {
+            Some(eid) => { return eid },
+            None => {},
+        }
+        if !self.gen_enum_mod.contains_key(base + "") {
+            return -1
+        }
+        let m_id = match self.gen_enum_mod.get(base + "") { Some(v) => v, None => - 1 }
+        let it_id = match self.gen_enum_item.get(base + "") { Some(v) => v, None => - 1 }
+        if m_id < 0 || it_id < 0 { return -1 }
+
+        let mut clean_targs = Vec::<String>::new()
+        let mut ti = 0
+        while ti < targs.len() {
+            clean_targs.push(norm_type(self.subst_raw_ty(targs[ti] + "")))
+            ti = ti + 1
+        }
+        let velo_ty = self.format_generic_velo(base + "", clean_targs.as_slice())
+        let eid = self.mod_ir.enum_names.len()
+        self.mod_ir.enum_names.push(mangled + "")
+        self.mod_ir.enum_v_starts.push(0)
+        self.mod_ir.enum_v_counts.push(0)
+        self.enum_velo_names.push(velo_ty + "")
+        self.enum_map.insert(mangled + "", eid)
+        self.enum_map.insert(velo_ty + "", eid)
+
+        let saved_names = self.type_subst_names
+        let saved_vals = self.type_subst_vals
+        let saved_owner = self.cur_self_owner + ""
+
+        let mut raw_v_names = Vec::<String>::new()
+        let mut raw_v_pays = Vec::<String>::new()
+        let mut tp_extra = ""
+        if m_id == deps.len() {
+            tp_extra = root_ast.item_extra[it_id] + ""
+            let nf = root_ast.field_item_ids.len()
+            let mut vi = 0
+            while vi < nf {
+                if root_ast.field_item_ids[vi] == it_id {
+                    raw_v_names.push(root_ast.field_names[vi] + "")
+                    raw_v_pays.push(root_ast.field_types[vi] + "")
+                }
+                vi = vi + 1
+            }
+        } else {
+            let d = deps[m_id]
+            tp_extra = d.item_extra[it_id] + ""
+            let nf = d.field_item_ids.len()
+            let mut vi = 0
+            while vi < nf {
+                if d.field_item_ids[vi] == it_id {
+                    raw_v_names.push(d.field_names[vi] + "")
+                    raw_v_pays.push(d.field_types[vi] + "")
+                }
+                vi = vi + 1
+            }
+        }
+
+        let tp = parse_tparams_meta(tp_extra)
+        self.type_subst_names = tp.0
+        self.type_subst_vals = clean_targs
+        self.cur_self_owner = velo_ty + ""
+
+        let mut parsed_ptys = Vec::<Int64>::new()
+        let mut parsed_psubs = Vec::<Int64>::new()
+        let mut parsed_pcnts = Vec::<Int64>::new()
+        let mut vi = 0
+        while vi < raw_v_names.len() {
+            let mut p_cnt = 0
+            if raw_v_pays[vi] != "" {
+                let ps = split_top_csv(raw_v_pays[vi])
+                let mut pi = 0
+                while pi < ps.len() {
+                    let pt = self.parse_ty(ps[pi], deps, root_ast)
+                    parsed_ptys.push(if pt.0 == IR_TY_INVALID { IR_TY_I64 } else { pt.0 })
+                    parsed_psubs.push(pt.1)
+                    p_cnt = p_cnt + 1
+                    pi = pi + 1
+                }
+            }
+            parsed_pcnts.push(p_cnt)
+            vi = vi + 1
+        }
+        self.type_subst_names = saved_names
+        self.type_subst_vals = saved_vals
+        self.cur_self_owner = saved_owner
+
+        let v_start = self.mod_ir.enum_v_names.len()
+        let mut p_off = 0
+        vi = 0
+        while vi < raw_v_names.len() {
+            let vname = raw_v_names[vi] + ""
+            let p_cnt = parsed_pcnts[vi]
+            let p_start = self.mod_ir.enum_p_tys.len()
+            let mut k = 0
+            while k < p_cnt {
+                self.mod_ir.enum_p_tys.push(parsed_ptys[p_off + k])
+                self.mod_ir.enum_p_subs.push(parsed_psubs[p_off + k])
+                k = k + 1
+            }
+            p_off = p_off + p_cnt
+            self.enum_ctor_eid.insert(mangled + "::" + vname, eid)
+            self.enum_ctor_vid.insert(mangled + "::" + vname, vi)
+            self.enum_ctor_eid.insert(velo_ty + "::" + vname, eid)
+            self.enum_ctor_vid.insert(velo_ty + "::" + vname, vi)
+            self.mod_ir.enum_v_names.push(vname)
+            self.mod_ir.enum_v_p_starts.push(p_start)
+            self.mod_ir.enum_v_p_counts.push(p_cnt)
+            vi = vi + 1
+        }
+        let es = self.mod_ir.enum_v_starts.as_mut_slice()
+        es[eid] = v_start
+        let ec = self.mod_ir.enum_v_counts.as_mut_slice()
+        ec[eid] = raw_v_names.len()
+        return eid
+    }
+
+    fn enqueue_mono_fn(
+    &mut self,
+    f_id: Int64,
+    m_id: Int64,
+    it_id: Int64,
+    owner: String,
+    tp_names: &[String],
+    tp_vals: &[String],
+    ) -> Unit {
+        let st = self.mono_tp_names.len()
+        let mut i = 0
+        while i < tp_names.len() {
+            self.mono_tp_names.push(tp_names[i] + "")
+            self.mono_tp_vals.push(tp_vals[i] + "")
+            i = i + 1
+        }
+        self.mono_f_ids.push(f_id)
+        self.mono_f_mods.push(m_id)
+        self.mono_f_items.push(it_id)
+        self.mono_f_owners.push(owner + "")
+        self.mono_f_tp_starts.push(st)
+        self.mono_f_tp_counts.push(tp_names.len())
+    }
+
+    fn register_fn_inst_from_ast(
+    &mut self,
+    m_id: Int64,
+    it_id: Int64,
+    ir_fn_name: String,
+    owner_velo: String,
+    tp_names: &[String],
+    tp_vals: &[String],
+    deps: &[Ast],
+    root_ast: &Ast,
+    ) -> Int64 {
+        let saved_names = self.type_subst_names
+        let saved_vals = self.type_subst_vals
+        let saved_owner = self.cur_self_owner + ""
+        let mut tp_n_vec = Vec::<String>::new()
+        let mut tp_v_vec = Vec::<String>::new()
+        let mut ti = 0
+        while ti < tp_names.len() {
+            tp_n_vec.push(tp_names[ti] + "")
+            tp_v_vec.push(tp_vals[ti] + "")
+            ti = ti + 1
+        }
+        self.type_subst_names = tp_n_vec
+        self.type_subst_vals = tp_v_vec
+        self.cur_self_owner = owner_velo + ""
+
+        let mut fn_ret_s = ""
+        let mut fn_eff_s = ""
+        let mut is_p = false
+        let mut il = 1
+        let mut ic = 1
+        let mut raw_p_tys = Vec::<String>::new()
+        if m_id == deps.len() {
+            fn_ret_s = root_ast.item_ret_types[it_id] + ""
+            fn_eff_s = root_ast.item_effects[it_id] + ""
+            is_p = root_ast.item_is_pub[it_id]
+            il = root_ast.item_lines[it_id]
+            ic = root_ast.item_cols[it_id]
+            let np = root_ast.param_item_ids.len()
+            let mut pi = 0
+            while pi < np {
+                if root_ast.param_item_ids[pi] == it_id {
+                    raw_p_tys.push(root_ast.param_types[pi] + "")
+                }
+                pi = pi + 1
+            }
+        } else {
+            let d = deps[m_id]
+            fn_ret_s = d.item_ret_types[it_id] + ""
+            fn_eff_s = d.item_effects[it_id] + ""
+            is_p = d.item_is_pub[it_id]
+            il = d.item_lines[it_id]
+            ic = d.item_cols[it_id]
+            let np = d.param_item_ids.len()
+            let mut pi = 0
+            while pi < np {
+                if d.param_item_ids[pi] == it_id {
+                    raw_p_tys.push(d.param_types[pi] + "")
+                }
+                pi = pi + 1
+            }
+        }
+
+        let ret_pair = self.parse_ty(fn_ret_s + "", deps, root_ast)
+        if ret_pair.0 == IR_TY_INVALID {
+            self.err_unsupported("unsupported monomorphized return type `" + fn_ret_s + "`", il, ic)
+        }
+        let mut p_tys = Vec::<Int64>::new()
+        let mut p_subs = Vec::<Int64>::new()
+        let mut pi = 0
+        while pi < raw_p_tys.len() {
+            let pp = self.parse_ty(raw_p_tys[pi], deps, root_ast)
+            if pp.0 == IR_TY_INVALID {
+                self.err_unsupported("unsupported monomorphized param type `" + raw_p_tys[pi] + "`", il, ic)
+            }
+            p_tys.push(if pp.0 == IR_TY_INVALID { IR_TY_I64 } else { pp.0 })
+            p_subs.push(pp.1)
+            pi = pi + 1
+        }
+        self.type_subst_names = saved_names
+        self.type_subst_vals = saved_vals
+        self.cur_self_owner = saved_owner
+
+        let f_id = self.mod_ir.fn_names.len()
+        let p_start = self.mod_ir.param_types.len()
+        pi = 0
+        while pi < p_tys.len() {
+            self.mod_ir.param_types.push(p_tys[pi])
+            self.mod_ir.param_subs.push(p_subs[pi])
+            pi = pi + 1
+        }
+        self.mod_ir.fn_names.push(ir_fn_name + "")
+        self.mod_ir.fn_is_pub.push(is_p)
+        self.mod_ir.fn_ret_types.push(if ret_pair.0 == IR_TY_INVALID { IR_TY_UNIT } else { ret_pair.0 })
+        self.mod_ir.fn_ret_subs.push(ret_pair.1)
+        self.mod_ir.fn_effects.push(fn_eff_s)
+        self.mod_ir.fn_extern_abi.push("")
+        self.mod_ir.fn_p_starts.push(p_start)
+        self.mod_ir.fn_p_counts.push(p_tys.len())
+        self.mod_ir.fn_local_starts.push(0)
+        self.mod_ir.fn_local_counts.push(0)
+        self.mod_ir.fn_bb_starts.push(0)
+        self.mod_ir.fn_bb_counts.push(0)
+        self.fn_map.insert(ir_fn_name + "", f_id)
+        self.enqueue_mono_fn(f_id, m_id, it_id, owner_velo, tp_names, tp_vals)
+        return f_id
+    }
+
+    fn ensure_fn_inst(
+    &mut self,
+    base: String,
+    targs: &[String],
+    deps: &[Ast],
+    root_ast: &Ast,
+    line: Int64,
+    col: Int64,
+    ) -> Int64 {
+        let mangled = mangle_inst_name(base + "", targs)
+        match self.fn_map.get(mangled + "") {
+            Some(fid) => { return fid },
+            None => {},
+        }
+        if !self.gen_fn_mod.contains_key(base + "") {
+            return -1
+        }
+        let m_id = match self.gen_fn_mod.get(base + "") { Some(v) => v, None => - 1 }
+        let it_id = match self.gen_fn_item.get(base + "") { Some(v) => v, None => - 1 }
+        if m_id < 0 || it_id < 0 { return -1 }
+
+        let extra = if m_id == deps.len() { root_ast.item_extra[it_id] + "" } else { deps[m_id].item_extra[it_id] + "" }
+        let tp = parse_tparams_meta(extra)
+        if tp.0.len() != targs.len() {
+            return -1
+        }
+        let mut bi = 0
+        while bi < tp.0.len() {
+            let bnds = split_trait_bounds(tp.1[bi] + "")
+            let mut k = 0
+            while k < bnds.len() {
+                if !self.ir_satisfies_trait(bnds[k], targs[bi], 0) {
+                    self.diags.error("E0320", "type `" + targs[bi] + "` does not implement trait `" + bnds[k] + "`", line, col, 0, 0)
+                    return -1
+                }
+                k = k + 1
+            }
+            bi = bi + 1
+        }
+        return self.register_fn_inst_from_ast(m_id, it_id, mangled, "", tp.0.as_slice(), targs, deps, root_ast)
+    }
+
+    fn ensure_method_inst(
+    &mut self,
+    owner_velo: String,
+    owner_mangled: String,
+    mname: String,
+    deps: &[Ast],
+    root_ast: &Ast,
+    ) -> Int64 {
+        let key = owner_mangled + "::" + mname
+        match self.fn_map.get(key + "") {
+            Some(fid) => { return fid },
+            None => {},
+        }
+        let n_impls = self.gen_impl_mname.len()
+        let mut k = 0
+        while k < n_impls {
+            if self.gen_impl_mname[k] == mname {
+                let pat = self.gen_impl_owner_pat[k] + ""
+                let tp_raw = self.gen_impl_tparams[k] + ""
+                let tp = parse_tparams_meta(tp_raw)
+                let mut bvals = Vec::<String>::new()
+                let mut ti = 0
+                while ti < tp.0.len() {
+                    bvals.push("")
+                    ti = ti + 1
+                }
+                if unify_type_pat(pat, norm_type(strip_ref_prefix(owner_velo + "")), tp.0.as_slice(), &mut bvals) {
+                    let mut all_ok = true
+                    ti = 0
+                    while ti < tp.0.len() {
+                        if bvals[ti] == "" {
+                            all_ok = false
+                            break
+                        }
+                        let bnds = split_trait_bounds(tp.1[ti] + "")
+                        let mut bi = 0
+                        while bi < bnds.len() {
+                            if !self.ir_satisfies_trait(bnds[bi], bvals[ti], 0) {
+                                all_ok = false
+                                break
+                            }
+                            bi = bi + 1
+                        }
+                        if !all_ok { break }
+                        ti = ti + 1
+                    }
+                    if all_ok {
+                        let m_id = self.gen_impl_mod[k]
+                        let it_id = self.gen_impl_item[k]
+                        return self.register_fn_inst_from_ast(m_id, it_id, key + "", owner_velo + "", tp.0.as_slice(), bvals.as_slice(), deps, root_ast)
+                    }
+                }
+            }
+            k = k + 1
+        }
+        return -1
+    }
+
+    // Pass 1a: Register concrete struct/enum names and record generic type templates
+    fn register_type_names(&mut self, cur_ast: &Ast, mod_id: Int64) -> Unit {
         let n = cur_ast.item_kinds.len()
         let mut i = 0
         while i < n {
             let k = cur_ast.item_kinds[i]
             let name = cur_ast.item_names[i]
+            let tp = parse_tparams_meta(cur_ast.item_extra[i])
             if k == ITEM_STRUCT {
-                match self.struct_map.get(name + "") {
-                    Some(_) => {},
-                    None => {
-                        let sid = self.mod_ir.struct_names.len()
-                        self.mod_ir.struct_names.push(name + "")
-                        self.mod_ir.struct_f_starts.push(0)
-                        self.mod_ir.struct_f_counts.push(0)
-                        self.struct_map.insert(name + "", sid)
-                    },
+                if tp.0.len() > 0 {
+                    self.gen_struct_mod.insert(name + "", mod_id)
+                    self.gen_struct_item.insert(name + "", i)
+                } else {
+                    match self.struct_map.get(name + "") {
+                        Some(_) => {},
+                        None => {
+                            let sid = self.mod_ir.struct_names.len()
+                            self.mod_ir.struct_names.push(name + "")
+                            self.mod_ir.struct_f_starts.push(0)
+                            self.mod_ir.struct_f_counts.push(0)
+                            self.struct_velo_names.push(name + "")
+                            self.struct_map.insert(name + "", sid)
+                        },
+                    }
                 }
             } else if k == ITEM_ENUM {
-                match self.enum_map.get(name + "") {
-                    Some(_) => {},
-                    None => {
-                        let eid = self.mod_ir.enum_names.len()
-                        self.mod_ir.enum_names.push(name + "")
-                        self.mod_ir.enum_v_starts.push(0)
-                        self.mod_ir.enum_v_counts.push(0)
-                        self.enum_map.insert(name + "", eid)
-                    },
+                if tp.0.len() > 0 {
+                    self.gen_enum_mod.insert(name + "", mod_id)
+                    self.gen_enum_item.insert(name + "", i)
+                } else {
+                    match self.enum_map.get(name + "") {
+                        Some(_) => {},
+                        None => {
+                            let eid = self.mod_ir.enum_names.len()
+                            self.mod_ir.enum_names.push(name + "")
+                            self.mod_ir.enum_v_starts.push(0)
+                            self.mod_ir.enum_v_counts.push(0)
+                            self.enum_velo_names.push(name + "")
+                            self.enum_map.insert(name + "", eid)
+                        },
+                    }
                 }
             } else if k == ITEM_TYPE_ALIAS {
                 self.alias_map.insert(name + "", cur_ast.item_ret_types[i])
@@ -1421,8 +2431,15 @@ impl IrBuilder {
         }
     }
 
-    // Pass 1b: Resolve struct field layouts, enum variants, imports, consts, and fn sigs
-    fn register_decls(&mut self, cur_ast: &Ast, mod_id: Int64, is_root: Bool) -> Unit {
+    // Pass 1b: Resolve concrete struct/enum layouts, traits/impls, imports, consts, and fn sigs
+    fn register_decls(&mut self, cur_ast: &Ast, mod_id: Int64, is_root: Bool, deps: &[Ast], root_ast: &Ast) -> Unit {
+        let parents = build_item_parent_map(
+        cur_ast.item_kinds.as_slice(),
+        cur_ast.item_param_counts.as_slice(),
+        ITEM_TRAIT,
+        ITEM_IMPL,
+        ITEM_FUNCTION,
+        )
         let n = cur_ast.item_kinds.len()
         let mod_pfx = int_to_str(mod_id) + ":"
         let mut i = 0
@@ -1445,74 +2462,105 @@ impl IrBuilder {
                     si = si + 1
                 }
             } else if k == ITEM_STRUCT {
-                let sid = match self.struct_map.get(name + "") { Some(v) => v, None => - 1 }
-                if sid >= 0 && self.mod_ir.struct_f_counts[sid] == 0 {
-                    let f_start = self.mod_ir.struct_f_names.len()
-                    let mut f_cnt = 0
-                    let nf = cur_ast.field_item_ids.len()
-                    let mut fi = 0
-                    while fi < nf {
-                        if cur_ast.field_item_ids[fi] == i {
-                            let ft = self.parse_ty(cur_ast.field_types[fi])
-                            if ft.0 == IR_TY_INVALID {
-                                self.err_unsupported("unsupported struct field type `" + cur_ast.field_types[fi] + "`", il, ic)
+                let tp = parse_tparams_meta(cur_ast.item_extra[i])
+                if tp.0.len() == 0 {
+                    let sid = match self.struct_map.get(name + "") { Some(v) => v, None => - 1 }
+                    if sid >= 0 && self.mod_ir.struct_f_counts[sid] == 0 {
+                        let mut f_names = Vec::<String>::new()
+                        let mut f_tys = Vec::<Int64>::new()
+                        let mut f_subs = Vec::<Int64>::new()
+                        let nf = cur_ast.field_item_ids.len()
+                        let mut fi = 0
+                        while fi < nf {
+                            if cur_ast.field_item_ids[fi] == i {
+                                let ft = self.parse_ty(cur_ast.field_types[fi], deps, root_ast)
+                                if ft.0 == IR_TY_INVALID {
+                                    self.err_unsupported("unsupported struct field type `" + cur_ast.field_types[fi] + "`", il, ic)
+                                }
+                                f_names.push(cur_ast.field_names[fi])
+                                f_tys.push(if ft.0 == IR_TY_INVALID { IR_TY_I64 } else { ft.0 })
+                                f_subs.push(ft.1)
                             }
-                            self.mod_ir.struct_f_names.push(cur_ast.field_names[fi])
-                            self.mod_ir.struct_f_tys.push(if ft.0 == IR_TY_INVALID { IR_TY_I64 } else { ft.0 })
-                            self.mod_ir.struct_f_subs.push(ft.1)
-                            f_cnt = f_cnt + 1
+                            fi = fi + 1
                         }
-                        fi = fi + 1
+                        let f_start = self.mod_ir.struct_f_names.len()
+                        fi = 0
+                        while fi < f_names.len() {
+                            self.mod_ir.struct_f_names.push(f_names[fi])
+                            self.mod_ir.struct_f_tys.push(f_tys[fi])
+                            self.mod_ir.struct_f_subs.push(f_subs[fi])
+                            fi = fi + 1
+                        }
+                        let ss = self.mod_ir.struct_f_starts.as_mut_slice()
+                        ss[sid] = f_start
+                        let cs = self.mod_ir.struct_f_counts.as_mut_slice()
+                        cs[sid] = f_names.len()
                     }
-                    let ss = self.mod_ir.struct_f_starts.as_mut_slice()
-                    ss[sid] = f_start
-                    let cs = self.mod_ir.struct_f_counts.as_mut_slice()
-                    cs[sid] = f_cnt
                 }
             } else if k == ITEM_ENUM {
-                let eid = match self.enum_map.get(name + "") { Some(v) => v, None => - 1 }
-                if eid >= 0 && self.mod_ir.enum_v_counts[eid] == 0 {
-                    let v_start = self.mod_ir.enum_v_names.len()
-                    let mut v_cnt = 0
-                    let nf = cur_ast.field_item_ids.len()
-                    let mut vi = 0
-                    while vi < nf {
-                        if cur_ast.field_item_ids[vi] == i {
-                            let vname = cur_ast.field_names[vi]
-                            let pay_csv = cur_ast.field_types[vi]
-                            let p_start = self.mod_ir.enum_p_tys.len()
-                            let mut p_cnt = 0
-                            if pay_csv != "" {
-                                let ps = split_top_csv(pay_csv)
-                                let mut pi = 0
-                                while pi < ps.len() {
-                                    let pt = self.parse_ty(ps[pi])
-                                    self.mod_ir.enum_p_tys.push(if pt.0 == IR_TY_INVALID { IR_TY_I64 } else { pt.0 })
-                                    self.mod_ir.enum_p_subs.push(pt.1)
-                                    p_cnt = p_cnt + 1
-                                    pi = pi + 1
+                let tp = parse_tparams_meta(cur_ast.item_extra[i])
+                if tp.0.len() == 0 {
+                    let eid = match self.enum_map.get(name + "") { Some(v) => v, None => - 1 }
+                    if eid >= 0 && self.mod_ir.enum_v_counts[eid] == 0 {
+                        let mut v_names = Vec::<String>::new()
+                        let mut v_pcnts = Vec::<Int64>::new()
+                        let mut p_tys = Vec::<Int64>::new()
+                        let mut p_subs = Vec::<Int64>::new()
+                        let nf = cur_ast.field_item_ids.len()
+                        let mut vi = 0
+                        while vi < nf {
+                            if cur_ast.field_item_ids[vi] == i {
+                                v_names.push(cur_ast.field_names[vi])
+                                let pay_csv = cur_ast.field_types[vi]
+                                let mut p_cnt = 0
+                                if pay_csv != "" {
+                                    let ps = split_top_csv(pay_csv)
+                                    let mut pi = 0
+                                    while pi < ps.len() {
+                                        let pt = self.parse_ty(ps[pi], deps, root_ast)
+                                        p_tys.push(if pt.0 == IR_TY_INVALID { IR_TY_I64 } else { pt.0 })
+                                        p_subs.push(pt.1)
+                                        p_cnt = p_cnt + 1
+                                        pi = pi + 1
+                                    }
                                 }
+                                v_pcnts.push(p_cnt)
                             }
+                            vi = vi + 1
+                        }
+                        let v_start = self.mod_ir.enum_v_names.len()
+                        let mut p_off = 0
+                        vi = 0
+                        while vi < v_names.len() {
+                            let vname = v_names[vi]
+                            let p_cnt = v_pcnts[vi]
+                            let p_start = self.mod_ir.enum_p_tys.len()
+                            let mut pk = 0
+                            while pk < p_cnt {
+                                self.mod_ir.enum_p_tys.push(p_tys[p_off + pk])
+                                self.mod_ir.enum_p_subs.push(p_subs[p_off + pk])
+                                pk = pk + 1
+                            }
+                            p_off = p_off + p_cnt
                             self.enum_ctor_eid.insert(name + "::" + vname, eid)
-                            self.enum_ctor_vid.insert(name + "::" + vname, v_cnt)
+                            self.enum_ctor_vid.insert(name + "::" + vname, vi)
                             self.enum_ctor_eid.insert(vname + "", eid)
-                            self.enum_ctor_vid.insert(vname + "", v_cnt)
+                            self.enum_ctor_vid.insert(vname + "", vi)
                             self.mod_ir.enum_v_names.push(vname)
                             self.mod_ir.enum_v_p_starts.push(p_start)
                             self.mod_ir.enum_v_p_counts.push(p_cnt)
-                            v_cnt = v_cnt + 1
+                            vi = vi + 1
                         }
-                        vi = vi + 1
+                        let es = self.mod_ir.enum_v_starts.as_mut_slice()
+                        es[eid] = v_start
+                        let ec = self.mod_ir.enum_v_counts.as_mut_slice()
+                        ec[eid] = v_names.len()
                     }
-                    let es = self.mod_ir.enum_v_starts.as_mut_slice()
-                    es[eid] = v_start
-                    let ec = self.mod_ir.enum_v_counts.as_mut_slice()
-                    ec[eid] = v_cnt
                 }
             } else if k == ITEM_CONST {
                 let rty_s = cur_ast.item_ret_types[i]
                 let cb = cur_ast.item_bodies[i]
-                let pt = self.parse_ty(rty_s + "")
+                let pt = self.parse_ty(rty_s + "", deps, root_ast)
                 if pt.0 == IR_TY_INVALID {
                     self.err_unsupported("unsupported const type `" + rty_s + "`", il, ic)
                 } else {
@@ -1527,13 +2575,53 @@ impl IrBuilder {
                         self.pub_const_sub.insert(name + "", pt.1)
                     }
                 }
+            } else if k == ITEM_IMPL {
+                let sp = split_impl_name(name + "")
+                let tp = parse_tparams_meta(cur_ast.item_extra[i])
+                if sp.0 != "" {
+                    if tp.0.len() == 0 {
+                        let _ = self.concrete_trait_impls.insert(sp.0 + "::" + norm_type(sp.1))
+                    } else {
+                        self.cond_trait_traits.push(sp.0)
+                        self.cond_trait_targets.push(sp.1)
+                        self.cond_trait_tparams.push(cur_ast.item_extra[i] + "")
+                    }
+                }
             } else if k == ITEM_FUNCTION {
+                let pid = parents[i]
+                if pid >= 0 && cur_ast.item_kinds[pid] == ITEM_TRAIT {
+                    i = i + 1
+                    continue
+                }
+                let fn_tp = parse_tparams_meta(cur_ast.item_extra[i])
                 let owner = parse_impl_owner_str(cur_ast.item_extra[i])
+                if pid >= 0 && cur_ast.item_kinds[pid] == ITEM_IMPL {
+                    let impl_tp = parse_tparams_meta(cur_ast.item_extra[pid])
+                    if impl_tp.0.len() > 0 || fn_tp.0.len() > 0 {
+                        let sp = split_impl_name(cur_ast.item_names[pid])
+                        let sb = split_base_and_targs(sp.1 + "")
+                        self.gen_impl_owner_base.push(sb.0)
+                        self.gen_impl_owner_pat.push(sp.1)
+                        self.gen_impl_tparams.push(cur_ast.item_extra[pid] + "")
+                        self.gen_impl_trait.push(sp.0)
+                        self.gen_impl_mname.push(name + "")
+                        self.gen_impl_mod.push(mod_id)
+                        self.gen_impl_item.push(i)
+                        i = i + 1
+                        continue
+                    }
+                } else if fn_tp.0.len() > 0 {
+                    self.gen_fn_mod.insert(name + "", mod_id)
+                    self.gen_fn_item.insert(name + "", i)
+                    i = i + 1
+                    continue
+                }
+
                 self.cur_self_owner = owner + ""
                 let fn_ret_s = cur_ast.item_ret_types[i]
                 let is_p = cur_ast.item_is_pub[i]
                 let fn_eff_s = cur_ast.item_effects[i]
-                let ret_pair = self.parse_ty(fn_ret_s + "")
+                let ret_pair = self.parse_ty(fn_ret_s + "", deps, root_ast)
                 if ret_pair.0 == IR_TY_INVALID {
                     self.err_unsupported("unsupported return type `" + fn_ret_s + "` in fn `" + name + "`", il, ic)
                     self.cur_self_owner = ""
@@ -1550,31 +2638,41 @@ impl IrBuilder {
                 } else {
                     name + ""
                 }
-                let f_id = self.mod_ir.fn_names.len()
-                let p_start = self.mod_ir.param_types.len()
-                let mut p_cnt = 0
+                let mut p_tys = Vec::<Int64>::new()
+                let mut p_subs = Vec::<Int64>::new()
                 let np = cur_ast.param_item_ids.len()
                 let mut pi = 0
                 while pi < np {
                     if cur_ast.param_item_ids[pi] == i {
                         let p_raw_ty = cur_ast.param_types[pi]
-                        let pp = self.parse_ty(p_raw_ty + "")
+                        let pp = self.parse_ty(p_raw_ty + "", deps, root_ast)
                         if pp.0 == IR_TY_INVALID {
                             self.err_unsupported("unsupported param type `" + p_raw_ty + "`", il, ic)
                         }
-                        self.mod_ir.param_types.push(if pp.0 == IR_TY_INVALID { IR_TY_I64 } else { pp.0 })
-                        self.mod_ir.param_subs.push(pp.1)
-                        p_cnt = p_cnt + 1
+                        p_tys.push(if pp.0 == IR_TY_INVALID { IR_TY_I64 } else { pp.0 })
+                        p_subs.push(pp.1)
                     }
                     pi = pi + 1
                 }
+                let f_id = self.mod_ir.fn_names.len()
+                let p_start = self.mod_ir.param_types.len()
+                pi = 0
+                while pi < p_tys.len() {
+                    self.mod_ir.param_types.push(p_tys[pi])
+                    self.mod_ir.param_subs.push(p_subs[pi])
+                    pi = pi + 1
+                }
+                let extern_abi = if cur_ast.item_extra[i].starts_with("extern \"C\"") {
+                    if cur_ast.item_bodies[i] < 0 { "import:C" } else { "export:C" }
+                } else { "" }
                 self.mod_ir.fn_names.push(ir_fn_name)
                 self.mod_ir.fn_is_pub.push(is_p)
                 self.mod_ir.fn_ret_types.push(ret_pair.0)
                 self.mod_ir.fn_ret_subs.push(ret_pair.1)
                 self.mod_ir.fn_effects.push(fn_eff_s)
+                self.mod_ir.fn_extern_abi.push(extern_abi)
                 self.mod_ir.fn_p_starts.push(p_start)
-                self.mod_ir.fn_p_counts.push(p_cnt)
+                self.mod_ir.fn_p_counts.push(p_tys.len())
                 self.mod_ir.fn_local_starts.push(0)
                 self.mod_ir.fn_local_counts.push(0)
                 self.mod_ir.fn_bb_starts.push(0)
@@ -1587,8 +2685,8 @@ impl IrBuilder {
                     self.mod_ir.entry_fn = f_id
                 }
                 self.cur_self_owner = ""
-            } else if k == ITEM_TRAIT || k == ITEM_EXTERN_BLOCK {
-                self.err_unsupported("`" + name + "` requires Stage 3", il, ic)
+            } else if k == ITEM_EXTERN_BLOCK {
+                // Member extern functions are registered individually as ITEM_FUNCTION.
             }
             i = i + 1
         }
@@ -1690,15 +2788,814 @@ impl IrBuilder {
             let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I32, 0)
             return self.emit(IR_OP_PROC_EXIT, IR_TY_UNIT, IR_TY_UNIT, v0, 0, 0)
         }
+        if qname == "std::crypto::random_bytes" && argc == 1 {
+            let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I64, 0)
+            let b_td = self.mod_ir.add_td(IR_TY_U8, 0, 0, 0)
+            let res_td = self.mod_ir.add_td(IR_TY_VEC, b_td, IR_TY_ERR, 0)
+            return self.emit(IR_OP_CRYPTO_RANDOM, IR_TY_RESULT, res_td, v0, 0, 0)
+        }
+        if qname == "std::crypto::zeroize" && argc == 1 {
+            let sl_td = self.mod_ir.add_td(IR_TY_U8, 0, 0, 0)
+            let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_SLICE, sl_td)
+            return self.emit(IR_OP_CRYPTO_ZEROIZE, IR_TY_UNIT, IR_TY_UNIT, v0, 0, 0)
+        }
+        if qname == "std::crypto::ct_eq" && argc == 2 {
+            let sl_td = self.mod_ir.add_td(IR_TY_U8, 0, 0, 0)
+            let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_SLICE, sl_td)
+            let v1 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + 1], IR_TY_SLICE, sl_td)
+            return self.emit(IR_OP_CRYPTO_CT_EQ, IR_TY_BOOL, IR_TY_UNIT, v0, v1, 0)
+        }
+        if (qname == "std::crypto::ct_select_u8" || qname == "std::crypto::ct_select_i16" || qname == "std::crypto::ct_select_u32") && argc == 3 {
+            let target_ty = if qname == "std::crypto::ct_select_u8" { IR_TY_U8 } else if qname == "std::crypto::ct_select_i16" { IR_TY_I16 } else { IR_TY_U32 }
+            let cv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_BOOL, 0)
+            let a_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + 1], target_ty, 0)
+            let b_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + 2], target_ty, 0)
+            let ca = self.mod_ir.call_args.len()
+            self.mod_ir.call_args.push(a_v)
+            self.mod_ir.call_args.push(b_v)
+            return self.emit(IR_OP_CRYPTO_CT_SELECT, target_ty, IR_TY_UNIT, cv, ca, target_ty)
+        }
+        return -1
+    }
+
+    fn resolve_exact_fn_id(&self, cur_mod: Int64, name: String) -> Int64 {
+        let mod_pfx = int_to_str(cur_mod) + ":"
+        match self.mod_fn_map.get(mod_pfx + name) { Some(id) => { return id }, None => {} }
+        match self.fn_map.get(name + "") { Some(id) => { return id }, None => {} }
         return -1
     }
 
     fn resolve_fn_id(&self, cur_mod: Int64, name: String) -> Int64 {
-        let mod_pfx = int_to_str(cur_mod) + ":"
-        match self.mod_fn_map.get(mod_pfx + name) { Some(id) => { return id }, None => {} }
-        match self.fn_map.get(name + "") { Some(id) => { return id }, None => {} }
+        let ex = self.resolve_exact_fn_id(cur_mod, name + "")
+        if ex >= 0 {
+            return ex
+        }
         match self.fn_map.get(strip_mod_qualifier(name + "")) { Some(id) => { return id }, None => {} }
         return -1
+    }
+
+    fn ensure_fn_wrapper(&mut self, target_f_id: Int64) -> (Int64, Int64) {
+        let mut p_tys = Vec::<Int64>::new()
+        let mut p_subs = Vec::<Int64>::new()
+        let ps = self.mod_ir.fn_p_starts[target_f_id]
+        let pc = self.mod_ir.fn_p_counts[target_f_id]
+        let mut pi = 0
+        while pi < pc {
+            p_tys.push(self.mod_ir.param_types[ps + pi])
+            p_subs.push(self.mod_ir.param_subs[ps + pi])
+            pi = pi + 1
+        }
+        let rty = self.mod_ir.fn_ret_types[target_f_id]
+        let rsub = self.mod_ir.fn_ret_subs[target_f_id]
+        let sig_id = self.mod_ir.add_fn_sig(p_tys.as_slice(), p_subs.as_slice(), rty, rsub)
+        match self.fn_wrapper_map.get(target_f_id) {
+            Some(wf) => {
+                let csig = match self.fn_wrapper_sig_map.get(target_f_id) { Some(s) => s, None => sig_id }
+                return (wf, csig)
+            },
+            None => {},
+        }
+        let wname = "__fnwrap_" + self.mod_ir.fn_names[target_f_id] + "_" + int_to_str(target_f_id)
+        let eff = self.mod_ir.fn_effects[target_f_id] + ""
+        let wf_id = self.mod_ir.fn_names.len()
+        let w_ps = self.mod_ir.param_types.len()
+        self.mod_ir.param_types.push(IR_TY_I32)
+        self.mod_ir.param_subs.push(0)
+        pi = 0
+        while pi < pc {
+            self.mod_ir.param_types.push(p_tys[pi])
+            self.mod_ir.param_subs.push(p_subs[pi])
+            pi = pi + 1
+        }
+        self.mod_ir.fn_names.push(wname)
+        self.mod_ir.fn_is_pub.push(false)
+        self.mod_ir.fn_ret_types.push(rty)
+        self.mod_ir.fn_ret_subs.push(rsub)
+        self.mod_ir.fn_effects.push(eff)
+        self.mod_ir.fn_extern_abi.push("")
+        self.mod_ir.fn_p_starts.push(w_ps)
+        self.mod_ir.fn_p_counts.push(1 + pc)
+        self.mod_ir.fn_local_starts.push(0)
+        self.mod_ir.fn_local_counts.push(0)
+        self.mod_ir.fn_bb_starts.push(0)
+        self.mod_ir.fn_bb_counts.push(0)
+        self.fn_wrapper_map.insert(target_f_id, wf_id)
+        self.fn_wrapper_sig_map.insert(target_f_id, sig_id)
+        self.wrap_f_ids.push(wf_id)
+        self.wrap_target_ids.push(target_f_id)
+        return (wf_id, sig_id)
+    }
+
+    fn emit_fn_value(&mut self, target_f_id: Int64) -> Int64 {
+        let wp = self.ensure_fn_wrapper(target_f_id)
+        return self.emit(IR_OP_MAKE_CLOSURE, IR_TY_FN, wp.1, wp.0, -1, 0)
+    }
+
+    fn resolve_gen_fn_key(&self, resolved_name: String, raw_name: String) -> String {
+        if self.gen_fn_mod.contains_key(resolved_name + "") {
+            return resolved_name + ""
+        }
+        if self.gen_fn_mod.contains_key(raw_name + "") {
+            return raw_name + ""
+        }
+        let plain = strip_mod_qualifier(resolved_name + "")
+        if self.gen_fn_mod.contains_key(plain + "") {
+            return plain
+        }
+        return ""
+    }
+
+    fn coerce_call_arg(&mut self, av: Int64, pt: Int64, ps: Int64) -> Int64 {
+        if pt == IR_TY_SLICE && self.mod_ir.inst_tys[av] == IR_TY_VEC {
+            let td = if ps >= 0 { ps } else { self.mod_ir.inst_subs[av] }
+            return self.emit(IR_OP_VEC_AS_SLICE, IR_TY_SLICE, td, av, 0, 0)
+        }
+        return av
+    }
+
+    fn collect_closure_captures(
+    &self,
+    cur_ast: &Ast,
+    body_id: Int64,
+    is_block: Bool,
+    init_bound: &[String],
+    ) -> Vec<String> {
+        let mut bound = Vec::<String>::new()
+        let mut bdepth = Vec::<Int64>::new()
+        let mut i = 0
+        while i < init_bound.len() {
+            if init_bound[i] != "" && init_bound[i] != "_" {
+                bound.push(init_bound[i] + "")
+                bdepth.push(1)
+            }
+            i = i + 1
+        }
+        let mut cap_names = Vec::<String>::new()
+        let mut stk_k = Vec::<Int64>::new()
+        let mut stk_id = Vec::<Int64>::new()
+        let mut stk_d = Vec::<Int64>::new()
+        stk_k.push(if is_block { 1 } else { 2 })
+        stk_id.push(body_id)
+        stk_d.push(1)
+
+        while stk_k.len() > 0 {
+            let tk = stk_k.pop().unwrap()
+            let nid = stk_id.pop().unwrap()
+            let d = stk_d.pop().unwrap()
+            if tk == 3 {
+                while bdepth.len() > 0 {
+                    let last = bdepth.len() - 1
+                    if bdepth[last] < nid {
+                        break
+                    }
+                    let _ = bound.pop()
+                    let _ = bdepth.pop()
+                }
+                continue
+            }
+            if tk == 4 {
+                if nid >= 0 && nid < cur_ast.stmt_names.len() {
+                    let vn = cur_ast.stmt_names[nid] + ""
+                    if vn != "" && vn != "_" {
+                        bound.push(vn)
+                        bdepth.push(d)
+                    }
+                }
+                continue
+            }
+            if tk == 6 {
+                let nb = cur_ast.arm_bind_arms.len()
+                let mut bi = 0
+                while bi < nb {
+                    if cur_ast.arm_bind_arms[bi] == nid {
+                        let bn = cur_ast.arm_bind_names[bi] + ""
+                        if bn != "" && bn != "_" {
+                            bound.push(bn)
+                            bdepth.push(d)
+                        }
+                    }
+                    bi = bi + 1
+                }
+                continue
+            }
+            if tk == 7 {
+                let p_st = cur_ast.expr_lhs[nid]
+                let p_cnt = cur_ast.expr_rhs[nid]
+                let mut pi = 0
+                while pi < p_cnt {
+                    let pn = cur_ast.closure_param_names[p_st + pi] + ""
+                    if pn != "" && pn != "_" {
+                        bound.push(pn)
+                        bdepth.push(d)
+                    }
+                    pi = pi + 1
+                }
+                continue
+            }
+            if tk == 1 {
+                if nid < 0 || nid >= cur_ast.stmt_kinds.len() { continue }
+                let start = cur_ast.stmt_lhs[nid]
+                let count = cur_ast.stmt_rhs[nid]
+                stk_k.push(3)
+                stk_id.push(d + 1)
+                stk_d.push(0)
+                let mut si = count - 1
+                while si >= 0 {
+                    stk_k.push(0)
+                    stk_id.push(cur_ast.block_stmts[start + si])
+                    stk_d.push(d + 1)
+                    si = si - 1
+                }
+                continue
+            }
+            if tk == 0 {
+                if nid < 0 || nid >= cur_ast.stmt_kinds.len() { continue }
+                let sk = cur_ast.stmt_kinds[nid]
+                if sk == STMT_BLOCK {
+                    stk_k.push(1); stk_id.push(nid); stk_d.push(d)
+                } else if sk == STMT_LET {
+                    stk_k.push(4); stk_id.push(nid); stk_d.push(d)
+                    stk_k.push(2); stk_id.push(cur_ast.stmt_lhs[nid]); stk_d.push(d)
+                } else if sk == STMT_ASSIGN {
+                    stk_k.push(2); stk_id.push(cur_ast.stmt_rhs[nid]); stk_d.push(d)
+                    stk_k.push(2); stk_id.push(cur_ast.stmt_lhs[nid]); stk_d.push(d)
+                } else if sk == STMT_RETURN || sk == STMT_IF || sk == STMT_DISCARD || sk == STMT_EXPR || sk == STMT_ASSERT {
+                    stk_k.push(2); stk_id.push(cur_ast.stmt_lhs[nid]); stk_d.push(d)
+                } else if sk == STMT_WHILE {
+                    stk_k.push(1); stk_id.push(cur_ast.stmt_rhs[nid]); stk_d.push(d)
+                    stk_k.push(2); stk_id.push(cur_ast.stmt_lhs[nid]); stk_d.push(d)
+                } else if sk == STMT_LOOP || sk == STMT_UNSAFE {
+                    stk_k.push(1); stk_id.push(cur_ast.stmt_lhs[nid]); stk_d.push(d)
+                } else if sk == STMT_FOR {
+                    stk_k.push(3); stk_id.push(d + 1); stk_d.push(0)
+                    stk_k.push(1); stk_id.push(cur_ast.stmt_rhs[nid]); stk_d.push(d + 1)
+                    stk_k.push(4); stk_id.push(nid); stk_d.push(d + 1)
+                    stk_k.push(2); stk_id.push(cur_ast.stmt_lhs[nid]); stk_d.push(d)
+                }
+                continue
+            }
+            if tk == 2 {
+                if nid < 0 || nid >= cur_ast.expr_kinds.len() { continue }
+                let ek = cur_ast.expr_kinds[nid]
+                if ek == EXPR_IDENT {
+                    let nm = cur_ast.expr_texts[nid] + ""
+                    if !vec_has_str(bound.as_slice(), nm + "") && self.lookup_local(nm + "") >= 0 && !vec_has_str(cap_names.as_slice(), nm + "") {
+                        cap_names.push(nm)
+                    }
+                } else if ek == EXPR_UNARY || ek == EXPR_TRY || ek == EXPR_CAST || ek == EXPR_FIELD || ek == EXPR_TUPLE_INDEX {
+                    stk_k.push(2); stk_id.push(cur_ast.expr_lhs[nid]); stk_d.push(d)
+                } else if ek == EXPR_BINARY || ek == EXPR_INDEX || ek == EXPR_SLICE || ek == EXPR_RANGE {
+                    stk_k.push(2); stk_id.push(cur_ast.expr_rhs[nid]); stk_d.push(d)
+                    stk_k.push(2); stk_id.push(cur_ast.expr_lhs[nid]); stk_d.push(d)
+                } else if ek == EXPR_CALL || ek == EXPR_METHOD {
+                    let argc = cur_ast.expr_rhs[nid]
+                    let st = cur_ast.expr_extra[nid]
+                    let mut ai = argc - 1
+                    while ai >= 0 {
+                        stk_k.push(2); stk_id.push(cur_ast.arg_exprs[st + ai]); stk_d.push(d)
+                        ai = ai - 1
+                    }
+                    stk_k.push(2); stk_id.push(cur_ast.expr_lhs[nid]); stk_d.push(d)
+                } else if ek == EXPR_STRUCT_LIT || ek == EXPR_ARRAY || ek == EXPR_TUPLE {
+                    let cnt = cur_ast.expr_rhs[nid]
+                    let st = cur_ast.expr_extra[nid]
+                    let mut ai = cnt - 1
+                    while ai >= 0 {
+                        stk_k.push(2); stk_id.push(cur_ast.arg_exprs[st + ai]); stk_d.push(d)
+                        ai = ai - 1
+                    }
+                } else if ek == EXPR_IF {
+                    let el = cur_ast.expr_extra[nid]
+                    if el >= 0 {
+                        stk_k.push(if cur_ast.expr_ops[nid] == "else_if" { 2 } else { 1 })
+                        stk_id.push(el); stk_d.push(d)
+                    }
+                    stk_k.push(1); stk_id.push(cur_ast.expr_rhs[nid]); stk_d.push(d)
+                    stk_k.push(2); stk_id.push(cur_ast.expr_lhs[nid]); stk_d.push(d)
+                } else if ek == EXPR_BLOCK || ek == EXPR_UNSAFE {
+                    stk_k.push(1); stk_id.push(cur_ast.expr_lhs[nid]); stk_d.push(d)
+                } else if ek == EXPR_MATCH {
+                    let arm_cnt = cur_ast.expr_rhs[nid]
+                    let arm_st = cur_ast.expr_extra[nid]
+                    let mut ai = arm_cnt - 1
+                    while ai >= 0 {
+                        let slot = arm_st + ai
+                        let encoded = cur_ast.arg_exprs[slot]
+                        stk_k.push(3); stk_id.push(d + 1); stk_d.push(0)
+                        if encoded < 0 {
+                            stk_k.push(1); stk_id.push(0 - encoded - 1); stk_d.push(d + 1)
+                        } else {
+                            stk_k.push(2); stk_id.push(encoded); stk_d.push(d + 1)
+                        }
+                        stk_k.push(6); stk_id.push(slot); stk_d.push(d + 1)
+                        ai = ai - 1
+                    }
+                    stk_k.push(2); stk_id.push(cur_ast.expr_lhs[nid]); stk_d.push(d)
+                } else if ek == EXPR_CLOSURE {
+                    stk_k.push(3); stk_id.push(d + 1); stk_d.push(0)
+                    stk_k.push(if cur_ast.expr_ops[nid] == "block" { 1 } else { 2 })
+                    stk_id.push(cur_ast.expr_extra[nid]); stk_d.push(d + 1)
+                    stk_k.push(7); stk_id.push(nid); stk_d.push(d + 1)
+                }
+            }
+        }
+        return cap_names
+    }
+
+    fn lookup_infer_ty(
+    &self,
+    names: &[String],
+    tys: &[Int64],
+    subs: &[Int64],
+    name: String,
+    ) -> (Int64, Int64) {
+        let mut i = names.len() - 1
+        while i >= 0 {
+            if names[i] == name {
+                return (tys[i], subs[i])
+            }
+            i = i - 1
+        }
+        let loc_id = self.lookup_local(name + "")
+        if loc_id >= 0 {
+            return (self.mod_ir.local_types[loc_id], self.mod_ir.local_subs[loc_id])
+        }
+        return (IR_TY_INVALID, 0)
+    }
+
+    fn infer_block_ty(
+    &mut self,
+    cur_ast: &Ast,
+    cur_mod: Int64,
+    deps: &[Ast],
+    root_ast: &Ast,
+    sid: Int64,
+    names: &[String],
+    tys: &[Int64],
+    subs: &[Int64],
+    ) -> (Int64, Int64) {
+        if sid < 0 || sid >= cur_ast.stmt_kinds.len() {
+            return (IR_TY_UNIT, 0)
+        }
+        let mut lnames = Vec::<String>::new()
+        let mut ltys = Vec::<Int64>::new()
+        let mut lsubs = Vec::<Int64>::new()
+        let mut k = 0
+        while k < names.len() {
+            lnames.push(names[k] + "")
+            ltys.push(tys[k])
+            lsubs.push(subs[k])
+            k = k + 1
+        }
+        let start = cur_ast.stmt_lhs[sid]
+        let count = cur_ast.stmt_rhs[sid]
+        let mut res = (IR_TY_UNIT, 0)
+        let mut i = 0
+        while i < count {
+            let st_id = cur_ast.block_stmts[start + i]
+            let sk = cur_ast.stmt_kinds[st_id]
+            if sk == STMT_LET {
+                let vn = cur_ast.stmt_names[st_id] + ""
+                let ann = cur_ast.stmt_type_ann[st_id] + ""
+                let ap = self.parse_ty_opt(ann, deps, root_ast)
+                let iv = if ap.0 != IR_TY_INVALID {
+                    ap
+                } else {
+                    self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.stmt_lhs[st_id], lnames.as_slice(), ltys.as_slice(), lsubs.as_slice())
+                }
+                if vn != "" && vn != "_" {
+                    lnames.push(vn)
+                    ltys.push(iv.0)
+                    lsubs.push(iv.1)
+                }
+            } else if sk == STMT_RETURN {
+                if cur_ast.stmt_lhs[st_id] >= 0 {
+                    res = self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.stmt_lhs[st_id], lnames.as_slice(), ltys.as_slice(), lsubs.as_slice())
+                }
+                break
+            } else if (sk == STMT_EXPR || sk == STMT_IF) && i + 1 == count {
+                res = self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.stmt_lhs[st_id], lnames.as_slice(), ltys.as_slice(), lsubs.as_slice())
+            }
+            i = i + 1
+        }
+        return res
+    }
+
+    fn infer_expr_ty(
+    &mut self,
+    cur_ast: &Ast,
+    cur_mod: Int64,
+    deps: &[Ast],
+    root_ast: &Ast,
+    eid: Int64,
+    names: &[String],
+    tys: &[Int64],
+    subs: &[Int64],
+    ) -> (Int64, Int64) {
+        if eid < 0 || eid >= cur_ast.expr_kinds.len() {
+            return (IR_TY_UNIT, 0)
+        }
+        let k = cur_ast.expr_kinds[eid]
+        if k == EXPR_BOOL { return (IR_TY_BOOL, 0) }
+        if k == EXPR_DEC { return (IR_TY_DEC, 0) }
+        if k == EXPR_STR { return (IR_TY_STR, 0) }
+        if k == EXPR_INT {
+            let suf = cur_ast.expr_ops[eid]
+            if suf == "u64" { return (IR_TY_U64, 0) }
+            if suf == "u32" { return (IR_TY_U32, 0) }
+            if suf == "i32" { return (IR_TY_I32, 0) }
+            if suf == "u16" { return (IR_TY_U16, 0) }
+            if suf == "i16" { return (IR_TY_I16, 0) }
+            if suf == "u8" { return (IR_TY_U8, 0) }
+            if suf == "i8" { return (IR_TY_I8, 0) }
+            return (IR_TY_I64, 0)
+        }
+        if k == EXPR_IDENT {
+            let nm = cur_ast.expr_texts[eid] + ""
+            let found = self.lookup_infer_ty(names, tys, subs, nm + "")
+            if found.0 != IR_TY_INVALID {
+                return found
+            }
+            let ck = int_to_str(cur_mod) + ":" + nm
+            match self.const_ty.get(ck) {
+                Some(ct) => {
+                    let cs = match self.const_sub.get(ck) { Some(s) => s, None => 0 }
+                    return (ct, cs)
+                },
+                None => {},
+            }
+            match self.enum_ctor_eid.get(nm) {
+                Some(en) => { return (IR_TY_ENUM, en) },
+                None => {},
+            }
+            return (IR_TY_I64, 0)
+        }
+        if k == EXPR_FIELD {
+            let bt = self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_lhs[eid], names, tys, subs)
+            if bt.0 == IR_TY_STRUCT {
+                let fi = self.resolve_struct_field(bt.1, cur_ast.expr_texts[eid] + "")
+                if fi.0 >= 0 {
+                    return (fi.1, fi.2)
+                }
+            } else if bt.0 == IR_TY_BOX && bt.1 >= 0 && bt.1 < self.mod_ir.td_p0.len() {
+                if self.mod_ir.td_p0[bt.1] == IR_TY_STRUCT {
+                    let fi = self.resolve_struct_field(self.mod_ir.td_s0[bt.1], cur_ast.expr_texts[eid] + "")
+                    if fi.0 >= 0 { return (fi.1, fi.2) }
+                }
+            }
+            return (IR_TY_I64, 0)
+        }
+        if k == EXPR_TUPLE_INDEX {
+            let bt = self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_lhs[eid], names, tys, subs)
+            let p = parse_int_64(cur_ast.expr_texts[eid])
+            let idx = if p.0 { p.1 } else { 0 }
+            if bt.0 == IR_TY_TUPLE && bt.1 >= 0 && bt.1 < self.mod_ir.tuple_starts.len() {
+                let ts = self.mod_ir.tuple_starts[bt.1] + idx
+                return (self.mod_ir.tuple_elem_tys[ts], self.mod_ir.tuple_elem_subs[ts])
+            }
+            return (IR_TY_I64, 0)
+        }
+        if k == EXPR_UNARY {
+            let op = cur_ast.expr_ops[eid]
+            if op == "!" { return (IR_TY_BOOL, 0) }
+            let iv = self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_lhs[eid], names, tys, subs)
+            if op == "*" && iv.0 == IR_TY_BOX && iv.1 >= 0 && iv.1 < self.mod_ir.td_p0.len() {
+                return (self.mod_ir.td_p0[iv.1], self.mod_ir.td_s0[iv.1])
+            }
+            return iv
+        }
+        if k == EXPR_BINARY {
+            let op = cur_ast.expr_ops[eid]
+            if op == "&&" || op == "||" || op_to_cmp(op + "") >= 0 {
+                return (IR_TY_BOOL, 0)
+            }
+            return self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_lhs[eid], names, tys, subs)
+        }
+        if k == EXPR_CAST {
+            return self.parse_ty(cur_ast.expr_texts[eid] + "", deps, root_ast)
+        }
+        if k == EXPR_METHOD {
+            let mname = cur_ast.expr_texts[eid] + ""
+            let recv_t = self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_lhs[eid], names, tys, subs)
+            let owner_m = self.ir_type_owner_name(recv_t.0, recv_t.1)
+            let fid = self.resolve_exact_fn_id(cur_mod, owner_m + "::" + mname)
+            if fid >= 0 {
+                return (self.mod_ir.fn_ret_types[fid], self.mod_ir.fn_ret_subs[fid])
+            }
+            let owner_v = self.ir_type_to_str(recv_t.0, recv_t.1)
+            let mfid = self.ensure_method_inst(owner_v, owner_m, mname + "", deps, root_ast)
+            if mfid >= 0 {
+                return (self.mod_ir.fn_ret_types[mfid], self.mod_ir.fn_ret_subs[mfid])
+            }
+            if recv_t.0 == IR_TY_STR && (mname == "trim" || mname == "to_upper" || mname == "to_lower") { return (IR_TY_STR, 0) }
+            if mname == "len" || mname == "capacity" || mname == "used" || mname == "remaining" { return (IR_TY_I64, 0) }
+            if mname == "is_empty" || mname == "is_some" || mname == "is_none" || mname == "is_ok" || mname == "is_err" || mname == "contains" || mname == "is_null" { return (IR_TY_BOOL, 0) }
+            if mname == "amount" { return (IR_TY_DEC, 0) }
+            if (recv_t.0 == IR_TY_BOX || recv_t.0 == IR_TY_OPTION || recv_t.0 == IR_TY_RESULT || recv_t.0 == IR_TY_PTR) && recv_t.1 >= 0 && recv_t.1 < self.mod_ir.td_p0.len() {
+                if mname == "as_ref" || mname == "as_mut" || mname == "into_inner" || mname == "unwrap" || mname == "read" {
+                    return (self.mod_ir.td_p0[recv_t.1], self.mod_ir.td_s0[recv_t.1])
+                }
+            }
+            return (IR_TY_I64, 0)
+        }
+        if k == EXPR_CALL {
+            let cid = cur_ast.expr_lhs[eid]
+            if cid >= 0 && cur_ast.expr_kinds[cid] == EXPR_IDENT {
+                let rn = cur_ast.expr_texts[cid] + ""
+                let imp_key = int_to_str(cur_mod) + ":" + rn
+                let res_n = match self.mod_import_syms.get(imp_key) { Some(v) => v, None => rn + "" }
+                if rn == "Some" && cur_ast.expr_rhs[eid] == 1 {
+                    let arg0 = self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[cur_ast.expr_extra[eid]], names, tys, subs)
+                    let td = self.mod_ir.add_td(arg0.0, arg0.1, 0, 0)
+                    return (IR_TY_OPTION, td)
+                }
+                let local_fn = self.lookup_infer_ty(names, tys, subs, rn + "")
+                if local_fn.0 == IR_TY_FN && local_fn.1 >= 0 && local_fn.1 < self.mod_ir.fn_sig_ret_tys.len() {
+                    return (self.mod_ir.fn_sig_ret_tys[local_fn.1], self.mod_ir.fn_sig_ret_subs[local_fn.1])
+                }
+                let tf = self.resolve_fn_id(cur_mod, res_n + "")
+                if tf >= 0 {
+                    return (self.mod_ir.fn_ret_types[tf], self.mod_ir.fn_ret_subs[tf])
+                }
+            }
+            if cid >= 0 && cur_ast.expr_kinds[cid] == EXPR_PATH {
+                let p = self.expand_mod_path(cur_mod, cur_ast.expr_texts[cid] + "")
+                if (p == "Box::new" || p.starts_with("Box::<")) && cur_ast.expr_rhs[eid] == 1 {
+                    let arg0 = self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[cur_ast.expr_extra[eid]], names, tys, subs)
+                    let td = self.mod_ir.add_td(arg0.0, arg0.1, 0, 0)
+                    return (IR_TY_BOX, td)
+                }
+                let tf = self.resolve_fn_id(cur_mod, p + "")
+                if tf >= 0 {
+                    return (self.mod_ir.fn_ret_types[tf], self.mod_ir.fn_ret_subs[tf])
+                }
+            }
+        }
+        if k == EXPR_STRUCT_LIT {
+            return self.parse_ty(cur_ast.expr_texts[eid] + "", deps, root_ast)
+        }
+        if k == EXPR_BLOCK || k == EXPR_UNSAFE {
+            return self.infer_block_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_lhs[eid], names, tys, subs)
+        }
+        if k == EXPR_IF {
+            return self.infer_block_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_rhs[eid], names, tys, subs)
+        }
+        if k == EXPR_TRY {
+            let lv = self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_lhs[eid], names, tys, subs)
+            if lv.0 == IR_TY_RESULT && lv.1 >= 0 && lv.1 < self.mod_ir.td_p0.len() {
+                return (self.mod_ir.td_p0[lv.1], self.mod_ir.td_s0[lv.1])
+            }
+        }
+        return (IR_TY_I64, 0)
+    }
+
+    fn lower_closure(
+    &mut self,
+    cur_ast: &Ast,
+    cur_mod: Int64,
+    deps: &[Ast],
+    root_ast: &Ast,
+    eid: Int64,
+    exp_ty: Int64,
+    exp_sub: Int64,
+    ) -> Int64 {
+        let cp_start = cur_ast.expr_lhs[eid]
+        let cp_cnt = cur_ast.expr_rhs[eid]
+        let body_id = cur_ast.expr_extra[eid]
+        let is_block = cur_ast.expr_ops[eid] == "block"
+        let ann_ret = cur_ast.expr_texts[eid] + ""
+
+        let mut cp_names = Vec::<String>::new()
+        let mut cp_tys = Vec::<Int64>::new()
+        let mut cp_subs = Vec::<Int64>::new()
+        let mut i = 0
+        while i < cp_cnt {
+            let pn = cur_ast.closure_param_names[cp_start + i] + ""
+            let raw_pt = cur_ast.closure_param_types[cp_start + i] + ""
+            let mut pt = IR_TY_INVALID
+            let mut ps = 0
+            if raw_pt != "" {
+                let pr = self.parse_ty(raw_pt, deps, root_ast)
+                pt = pr.0
+                ps = pr.1
+            } else if exp_ty == IR_TY_FN && exp_sub >= 0 && exp_sub < self.mod_ir.fn_sig_p_starts.len() && i < self.mod_ir.fn_sig_p_counts[exp_sub] {
+                let st = self.mod_ir.fn_sig_p_starts[exp_sub]
+                pt = self.mod_ir.fn_sig_p_tys[st + i]
+                ps = self.mod_ir.fn_sig_p_subs[st + i]
+            }
+            if pt == IR_TY_INVALID { pt = IR_TY_I64 }
+            cp_names.push(pn)
+            cp_tys.push(pt)
+            cp_subs.push(ps)
+            i = i + 1
+        }
+
+        let mut rty = IR_TY_INVALID
+        let mut rsub = 0
+        if ann_ret != "" {
+            let rp = self.parse_ty(ann_ret, deps, root_ast)
+            rty = rp.0
+            rsub = rp.1
+        } else if exp_ty == IR_TY_FN && exp_sub >= 0 && exp_sub < self.mod_ir.fn_sig_ret_tys.len() && self.mod_ir.fn_sig_ret_tys[exp_sub] != IR_TY_INVALID {
+            rty = self.mod_ir.fn_sig_ret_tys[exp_sub]
+            rsub = self.mod_ir.fn_sig_ret_subs[exp_sub]
+        }
+        if rty == IR_TY_INVALID {
+            let mut inf_names = Vec::<String>::new()
+            let mut inf_tys = Vec::<Int64>::new()
+            let mut inf_subs = Vec::<Int64>::new()
+            i = 0
+            while i < cp_cnt {
+                if cp_names[i] != "" && cp_names[i] != "_" {
+                    inf_names.push(cp_names[i] + "")
+                    inf_tys.push(cp_tys[i])
+                    inf_subs.push(cp_subs[i])
+                }
+                i = i + 1
+            }
+            let inf = if is_block {
+                self.infer_block_ty(cur_ast, cur_mod, deps, root_ast, body_id, inf_names.as_slice(), inf_tys.as_slice(), inf_subs.as_slice())
+            } else {
+                self.infer_expr_ty(cur_ast, cur_mod, deps, root_ast, body_id, inf_names.as_slice(), inf_tys.as_slice(), inf_subs.as_slice())
+            }
+            rty = if inf.0 == IR_TY_INVALID { IR_TY_UNIT } else { inf.0 }
+            rsub = inf.1
+        }
+
+        let cap_names = self.collect_closure_captures(cur_ast, body_id, is_block, cp_names.as_slice())
+
+        let seq = self.closure_seq
+        self.closure_seq = seq + 1
+        let mut env_sid = -1
+        let mut env_val = -1
+        let mut cap_tys = Vec::<Int64>::new()
+        let mut cap_subs = Vec::<Int64>::new()
+        if cap_names.len() > 0 {
+            let env_name = "__ClosureEnv_" + int_to_str(seq)
+            env_sid = self.mod_ir.struct_names.len()
+            self.mod_ir.struct_names.push(env_name + "")
+            self.struct_velo_names.push(env_name + "")
+            let f_start = self.mod_ir.struct_f_names.len()
+            let mut env_vals = Vec::<Int64>::new()
+            i = 0
+            while i < cap_names.len() {
+                let loc_id = self.lookup_local(cap_names[i] + "")
+                let ct = self.mod_ir.local_types[loc_id]
+                let cs = self.mod_ir.local_subs[loc_id]
+                cap_tys.push(ct)
+                cap_subs.push(cs)
+                self.mod_ir.struct_f_names.push(cap_names[i] + "")
+                self.mod_ir.struct_f_tys.push(ct)
+                self.mod_ir.struct_f_subs.push(cs)
+                env_vals.push(self.emit(IR_OP_LOCAL_GET, ct, cs, loc_id, 0, 0))
+                i = i + 1
+            }
+            self.mod_ir.struct_f_starts.push(f_start)
+            self.mod_ir.struct_f_counts.push(cap_names.len())
+            let ca_start = self.mod_ir.call_args.len()
+            i = 0
+            while i < env_vals.len() {
+                self.mod_ir.call_args.push(env_vals[i])
+                i = i + 1
+            }
+            env_val = self.emit(IR_OP_STRUCT_NEW, IR_TY_STRUCT, env_sid, ca_start, env_vals.len(), 0)
+        }
+
+        let sig_id = self.mod_ir.add_fn_sig(cp_tys.as_slice(), cp_subs.as_slice(), rty, rsub)
+        let clos_f_id = self.mod_ir.fn_names.len()
+        let p_start = self.mod_ir.param_types.len()
+        if env_sid >= 0 {
+            self.mod_ir.param_types.push(IR_TY_STRUCT)
+            self.mod_ir.param_subs.push(env_sid)
+        } else {
+            self.mod_ir.param_types.push(IR_TY_I32)
+            self.mod_ir.param_subs.push(0)
+        }
+        i = 0
+        while i < cp_cnt {
+            self.mod_ir.param_types.push(cp_tys[i])
+            self.mod_ir.param_subs.push(cp_subs[i])
+            i = i + 1
+        }
+        self.mod_ir.fn_names.push("__closure_" + int_to_str(seq))
+        self.mod_ir.fn_is_pub.push(false)
+        self.mod_ir.fn_ret_types.push(rty)
+        self.mod_ir.fn_ret_subs.push(rsub)
+        self.mod_ir.fn_effects.push("")
+        self.mod_ir.fn_extern_abi.push("")
+        self.mod_ir.fn_p_starts.push(p_start)
+        self.mod_ir.fn_p_counts.push(1 + cp_cnt)
+        self.mod_ir.fn_local_starts.push(0)
+        self.mod_ir.fn_local_counts.push(0)
+        self.mod_ir.fn_bb_starts.push(0)
+        self.mod_ir.fn_bb_counts.push(0)
+
+        let q_cp_st = self.clos_cp_names.len()
+        i = 0
+        while i < cp_cnt {
+            self.clos_cp_names.push(cp_names[i] + "")
+            self.clos_cp_tys.push(cp_tys[i])
+            self.clos_cp_subs.push(cp_subs[i])
+            i = i + 1
+        }
+        let q_cap_st = self.clos_cap_names.len()
+        i = 0
+        while i < cap_names.len() {
+            self.clos_cap_names.push(cap_names[i] + "")
+            self.clos_cap_tys.push(cap_tys[i])
+            self.clos_cap_subs.push(cap_subs[i])
+            i = i + 1
+        }
+        let q_tp_st = self.clos_tp_names.len()
+        let tp_len = self.type_subst_names.len()
+        i = 0
+        while i < tp_len {
+            let tn_s = self.type_subst_names[i] + ""
+            let tv_s = self.type_subst_vals[i] + ""
+            self.clos_tp_names.push(tn_s)
+            self.clos_tp_vals.push(tv_s)
+            i = i + 1
+        }
+        let saved_owner_s = self.cur_self_owner + ""
+        self.clos_f_ids.push(clos_f_id)
+        self.clos_mods.push(cur_mod)
+        self.clos_body_ids.push(body_id)
+        self.clos_is_blocks.push(is_block)
+        self.clos_env_sids.push(env_sid)
+        self.clos_self_owners.push(saved_owner_s)
+        self.clos_cp_starts.push(q_cp_st)
+        self.clos_cp_counts.push(cp_cnt)
+        self.clos_cap_starts.push(q_cap_st)
+        self.clos_cap_counts.push(cap_names.len())
+        self.clos_tp_starts.push(q_tp_st)
+        self.clos_tp_counts.push(tp_len)
+
+        return self.emit(IR_OP_MAKE_CLOSURE, IR_TY_FN, sig_id, clos_f_id, env_val, 0)
+    }
+
+    fn lower_indirect_call(
+    &mut self,
+    cur_ast: &Ast,
+    cur_mod: Int64,
+    deps: &[Ast],
+    root_ast: &Ast,
+    callee_v: Int64,
+    arg_start: Int64,
+    argc: Int64,
+    ) -> Int64 {
+        let sig_id = self.mod_ir.inst_subs[callee_v]
+        let p_start = self.mod_ir.fn_sig_p_starts[sig_id]
+        let p_cnt = self.mod_ir.fn_sig_p_counts[sig_id]
+        let mut vals = Vec::<Int64>::new()
+        let mut i = 0
+        while i < argc {
+            let pt = if i < p_cnt { self.mod_ir.fn_sig_p_tys[p_start + i] } else { IR_TY_INVALID }
+            let ps = if i < p_cnt { self.mod_ir.fn_sig_p_subs[p_start + i] } else { 0 }
+            let raw_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + i], pt, ps)
+            vals.push(self.coerce_call_arg(raw_v, pt, ps))
+            i = i + 1
+        }
+        let ca_start = self.mod_ir.call_args.len()
+        i = 0
+        while i < vals.len() {
+            self.mod_ir.call_args.push(vals[i])
+            i = i + 1
+        }
+        let rty = self.mod_ir.fn_sig_ret_tys[sig_id]
+        let rsub = self.mod_ir.fn_sig_ret_subs[sig_id]
+        return self.emit(IR_OP_CALL_INDIRECT, rty, rsub, callee_v, ca_start, argc)
+    }
+
+    fn lower_direct_fn_call(
+    &mut self,
+    cur_ast: &Ast,
+    cur_mod: Int64,
+    deps: &[Ast],
+    root_ast: &Ast,
+    target_fn: Int64,
+    arg_start: Int64,
+    argc: Int64,
+    ) -> Int64 {
+        let p_start = self.mod_ir.fn_p_starts[target_fn]
+        let p_cnt = self.mod_ir.fn_p_counts[target_fn]
+        let mut vals = Vec::<Int64>::new()
+        let mut i = 0
+        while i < argc {
+            let pt = if i < p_cnt { self.mod_ir.param_types[p_start + i] } else { IR_TY_INVALID }
+            let ps = if i < p_cnt { self.mod_ir.param_subs[p_start + i] } else { 0 }
+            let raw_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + i], pt, ps)
+            vals.push(self.coerce_call_arg(raw_v, pt, ps))
+            i = i + 1
+        }
+        let ca_start = self.mod_ir.call_args.len()
+        let mut j = 0
+        while j < vals.len() {
+            self.mod_ir.call_args.push(vals[j])
+            j = j + 1
+        }
+        let rty = self.mod_ir.fn_ret_types[target_fn]
+        let rsub = self.mod_ir.fn_ret_subs[target_fn]
+        return self.emit(IR_OP_CALL, rty, rsub, target_fn, ca_start, argc)
     }
 
     fn lower_block(&mut self, cur_ast: &Ast, cur_mod: Int64, deps: &[Ast], root_ast: &Ast, sid: Int64, want_val: Bool, exp_ty: Int64) -> Int64 {
@@ -1751,7 +3648,7 @@ impl IrBuilder {
         if k == STMT_LET {
             let vname = cur_ast.stmt_names[sid]
             let ann = cur_ast.stmt_type_ann[sid]
-            let ann_pair = self.parse_ty_opt(ann + "")
+            let ann_pair = self.parse_ty_opt(ann + "", deps, root_ast)
             if ann != "" && ann_pair.0 == IR_TY_INVALID {
                 self.err_unsupported("unsupported type annotation `" + ann + "`", line, col)
             }
@@ -2021,7 +3918,7 @@ impl IrBuilder {
         }
 
         if k == STMT_UNSAFE {
-            self.err_unsupported("`unsafe` blocks require Stage 3", line, col)
+            let _ = self.lower_block(cur_ast, cur_mod, deps, root_ast, cur_ast.stmt_lhs[sid], false, IR_TY_INVALID)
             return
         }
     }
@@ -2128,12 +4025,21 @@ impl IrBuilder {
                 },
                 None => {},
             }
+            let fn_id = self.resolve_fn_id(cur_mod, name + "")
+            if fn_id >= 0 {
+                return self.emit_fn_value(fn_id)
+            }
             self.err_unsupported("unsupported identifier `" + name + "` in IR", line, col)
             return self.emit_unit()
         }
 
         if k == EXPR_PATH {
-            let p = cur_ast.expr_texts[eid]
+            let raw_p = cur_ast.expr_texts[eid]
+            let p = if raw_p.starts_with("Self::") && self.cur_self_owner != "" {
+                self.cur_self_owner + sub_str(raw_p + "", 4, raw_p.as_bytes().len())
+            } else {
+                raw_p + ""
+            }
             if p == "RoundingMode::HALF_UP" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_HALF_UP, 0, 0) }
             if p == "RoundingMode::HALF_EVEN" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_HALF_EVEN, 0, 0) }
             if p == "RoundingMode::DOWN" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_DOWN, 0, 0) }
@@ -2151,6 +4057,25 @@ impl IrBuilder {
                 },
                 None => {},
             }
+            let lp = split_last_path_seg(p + "")
+            if lp.0 != "" {
+                let sp_pre = split_base_and_targs(self.subst_raw_ty(lp.0 + ""))
+                if self.gen_enum_mod.contains_key(sp_pre.0 + "") {
+                    let eid_num = if sp_pre.1.len() > 0 {
+                        self.ensure_enum_inst(sp_pre.0 + "", sp_pre.1.as_slice(), deps, root_ast)
+                    } else if exp_ty == IR_TY_ENUM {
+                        exp_sub
+                    } else {
+                        - 1
+                    }
+                    if eid_num >= 0 {
+                        let vid = self.find_enum_variant(eid_num, lp.1 + "")
+                        if vid >= 0 {
+                            return self.emit(IR_OP_ENUM_NEW, IR_TY_ENUM, eid_num, vid, 0, 0)
+                        }
+                    }
+                }
+            }
             let plain = strip_mod_qualifier(p + "")
             match self.pub_const_expr.get(plain + "") {
                 Some(ceid) => {
@@ -2164,6 +4089,11 @@ impl IrBuilder {
                     return self.lower_expr(&oast, cmod, deps, root_ast, ceid, cty, csub)
                 },
                 None => {},
+            }
+            let exp_p = self.expand_mod_path(cur_mod, p + "")
+            let p_fn = self.resolve_fn_id(cur_mod, exp_p)
+            if p_fn >= 0 {
+                return self.emit_fn_value(p_fn)
             }
             self.err_unsupported("unsupported path `" + p + "` in IR", line, col)
             return self.emit_unit()
@@ -2241,11 +4171,23 @@ impl IrBuilder {
         }
 
         if k == EXPR_STRUCT_LIT {
-            let raw_name = strip_mod_qualifier(cur_ast.expr_texts[eid])
+            let mut raw_name = cur_ast.expr_texts[eid] + ""
+            if raw_name == "Self" && self.cur_self_owner != "" {
+                raw_name = self.cur_self_owner + ""
+            }
+            raw_name = norm_type(self.subst_raw_ty(strip_mod_qualifier(raw_name + "")))
             let f_csv = cur_ast.expr_ops[eid]
             let f_cnt = cur_ast.expr_rhs[eid]
             let f_start = cur_ast.expr_extra[eid]
-            let sid = match self.struct_map.get(raw_name + "") { Some(v) => v, None => - 1 }
+            let mut sid = match self.struct_map.get(raw_name + "") { Some(v) => v, None => - 1 }
+            if sid < 0 {
+                let sp_st = split_base_and_targs(raw_name + "")
+                if sp_st.1.len() > 0 && self.gen_struct_mod.contains_key(sp_st.0 + "") {
+                    sid = self.ensure_struct_inst(sp_st.0 + "", sp_st.1.as_slice(), deps, root_ast)
+                } else if exp_ty == IR_TY_STRUCT && exp_sub >= 0 {
+                    sid = exp_sub
+                }
+            }
             if sid < 0 {
                 self.err_unsupported("unknown struct `" + raw_name + "` in IR", line, col)
                 return self.emit_unit()
@@ -2288,7 +4230,15 @@ impl IrBuilder {
         if k == EXPR_FIELD {
             let base_id = cur_ast.expr_lhs[eid]
             let fname = cur_ast.expr_texts[eid]
-            let bv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0)
+            let mut bv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0)
+            if self.mod_ir.inst_tys[bv] == IR_TY_BOX {
+                let bx_s = self.mod_ir.inst_subs[bv]
+                if bx_s >= 0 && bx_s < self.mod_ir.td_p0.len() {
+                    let b_p0 = self.mod_ir.td_p0[bx_s]
+                    let b_s0 = self.mod_ir.td_s0[bx_s]
+                    bv = self.emit(IR_OP_BOX_AS_REF, b_p0, b_s0, bv, 0, 0)
+                }
+            }
             if self.mod_ir.inst_tys[bv] == IR_TY_STRUCT {
                 let fi = self.resolve_struct_field(self.mod_ir.inst_subs[bv], fname + "")
                 if fi.0 >= 0 {
@@ -2344,7 +4294,16 @@ impl IrBuilder {
             if op == "~" {
                 return self.emit(IR_OP_BIT_NOT, ity, IR_TY_UNIT, iv, 0, 0)
             }
-            if op == "&" || op == "&mut" || op == "*" {
+            if op == "&" || op == "&mut" {
+                return iv
+            }
+            if op == "*" {
+                if ity == IR_TY_BOX {
+                    let bx_s = self.mod_ir.inst_subs[iv]
+                    let pt = if bx_s >= 0 && bx_s < self.mod_ir.td_p0.len() { self.mod_ir.td_p0[bx_s] } else { IR_TY_I64 }
+                    let ps = if bx_s >= 0 && bx_s < self.mod_ir.td_s0.len() { self.mod_ir.td_s0[bx_s] } else { 0 }
+                    return self.emit(IR_OP_BOX_GET, pt, ps, iv, 0, 0)
+                }
                 return iv
             }
             self.err_unsupported("unary `" + op + "` requires Stage 3", line, col)
@@ -2399,7 +4358,7 @@ impl IrBuilder {
                     }
                     return eq
                 }
-                if lty == IR_TY_BOOL {
+                if lty == IR_TY_BOOL || lty == IR_TY_ERR {
                     let eq = self.emit(IR_OP_BOOL_EQ, IR_TY_BOOL, IR_TY_UNIT, lv, rv, 0)
                     if cmp == CMP_NE {
                         return self.emit(IR_OP_BOOL_NOT, IR_TY_BOOL, IR_TY_UNIT, eq, 0, 0)
@@ -2439,10 +4398,13 @@ impl IrBuilder {
 
         if k == EXPR_CAST {
             let lhs_id = cur_ast.expr_lhs[eid]
-            let tgt = self.parse_ty(cur_ast.expr_texts[eid])
+            let tgt = self.parse_ty(cur_ast.expr_texts[eid], deps, root_ast)
             let lv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, lhs_id, IR_TY_INVALID, 0)
             let lty = self.mod_ir.inst_tys[lv]
             if lty == tgt.0 {
+                if lty == IR_TY_PTR {
+                    return self.emit(IR_OP_PTR_AS_CONST, IR_TY_PTR, tgt.1, lv, 0, 0)
+                }
                 return lv
             }
             if lty == IR_TY_I64 && tgt.0 == IR_TY_U64 {
@@ -2530,28 +4492,94 @@ impl IrBuilder {
                     let _ = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_INVALID, 0)
                     return self.emit_unit()
                 }
-                // Direct user / std::hash / enum constructor call
-                let target_fn = self.resolve_fn_id(cur_mod, raw_name + "")
+                // Local fn(...) value call or direct user / std::hash / generic / enum call
+                let fn_loc = self.lookup_local(raw_name + "")
+                if fn_loc >= 0 && self.mod_ir.local_types[fn_loc] == IR_TY_FN {
+                    let fty = self.mod_ir.local_types[fn_loc]
+                    let fsub = self.mod_ir.local_subs[fn_loc]
+                    let fv = self.emit(IR_OP_LOCAL_GET, fty, fsub, fn_loc, 0, 0)
+                    return self.lower_indirect_call(cur_ast, cur_mod, deps, root_ast, fv, arg_start, argc)
+                }
+                let target_fn = self.resolve_fn_id(cur_mod, resolved_name + "")
                 if target_fn >= 0 {
-                    let p_start = self.mod_ir.fn_p_starts[target_fn]
-                    let p_cnt = self.mod_ir.fn_p_counts[target_fn]
-                    let mut vals = Vec::<Int64>::new()
+                    return self.lower_direct_fn_call(cur_ast, cur_mod, deps, root_ast, target_fn, arg_start, argc)
+                }
+                let gk = self.resolve_gen_fn_key(resolved_name + "", raw_name + "")
+                if gk != "" {
+                    let m_id = match self.gen_fn_mod.get(gk + "") { Some(v) => v, None => - 1 }
+                    let it_id = match self.gen_fn_item.get(gk + "") { Some(v) => v, None => - 1 }
+                    let mut fn_tp_s = ""
+                    let mut raw_p_tys = Vec::<String>::new()
+                    if m_id == deps.len() {
+                        fn_tp_s = root_ast.item_extra[it_id] + ""
+                        let np = root_ast.param_item_ids.len()
+                        let mut pi = 0
+                        while pi < np {
+                            if root_ast.param_item_ids[pi] == it_id { raw_p_tys.push(root_ast.param_types[pi] + "") }
+                            pi = pi + 1
+                        }
+                    } else if m_id >= 0 {
+                        let d = deps[m_id]
+                        fn_tp_s = d.item_extra[it_id] + ""
+                        let np = d.param_item_ids.len()
+                        let mut pi = 0
+                        while pi < np {
+                            if d.param_item_ids[pi] == it_id { raw_p_tys.push(d.param_types[pi] + "") }
+                            pi = pi + 1
+                        }
+                    }
+                    let tp = parse_tparams_meta(fn_tp_s)
+                    let mut arg_vals = Vec::<Int64>::new()
+                    let mut bound_vals = Vec::<String>::new()
+                    let mut ti = 0
+                    while ti < tp.0.len() {
+                        bound_vals.push("")
+                        ti = ti + 1
+                    }
                     let mut i = 0
                     while i < argc {
-                        let pt = if i < p_cnt { self.mod_ir.param_types[p_start + i] } else { IR_TY_INVALID }
-                        let ps = if i < p_cnt { self.mod_ir.param_subs[p_start + i] } else { 0 }
-                        vals.push(self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + i], pt, ps))
+                        let mut pt = IR_TY_INVALID
+                        let mut ps = 0
+                        if i < raw_p_tys.len() && !has_any_tparam(raw_p_tys[i] + "", tp.0.as_slice()) {
+                            let hp = self.parse_ty(raw_p_tys[i], deps, root_ast)
+                            pt = hp.0
+                            ps = hp.1
+                        }
+                        let av = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + i], pt, ps)
+                        arg_vals.push(av)
+                        if i < raw_p_tys.len() {
+                            let conc = self.ir_type_to_str(self.mod_ir.inst_tys[av], self.mod_ir.inst_subs[av])
+                            let _ = unify_type_pat(raw_p_tys[i], conc, tp.0.as_slice(), &mut bound_vals)
+                        }
                         i = i + 1
                     }
-                    let ca_start = self.mod_ir.call_args.len()
-                    let mut j = 0
-                    while j < vals.len() {
-                        self.mod_ir.call_args.push(vals[j])
-                        j = j + 1
+                    let g_fid = self.ensure_fn_inst(gk, bound_vals.as_slice(), deps, root_ast, line, col)
+                    if g_fid >= 0 {
+                        let p_start = self.mod_ir.fn_p_starts[g_fid]
+                        let p_cnt = self.mod_ir.fn_p_counts[g_fid]
+                        let mut coerced = Vec::<Int64>::new()
+                        i = 0
+                        while i < argc {
+                            let av = arg_vals[i]
+                            if i < p_cnt {
+                                let c_pt = self.mod_ir.param_types[p_start + i]
+                                let c_ps = self.mod_ir.param_subs[p_start + i]
+                                coerced.push(self.coerce_call_arg(av, c_pt, c_ps))
+                            } else {
+                                coerced.push(av)
+                            }
+                            i = i + 1
+                        }
+                        let ca_start = self.mod_ir.call_args.len()
+                        i = 0
+                        while i < coerced.len() {
+                            self.mod_ir.call_args.push(coerced[i])
+                            i = i + 1
+                        }
+                        let rty = self.mod_ir.fn_ret_types[g_fid]
+                        let rsub = self.mod_ir.fn_ret_subs[g_fid]
+                        return self.emit(IR_OP_CALL, rty, rsub, g_fid, ca_start, argc)
                     }
-                    let rty = self.mod_ir.fn_ret_types[target_fn]
-                    let rsub = self.mod_ir.fn_ret_subs[target_fn]
-                    return self.emit(IR_OP_CALL, rty, rsub, target_fn, ca_start, argc)
                 }
                 match self.enum_ctor_eid.get(raw_name + "") {
                     Some(eid_num) => {
@@ -2566,7 +4594,10 @@ impl IrBuilder {
 
             if callee_id >= 0 && cur_ast.expr_kinds[callee_id] == EXPR_PATH {
                 let raw_p = cur_ast.expr_texts[callee_id]
-                let p = self.expand_mod_path(cur_mod, raw_p + "")
+                let mut p = self.expand_mod_path(cur_mod, raw_p + "")
+                if p.starts_with("Self::") && self.cur_self_owner != "" {
+                    p = self.cur_self_owner + sub_str(p + "", 4, p.as_bytes().len())
+                }
                 if p == "Decimal::from_i64" && argc == 1 {
                     let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I64, 0)
                     return self.emit(IR_OP_DEC_FROM_I64, IR_TY_DEC, IR_TY_UNIT, v0, 0, 0)
@@ -2585,6 +4616,23 @@ impl IrBuilder {
                     let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I64, 0)
                     return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, v0, 0, 1)
                 }
+                if p == "Error::task_cancelled" && argc == 0 {
+                    return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 11, 0, 0)
+                }
+                if p == "Error::task_failed" && argc == 0 {
+                    return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 12, 0, 0)
+                }
+                if (p == "TaskGroup::new" || p == "TaskGroup::collect_all" || (p.starts_with("TaskGroup::<") && (p.ends_with(">::new") || p.ends_with(">::collect_all")))) && argc == 0 {
+                    let policy_val = if p.ends_with("::collect_all") { 1 } else { 0 }
+                    let ety_pair = if p.starts_with("TaskGroup::<") {
+                        let end_idx = if policy_val == 1 { p.as_bytes().len() - 14 } else { p.as_bytes().len() - 6 }
+                        self.parse_ty(sub_str(p + "", 12, end_idx), deps, root_ast)
+                    } else if exp_ty == IR_TY_TASK_GROUP && exp_sub >= 0 && exp_sub < self.mod_ir.td_p0.len() {
+                        (self.mod_ir.td_p0[exp_sub], self.mod_ir.td_s0[exp_sub])
+                    } else { (IR_TY_I64, 0) }
+                    let td = self.mod_ir.add_td(ety_pair.0, ety_pair.1, 0, 0)
+                    return self.emit(IR_OP_TASK_GROUP_NEW, IR_TY_TASK_GROUP, td, policy_val, 0, 0)
+                }
                 if p == "Bytes::new" && argc == 0 {
                     let td = self.mod_ir.add_td(IR_TY_U8, 0, 0, 0)
                     return self.emit(IR_OP_VEC_NEW, IR_TY_VEC, td, 1, 16, 0)
@@ -2597,7 +4645,7 @@ impl IrBuilder {
                 }
                 if (p == "Vec::new" || (p.starts_with("Vec::<") && p.ends_with(">::new"))) && argc == 0 {
                     let ety_pair = if p.starts_with("Vec::<") {
-                        self.parse_ty(sub_str(p + "", 6, p.as_bytes().len() - 6))
+                        self.parse_ty(sub_str(p + "", 6, p.as_bytes().len() - 6), deps, root_ast)
                     } else if exp_ty == IR_TY_VEC && exp_sub >= 0 && exp_sub < self.mod_ir.td_p0.len() {
                         (self.mod_ir.td_p0[exp_sub], self.mod_ir.td_s0[exp_sub])
                     } else { (IR_TY_I64, 0) }
@@ -2610,8 +4658,8 @@ impl IrBuilder {
                     if p.starts_with("HashMap::<") {
                         let ps = split_top_csv(sub_str(p + "", 10, p.as_bytes().len() - 6))
                         if ps.len() == 2 {
-                            kt = self.parse_ty(ps[0])
-                            vt = self.parse_ty(ps[1])
+                            kt = self.parse_ty(ps[0], deps, root_ast)
+                            vt = self.parse_ty(ps[1], deps, root_ast)
                         }
                     } else if exp_ty == IR_TY_MAP && exp_sub >= 0 && exp_sub < self.mod_ir.td_p0.len() {
                         kt = (self.mod_ir.td_p0[exp_sub], self.mod_ir.td_s0[exp_sub])
@@ -2622,7 +4670,7 @@ impl IrBuilder {
                 }
                 if (p == "HashSet::new" || (p.starts_with("HashSet::<") && p.ends_with(">::new"))) && argc == 0 {
                     let et = if p.starts_with("HashSet::<") {
-                        self.parse_ty(sub_str(p + "", 10, p.as_bytes().len() - 6))
+                        self.parse_ty(sub_str(p + "", 10, p.as_bytes().len() - 6), deps, root_ast)
                     } else if exp_ty == IR_TY_SET && exp_sub >= 0 && exp_sub < self.mod_ir.td_p0.len() {
                         (self.mod_ir.td_p0[exp_sub], self.mod_ir.td_s0[exp_sub])
                     } else { (IR_TY_I64, 0) }
@@ -2635,33 +4683,96 @@ impl IrBuilder {
                     let zv = self.emit(IR_OP_CONST_DEC, IR_TY_DEC, IR_TY_UNIT, z_id, 0, 0)
                     return self.emit(IR_OP_DEC_ADD, IR_TY_MONEY, IR_TY_DEC, v0, zv, 0)
                 }
+                if (p == "Box::new" || (p.starts_with("Box::<") && p.ends_with(">::new"))) && argc == 1 {
+                    let mut i_exp = IR_TY_INVALID
+                    let mut i_sub = 0
+                    if p.starts_with("Box::<") {
+                        let it = self.parse_ty(sub_str(p + "", 6, p.as_bytes().len() - 6), deps, root_ast)
+                        i_exp = it.0
+                        i_sub = it.1
+                    } else if exp_ty == IR_TY_BOX && exp_sub >= 0 && exp_sub < self.mod_ir.td_p0.len() {
+                        i_exp = self.mod_ir.td_p0[exp_sub]
+                        i_sub = self.mod_ir.td_s0[exp_sub]
+                    }
+                    let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], i_exp, i_sub)
+                    let v0_t = self.mod_ir.inst_tys[v0]
+                    let v0_s = self.mod_ir.inst_subs[v0]
+                    let td = self.mod_ir.add_td(v0_t, v0_s, 0, 0)
+                    return self.emit(IR_OP_BOX_NEW, IR_TY_BOX, td, v0, 0, 0)
+                }
+                if p == "Arena::new" && argc == 1 {
+                    let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I64, 0)
+                    let r_td = self.mod_ir.add_td(IR_TY_ARENA, 0, IR_TY_ERR, 0)
+                    return self.emit(IR_OP_ARENA_NEW, IR_TY_RESULT, r_td, v0, 0, 0)
+                }
+                if (p.starts_with("Ptr::null::<") || p.starts_with("Ptr::null_mut::<") || p == "Ptr::null" || p == "Ptr::null_mut") && argc == 0 {
+                    let is_mut = p.starts_with("Ptr::null_mut")
+                    let lp_null = split_last_path_seg(p + "")
+                    let sp_null = split_base_and_targs(lp_null.1 + "")
+                    let mut pt = (IR_TY_I64, 0)
+                    if sp_null.1.len() == 1 {
+                        pt = self.parse_ty(sp_null.1[0], deps, root_ast)
+                    } else if exp_ty == IR_TY_PTR && exp_sub >= 0 && exp_sub < self.mod_ir.td_p0.len() {
+                        pt = (self.mod_ir.td_p0[exp_sub], self.mod_ir.td_s0[exp_sub])
+                    }
+                    let ptr_td = self.mod_ir.add_td(pt.0, pt.1, if is_mut { 1 } else { 0 }, 0)
+                    return self.emit(IR_OP_PTR_NULL, IR_TY_PTR, ptr_td, 0, 0, 0)
+                }
                 // `Type::from_*` and `Type::try_from_*` integer conversions
                 let conv = self.try_lower_int_path_call(cur_ast, cur_mod, deps, root_ast, p + "", arg_start, argc)
                 if conv >= 0 {
                     return conv
                 }
-                // Direct struct::method / module::fn / std::* path calls
-                let target_fn = self.resolve_fn_id(cur_mod, p + "")
-                if target_fn >= 0 {
-                    let p_start = self.mod_ir.fn_p_starts[target_fn]
-                    let p_cnt = self.mod_ir.fn_p_counts[target_fn]
-                    let mut vals = Vec::<Int64>::new()
-                    let mut i = 0
-                    while i < argc {
-                        let pt = if i < p_cnt { self.mod_ir.param_types[p_start + i] } else { IR_TY_INVALID }
-                        let ps = if i < p_cnt { self.mod_ir.param_subs[p_start + i] } else { 0 }
-                        vals.push(self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + i], pt, ps))
-                        i = i + 1
+                // Concrete / monomorphized function or enum constructor path calls
+                let exact_fn = self.resolve_exact_fn_id(cur_mod, p + "")
+                if exact_fn >= 0 {
+                    return self.lower_direct_fn_call(cur_ast, cur_mod, deps, root_ast, exact_fn, arg_start, argc)
+                }
+                let lp = split_last_path_seg(p + "")
+                if lp.0 == "" {
+                    let sp_f = split_base_and_targs(self.subst_raw_ty(lp.1 + ""))
+                    if sp_f.1.len() > 0 {
+                        let gk = self.resolve_gen_fn_key(sp_f.0 + "", sp_f.0 + "")
+                        if gk != "" {
+                            let g_fid = self.ensure_fn_inst(gk, sp_f.1.as_slice(), deps, root_ast, line, col)
+                            if g_fid >= 0 {
+                                return self.lower_direct_fn_call(cur_ast, cur_mod, deps, root_ast, g_fid, arg_start, argc)
+                            }
+                        }
                     }
-                    let ca_start = self.mod_ir.call_args.len()
-                    let mut j = 0
-                    while j < vals.len() {
-                        self.mod_ir.call_args.push(vals[j])
-                        j = j + 1
+                } else {
+                    let sp_pre = split_base_and_targs(self.subst_raw_ty(lp.0 + ""))
+                    let sp_mem = split_base_and_targs(lp.1 + "")
+                    if self.gen_struct_mod.contains_key(sp_pre.0 + "") && sp_pre.1.len() > 0 {
+                        let sid = self.ensure_struct_inst(sp_pre.0 + "", sp_pre.1.as_slice(), deps, root_ast)
+                        if sid >= 0 {
+                            let owner_v = self.struct_velo_names[sid] + ""
+                            let owner_m = self.mod_ir.struct_names[sid] + ""
+                            let m_fid = self.ensure_method_inst(owner_v, owner_m, sp_mem.0 + "", deps, root_ast)
+                            if m_fid >= 0 {
+                                return self.lower_direct_fn_call(cur_ast, cur_mod, deps, root_ast, m_fid, arg_start, argc)
+                            }
+                        }
                     }
-                    let rty = self.mod_ir.fn_ret_types[target_fn]
-                    let rsub = self.mod_ir.fn_ret_subs[target_fn]
-                    return self.emit(IR_OP_CALL, rty, rsub, target_fn, ca_start, argc)
+                    if self.gen_enum_mod.contains_key(sp_pre.0 + "") {
+                        let eid_num = if sp_pre.1.len() > 0 {
+                            self.ensure_enum_inst(sp_pre.0 + "", sp_pre.1.as_slice(), deps, root_ast)
+                        } else if exp_ty == IR_TY_ENUM {
+                            exp_sub
+                        } else {
+                            - 1
+                        }
+                        if eid_num >= 0 {
+                            let vid = self.find_enum_variant(eid_num, sp_mem.0 + "")
+                            if vid >= 0 {
+                                return self.lower_enum_ctor(cur_ast, cur_mod, deps, root_ast, eid_num, vid, arg_start, argc)
+                            }
+                        }
+                    }
+                    let mod_fn = self.resolve_fn_id(cur_mod, p + "")
+                    if mod_fn >= 0 {
+                        return self.lower_direct_fn_call(cur_ast, cur_mod, deps, root_ast, mod_fn, arg_start, argc)
+                    }
                 }
                 match self.enum_ctor_eid.get(p + "") {
                     Some(eid_num) => {
@@ -2678,7 +4789,11 @@ impl IrBuilder {
                 return self.emit_unit()
             }
 
-            self.err_unsupported("unsupported call target (closures require Stage 3)", line, col)
+            let callee_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, callee_id, IR_TY_INVALID, 0)
+            if self.mod_ir.inst_tys[callee_v] == IR_TY_FN {
+                return self.lower_indirect_call(cur_ast, cur_mod, deps, root_ast, callee_v, arg_start, argc)
+            }
+            self.err_unsupported("unsupported call target", line, col)
             return self.emit_unit()
         }
 
@@ -2695,9 +4810,13 @@ impl IrBuilder {
                 return self.emit_unit()
             }
 
-            if rty == IR_TY_STRUCT && rsub >= 0 && rsub < self.mod_ir.struct_names.len() {
-                let key = self.mod_ir.struct_names[rsub] + "::" + mname
-                let target_fn = self.resolve_fn_id(cur_mod, key)
+            if (rty == IR_TY_STRUCT || rty == IR_TY_ENUM) {
+                let owner_m = self.ir_type_owner_name(rty, rsub)
+                let owner_v = self.ir_type_to_str(rty, rsub)
+                let mut target_fn = self.resolve_exact_fn_id(cur_mod, owner_m + "::" + mname)
+                if target_fn < 0 {
+                    target_fn = self.ensure_method_inst(owner_v, owner_m, mname + "", deps, root_ast)
+                }
                 if target_fn >= 0 {
                     let p_start = self.mod_ir.fn_p_starts[target_fn]
                     let p_cnt = self.mod_ir.fn_p_counts[target_fn]
@@ -2708,7 +4827,8 @@ impl IrBuilder {
                         let pi = i + 1
                         let pt = if pi < p_cnt { self.mod_ir.param_types[p_start + pi] } else { IR_TY_INVALID }
                         let ps = if pi < p_cnt { self.mod_ir.param_subs[p_start + pi] } else { 0 }
-                        vals.push(self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + i], pt, ps))
+                        let raw_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + i], pt, ps)
+                        vals.push(self.coerce_call_arg(raw_v, pt, ps))
                         i = i + 1
                     }
                     let ca_start = self.mod_ir.call_args.len()
@@ -2717,9 +4837,177 @@ impl IrBuilder {
                         self.mod_ir.call_args.push(vals[j])
                         j = j + 1
                     }
-                    let rty = self.mod_ir.fn_ret_types[target_fn]
-                    let rsub = self.mod_ir.fn_ret_subs[target_fn]
-                    return self.emit(IR_OP_CALL, rty, rsub, target_fn, ca_start, vals.len())
+                    let rty_out = self.mod_ir.fn_ret_types[target_fn]
+                    let rsub_out = self.mod_ir.fn_ret_subs[target_fn]
+                    return self.emit(IR_OP_CALL, rty_out, rsub_out, target_fn, ca_start, vals.len())
+                }
+            }
+
+            if rty == IR_TY_BOX {
+                let pt = if rsub >= 0 && rsub < self.mod_ir.td_p0.len() { self.mod_ir.td_p0[rsub] } else { IR_TY_I64 }
+                let ps = if rsub >= 0 && rsub < self.mod_ir.td_s0.len() { self.mod_ir.td_s0[rsub] } else { 0 }
+                if (mname == "as_ref" || mname == "as_mut") && argc == 0 {
+                    return self.emit(IR_OP_BOX_AS_REF, pt, ps, rv, 0, 0)
+                }
+                if mname == "into_inner" && argc == 0 {
+                    return self.emit(IR_OP_BOX_GET, pt, ps, rv, 0, 0)
+                }
+                if mname == "set" && argc == 1 {
+                    let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], pt, ps)
+                    return self.emit(IR_OP_BOX_SET, IR_TY_UNIT, 0, rv, v0, 0)
+                }
+                if (mname == "as_ptr" || mname == "as_mut_ptr") && argc == 0 {
+                    let p_td = self.mod_ir.add_td(pt, ps, if mname == "as_mut_ptr" { 1 } else { 0 }, 0)
+                    return self.emit(IR_OP_PTR_OF, IR_TY_PTR, p_td, rv, 0, 0)
+                }
+            }
+
+            if rty == IR_TY_ARENA {
+                if mname == "capacity" && argc == 0 {
+                    return self.emit(IR_OP_ARENA_CAP, IR_TY_I64, 0, rv, 0, 0)
+                }
+                if mname == "used" && argc == 0 {
+                    return self.emit(IR_OP_ARENA_USED, IR_TY_I64, 0, rv, 0, 0)
+                }
+                if mname == "remaining" && argc == 0 {
+                    let cap_v = self.emit(IR_OP_ARENA_CAP, IR_TY_I64, 0, rv, 0, 0)
+                    let used_v = self.emit(IR_OP_ARENA_USED, IR_TY_I64, 0, rv, 0, 0)
+                    return self.emit(IR_OP_INT_SUB, IR_TY_I64, 0, cap_v, used_v, 0)
+                }
+                if mname == "alloc_bytes" && argc == 2 {
+                    let sz_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I64, 0)
+                    let al_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + 1], IR_TY_I64, 0)
+                    let u8_td = self.mod_ir.add_td(IR_TY_U8, 0, 0, 0)
+                    let res_td = self.mod_ir.add_td(IR_TY_SLICE, u8_td, IR_TY_ERR, 0)
+                    return self.emit(IR_OP_ARENA_ALLOC_BYTES, IR_TY_RESULT, res_td, rv, sz_v, al_v)
+                }
+                if (mname == "alloc" || mname == "alloc_uninit") && argc == 1 {
+                    let m_tf = cur_ast.expr_ops[eid] + ""
+                    let sp_tf = split_base_and_targs("f" + m_tf)
+                    let pt = if sp_tf.1.len() == 1 { self.parse_ty(sp_tf.1[0], deps, root_ast) } else { (IR_TY_I64, 0) }
+                    let cnt_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I64, 0)
+                    let p_td = self.mod_ir.add_td(pt.0, pt.1, 1, 0)
+                    let res_td = self.mod_ir.add_td(IR_TY_PTR, p_td, IR_TY_ERR, 0)
+                    return self.emit(IR_OP_ARENA_ALLOC_RAW, IR_TY_RESULT, res_td, rv, cnt_v, ir_elem_size(pt.0))
+                }
+                if mname == "reset" && argc == 0 {
+                    return self.emit(IR_OP_ARENA_RESET, IR_TY_UNIT, 0, rv, 0, 0)
+                }
+                if mname == "reset_zeroize" && argc == 0 {
+                    return self.emit(IR_OP_ARENA_RESET, IR_TY_UNIT, 0, rv, 1, 0)
+                }
+            }
+
+            if rty == IR_TY_PTR {
+                let pt = if rsub >= 0 && rsub < self.mod_ir.td_p0.len() { self.mod_ir.td_p0[rsub] } else { IR_TY_I64 }
+                let ps = if rsub >= 0 && rsub < self.mod_ir.td_s0.len() { self.mod_ir.td_s0[rsub] } else { 0 }
+                let esz = ir_elem_size(pt)
+                if mname == "is_null" && argc == 0 {
+                    return self.emit(IR_OP_PTR_IS_NULL, IR_TY_BOOL, 0, rv, 0, 0)
+                }
+                if mname == "as_const" && argc == 0 {
+                    let c_td = self.mod_ir.add_td(pt, ps, 0, 0)
+                    return self.emit(IR_OP_PTR_AS_CONST, IR_TY_PTR, c_td, rv, 0, 0)
+                }
+                if (mname == "offset" || mname == "add") && argc == 1 {
+                    let dv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I64, 0)
+                    return self.emit(IR_OP_PTR_OFFSET, IR_TY_PTR, rsub, rv, dv, esz)
+                }
+                if mname == "read" && argc == 0 {
+                    return self.emit(IR_OP_PTR_READ, pt, ps, rv, 0, esz)
+                }
+                if mname == "write" && argc == 1 {
+                    let vv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], pt, ps)
+                    return self.emit(IR_OP_PTR_WRITE, IR_TY_UNIT, 0, rv, vv, esz)
+                }
+            }
+
+            if rty == IR_TY_ERR && mname == "code" && argc == 0 {
+                return self.emit(IR_OP_ERR_CODE, IR_TY_I64, 0, rv, 0, 0)
+            }
+
+            if rty == IR_TY_TASK_GROUP {
+                let et = if rsub >= 0 && rsub < self.mod_ir.td_p0.len() { self.mod_ir.td_p0[rsub] } else { IR_TY_I64 }
+                let es = if rsub >= 0 && rsub < self.mod_ir.td_s0.len() { self.mod_ir.td_s0[rsub] } else { 0 }
+                if mname == "spawn" && argc == 1 {
+                    let res_td = self.mod_ir.add_td(et, es, IR_TY_ERR, 0)
+                    let mut p_tys = Vec::<Int64>::new()
+                    let mut p_subs = Vec::<Int64>::new()
+                    p_tys.push(IR_TY_CANCEL_TOKEN)
+                    p_subs.push(0)
+                    let w_sig = self.mod_ir.add_fn_sig(p_tys.as_slice(), p_subs.as_slice(), IR_TY_RESULT, res_td)
+                    let wv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_FN, w_sig)
+                    return self.emit(IR_OP_TASK_GROUP_SPAWN, IR_TY_UNIT, 0, rv, wv, -1)
+                }
+                if mname == "spawn_with_cleanup" && argc == 2 {
+                    let res_td = self.mod_ir.add_td(et, es, IR_TY_ERR, 0)
+                    let mut p_tys = Vec::<Int64>::new()
+                    let mut p_subs = Vec::<Int64>::new()
+                    p_tys.push(IR_TY_CANCEL_TOKEN)
+                    p_subs.push(0)
+                    let w_sig = self.mod_ir.add_fn_sig(p_tys.as_slice(), p_subs.as_slice(), IR_TY_RESULT, res_td)
+                    let wv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_FN, w_sig)
+                    let u_res_td = self.mod_ir.add_td(IR_TY_UNIT, 0, IR_TY_ERR, 0)
+                    let empty_ts = Vec::<Int64>::new()
+                    let c_sig = self.mod_ir.add_fn_sig(empty_ts.as_slice(), empty_ts.as_slice(), IR_TY_RESULT, u_res_td)
+                    let cv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + 1], IR_TY_FN, c_sig)
+                    return self.emit(IR_OP_TASK_GROUP_SPAWN, IR_TY_UNIT, 0, rv, wv, cv)
+                }
+                if mname == "cancel" && argc == 0 {
+                    return self.emit(IR_OP_TASK_GROUP_CANCEL, IR_TY_UNIT, 0, rv, 0, 0)
+                }
+                if mname == "len" && argc == 0 {
+                    return self.emit(IR_OP_TASK_GROUP_LEN, IR_TY_I64, 0, rv, 0, 0)
+                }
+                if mname == "run" && argc == 0 {
+                    return self.emit(IR_OP_TASK_GROUP_RUN, IR_TY_TASK_REPORT, rsub, rv, 0, 0)
+                }
+            }
+
+            if rty == IR_TY_CANCEL_TOKEN {
+                if mname == "is_cancelled" && argc == 0 {
+                    return self.emit(IR_OP_TASK_TOKEN_IS_CANCELLED, IR_TY_BOOL, 0, rv, 0, 0)
+                }
+                if mname == "check" && argc == 0 {
+                    let res_td = self.mod_ir.add_td(IR_TY_UNIT, 0, IR_TY_ERR, 0)
+                    return self.emit(IR_OP_TASK_TOKEN_CHECK, IR_TY_RESULT, res_td, rv, 0, 0)
+                }
+            }
+
+            if rty == IR_TY_TASK_REPORT {
+                let et = if rsub >= 0 && rsub < self.mod_ir.td_p0.len() { self.mod_ir.td_p0[rsub] } else { IR_TY_I64 }
+                let es = if rsub >= 0 && rsub < self.mod_ir.td_s0.len() { self.mod_ir.td_s0[rsub] } else { 0 }
+                if mname == "is_ok" && argc == 0 {
+                    return self.emit(IR_OP_TASK_REPORT_IS_OK, IR_TY_BOOL, 0, rv, 0, 0)
+                }
+                if mname == "is_err" && argc == 0 {
+                    let okv = self.emit(IR_OP_TASK_REPORT_IS_OK, IR_TY_BOOL, 0, rv, 0, 0)
+                    return self.emit(IR_OP_BOOL_NOT, IR_TY_BOOL, 0, okv, 0, 0)
+                }
+                if mname == "results" && argc == 0 {
+                    let vtd = self.mod_ir.add_td(et, es, 0, 0)
+                    let rtd = self.mod_ir.add_td(IR_TY_VEC, vtd, IR_TY_ERR, 0)
+                    return self.emit(IR_OP_TASK_REPORT_RESULTS, IR_TY_RESULT, rtd, rv, 0, 0)
+                }
+                if mname == "primary_error" && argc == 0 {
+                    let otd = self.mod_ir.add_td(IR_TY_ERR, 0, 0, 0)
+                    return self.emit(IR_OP_TASK_REPORT_PRIMARY_ERR, IR_TY_OPTION, otd, rv, 0, 0)
+                }
+                if mname == "secondary_errors" && argc == 0 {
+                    let vtd = self.mod_ir.add_td(IR_TY_ERR, 0, 0, 0)
+                    return self.emit(IR_OP_TASK_REPORT_SEC_ERRS, IR_TY_VEC, vtd, rv, 0, 0)
+                }
+                if mname == "completed_count" && argc == 0 {
+                    return self.emit(IR_OP_TASK_REPORT_COUNT, IR_TY_I64, 0, rv, 0, 0)
+                }
+                if mname == "cancelled_count" && argc == 0 {
+                    return self.emit(IR_OP_TASK_REPORT_COUNT, IR_TY_I64, 0, rv, 1, 0)
+                }
+                if mname == "cleanup_count" && argc == 0 {
+                    return self.emit(IR_OP_TASK_REPORT_COUNT, IR_TY_I64, 0, rv, 2, 0)
+                }
+                if mname == "policy_name" && argc == 0 {
+                    return self.emit(IR_OP_TASK_REPORT_POLICY, IR_TY_STR, 0, rv, 0, 0)
                 }
             }
 
@@ -2848,6 +5136,174 @@ impl IrBuilder {
                 if rty == IR_TY_VEC && mname == "pop" && argc == 0 {
                     let o_td = self.mod_ir.add_td(ety, esub, 0, 0)
                     return self.emit(IR_OP_VEC_POP, IR_TY_OPTION, o_td, rv, 0, esz)
+                }
+                if (mname == "as_ptr" || mname == "as_mut_ptr") && argc == 0 {
+                    let p_td = self.mod_ir.add_td(ety, esub, if mname == "as_mut_ptr" { 1 } else { 0 }, 0)
+                    return self.emit(IR_OP_PTR_OF, IR_TY_PTR, p_td, rv, 0, 1)
+                }
+                if mname == "filter" && argc == 1 {
+                    let f_pts = [ety]
+                    let f_pss = [esub]
+                    let pred_sig = self.mod_ir.add_fn_sig(f_pts.as_slice(), f_pss.as_slice(), IR_TY_BOOL, 0)
+                    let pred_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_FN, pred_sig)
+                    let out_td = self.mod_ir.add_td(ety, esub, 0, 0)
+                    let len_v = self.emit(if rty == IR_TY_SLICE { IR_OP_SLICE_LEN } else { IR_OP_VEC_LEN }, IR_TY_I64, 0, rv, 0, 0)
+                    let res_loc = self.bind_local("", IR_TY_VEC, out_td)
+                    let new_vec = self.emit(IR_OP_VEC_NEW, IR_TY_VEC, out_td, esz, 16, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, res_loc, new_vec, 0)
+                    let idx_loc = self.bind_local("", IR_TY_I64, 0)
+                    let z = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, 0, 0, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, idx_loc, z, 0)
+                    let end_loc = self.bind_local("", IR_TY_I64, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, end_loc, len_v, 0)
+                    let col_loc = self.bind_local("", rty, rsub)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, col_loc, rv, 0)
+                    let fn_loc = self.bind_local("", IR_TY_FN, pred_sig)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, fn_loc, pred_v, 0)
+
+                    let cond_bb = self.alloc_bb()
+                    let body_bb = self.alloc_bb()
+                    let keep_bb = self.alloc_bb()
+                    let step_bb = self.alloc_bb()
+                    let exit_bb = self.alloc_bb()
+                    self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+
+                    self.start_bb(cond_bb)
+                    let iv = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, idx_loc, 0, 0)
+                    let ev = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, end_loc, 0, 0)
+                    let cmp = self.emit(IR_OP_INT_CMP, IR_TY_BOOL, 0, iv, ev, CMP_LT)
+                    self.finish_bb(IR_TERM_BRANCH, cmp, body_bb, exit_bb)
+
+                    self.start_bb(body_bb)
+                    let cg = self.emit(IR_OP_LOCAL_GET, rty, rsub, col_loc, 0, 0)
+                    let ig = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, idx_loc, 0, 0)
+                    let el = self.emit(if rty == IR_TY_SLICE { IR_OP_SLICE_GET } else { IR_OP_VEC_GET }, ety, esub, cg, ig, esz)
+                    let fg = self.emit(IR_OP_LOCAL_GET, IR_TY_FN, pred_sig, fn_loc, 0, 0)
+                    let ca_st = self.mod_ir.call_args.len()
+                    self.mod_ir.call_args.push(el)
+                    let keep = self.emit(IR_OP_CALL_INDIRECT, IR_TY_BOOL, 0, fg, ca_st, 1)
+                    self.finish_bb(IR_TERM_BRANCH, keep, keep_bb, step_bb)
+
+                    self.start_bb(keep_bb)
+                    let rg = self.emit(IR_OP_LOCAL_GET, IR_TY_VEC, out_td, res_loc, 0, 0)
+                    let _ = self.emit(IR_OP_VEC_PUSH, IR_TY_UNIT, 0, rg, el, esz)
+                    self.finish_bb(IR_TERM_JUMP, -1, step_bb, -1)
+
+                    self.start_bb(step_bb)
+                    let iv2 = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, idx_loc, 0, 0)
+                    let one = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, 1, 0, 0)
+                    let next_i = self.emit(IR_OP_INT_ADD, IR_TY_I64, 0, iv2, one, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, idx_loc, next_i, 0)
+                    self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+
+                    self.start_bb(exit_bb)
+                    return self.emit(IR_OP_LOCAL_GET, IR_TY_VEC, out_td, res_loc, 0, 0)
+                }
+                if mname == "map" && argc == 1 {
+                    let m_pts = [ety]
+                    let m_pss = [esub]
+                    let hint_sig = self.mod_ir.add_fn_sig(m_pts.as_slice(), m_pss.as_slice(), IR_TY_INVALID, 0)
+                    let fn_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_FN, hint_sig)
+                    let f_sig = self.mod_ir.inst_subs[fn_v]
+                    let out_ty = if f_sig >= 0 && f_sig < self.mod_ir.fn_sig_ret_tys.len() && self.mod_ir.fn_sig_ret_tys[f_sig] != IR_TY_INVALID { self.mod_ir.fn_sig_ret_tys[f_sig] } else { IR_TY_I64 }
+                    let out_sub = if f_sig >= 0 && f_sig < self.mod_ir.fn_sig_ret_subs.len() { self.mod_ir.fn_sig_ret_subs[f_sig] } else { 0 }
+                    let out_esz = ir_elem_size(out_ty)
+                    let out_td = self.mod_ir.add_td(out_ty, out_sub, 0, 0)
+                    let len_v = self.emit(if rty == IR_TY_SLICE { IR_OP_SLICE_LEN } else { IR_OP_VEC_LEN }, IR_TY_I64, 0, rv, 0, 0)
+                    let res_loc = self.bind_local("", IR_TY_VEC, out_td)
+                    let new_vec = self.emit(IR_OP_VEC_NEW, IR_TY_VEC, out_td, out_esz, 16, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, res_loc, new_vec, 0)
+                    let idx_loc = self.bind_local("", IR_TY_I64, 0)
+                    let z = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, 0, 0, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, idx_loc, z, 0)
+                    let end_loc = self.bind_local("", IR_TY_I64, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, end_loc, len_v, 0)
+                    let col_loc = self.bind_local("", rty, rsub)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, col_loc, rv, 0)
+                    let fn_loc = self.bind_local("", IR_TY_FN, f_sig)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, fn_loc, fn_v, 0)
+
+                    let cond_bb = self.alloc_bb()
+                    let body_bb = self.alloc_bb()
+                    let exit_bb = self.alloc_bb()
+                    self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+
+                    self.start_bb(cond_bb)
+                    let iv = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, idx_loc, 0, 0)
+                    let ev = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, end_loc, 0, 0)
+                    let cmp = self.emit(IR_OP_INT_CMP, IR_TY_BOOL, 0, iv, ev, CMP_LT)
+                    self.finish_bb(IR_TERM_BRANCH, cmp, body_bb, exit_bb)
+
+                    self.start_bb(body_bb)
+                    let cg = self.emit(IR_OP_LOCAL_GET, rty, rsub, col_loc, 0, 0)
+                    let ig = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, idx_loc, 0, 0)
+                    let el = self.emit(if rty == IR_TY_SLICE { IR_OP_SLICE_GET } else { IR_OP_VEC_GET }, ety, esub, cg, ig, esz)
+                    let fg = self.emit(IR_OP_LOCAL_GET, IR_TY_FN, f_sig, fn_loc, 0, 0)
+                    let ca_st = self.mod_ir.call_args.len()
+                    self.mod_ir.call_args.push(el)
+                    let mv = self.emit(IR_OP_CALL_INDIRECT, out_ty, out_sub, fg, ca_st, 1)
+                    let rg = self.emit(IR_OP_LOCAL_GET, IR_TY_VEC, out_td, res_loc, 0, 0)
+                    let _ = self.emit(IR_OP_VEC_PUSH, IR_TY_UNIT, 0, rg, mv, out_esz)
+                    let iv2 = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, idx_loc, 0, 0)
+                    let one = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, 1, 0, 0)
+                    let next_i = self.emit(IR_OP_INT_ADD, IR_TY_I64, 0, iv2, one, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, idx_loc, next_i, 0)
+                    self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+
+                    self.start_bb(exit_bb)
+                    return self.emit(IR_OP_LOCAL_GET, IR_TY_VEC, out_td, res_loc, 0, 0)
+                }
+                if mname == "fold" && argc == 2 {
+                    let init_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_INVALID, 0)
+                    let acc_ty = self.mod_ir.inst_tys[init_v]
+                    let acc_sub = self.mod_ir.inst_subs[init_v]
+                    let fd_pts = [acc_ty, ety]
+                    let fd_pss = [acc_sub, esub]
+                    let fold_sig = self.mod_ir.add_fn_sig(fd_pts.as_slice(), fd_pss.as_slice(), acc_ty, acc_sub)
+                    let fn_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + 1], IR_TY_FN, fold_sig)
+                    let len_v = self.emit(if rty == IR_TY_SLICE { IR_OP_SLICE_LEN } else { IR_OP_VEC_LEN }, IR_TY_I64, 0, rv, 0, 0)
+                    let acc_loc = self.bind_local("", acc_ty, acc_sub)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, acc_loc, init_v, 0)
+                    let idx_loc = self.bind_local("", IR_TY_I64, 0)
+                    let z = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, 0, 0, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, idx_loc, z, 0)
+                    let end_loc = self.bind_local("", IR_TY_I64, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, end_loc, len_v, 0)
+                    let col_loc = self.bind_local("", rty, rsub)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, col_loc, rv, 0)
+                    let fn_loc = self.bind_local("", IR_TY_FN, fold_sig)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, fn_loc, fn_v, 0)
+
+                    let cond_bb = self.alloc_bb()
+                    let body_bb = self.alloc_bb()
+                    let exit_bb = self.alloc_bb()
+                    self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+
+                    self.start_bb(cond_bb)
+                    let iv = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, idx_loc, 0, 0)
+                    let ev = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, end_loc, 0, 0)
+                    let cmp = self.emit(IR_OP_INT_CMP, IR_TY_BOOL, 0, iv, ev, CMP_LT)
+                    self.finish_bb(IR_TERM_BRANCH, cmp, body_bb, exit_bb)
+
+                    self.start_bb(body_bb)
+                    let cg = self.emit(IR_OP_LOCAL_GET, rty, rsub, col_loc, 0, 0)
+                    let ig = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, idx_loc, 0, 0)
+                    let el = self.emit(if rty == IR_TY_SLICE { IR_OP_SLICE_GET } else { IR_OP_VEC_GET }, ety, esub, cg, ig, esz)
+                    let ag = self.emit(IR_OP_LOCAL_GET, acc_ty, acc_sub, acc_loc, 0, 0)
+                    let fg = self.emit(IR_OP_LOCAL_GET, IR_TY_FN, fold_sig, fn_loc, 0, 0)
+                    let ca_st = self.mod_ir.call_args.len()
+                    self.mod_ir.call_args.push(ag)
+                    self.mod_ir.call_args.push(el)
+                    let next_acc = self.emit(IR_OP_CALL_INDIRECT, acc_ty, acc_sub, fg, ca_st, 2)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, acc_loc, next_acc, 0)
+                    let iv2 = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, idx_loc, 0, 0)
+                    let one = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, 1, 0, 0)
+                    let next_i = self.emit(IR_OP_INT_ADD, IR_TY_I64, 0, iv2, one, 0)
+                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, idx_loc, next_i, 0)
+                    self.finish_bb(IR_TERM_JUMP, -1, cond_bb, -1)
+
+                    self.start_bb(exit_bb)
+                    return self.emit(IR_OP_LOCAL_GET, acc_ty, acc_sub, acc_loc, 0, 0)
                 }
             }
 
@@ -2989,6 +5445,33 @@ impl IrBuilder {
                 if mname == "unwrap" && argc == 0 { return self.emit(IR_OP_UNWRAP_OK, ok_t, ok_s, rv, 0, 0) }
             }
 
+            let owner_fb = self.ir_type_owner_name(rty, rsub)
+            let target_fb = self.resolve_exact_fn_id(cur_mod, owner_fb + "::" + mname)
+            if target_fb >= 0 {
+                let p_start = self.mod_ir.fn_p_starts[target_fb]
+                let p_cnt = self.mod_ir.fn_p_counts[target_fb]
+                let mut vals = Vec::<Int64>::new()
+                vals.push(rv)
+                let mut i = 0
+                while i < argc {
+                    let pi = i + 1
+                    let pt = if pi < p_cnt { self.mod_ir.param_types[p_start + pi] } else { IR_TY_INVALID }
+                    let ps = if pi < p_cnt { self.mod_ir.param_subs[p_start + pi] } else { 0 }
+                    let raw_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start + i], pt, ps)
+                    vals.push(self.coerce_call_arg(raw_v, pt, ps))
+                    i = i + 1
+                }
+                let ca_start = self.mod_ir.call_args.len()
+                let mut j = 0
+                while j < vals.len() {
+                    self.mod_ir.call_args.push(vals[j])
+                    j = j + 1
+                }
+                let rty_out = self.mod_ir.fn_ret_types[target_fb]
+                let rsub_out = self.mod_ir.fn_ret_subs[target_fb]
+                return self.emit(IR_OP_CALL, rty_out, rsub_out, target_fb, ca_start, vals.len())
+            }
+
             self.err_unsupported("unsupported method `." + mname + "` on `" + ir_type_name(rty) + "`", line, col)
             return self.emit_unit()
         }
@@ -3077,6 +5560,14 @@ impl IrBuilder {
                 return self.emit(IR_OP_LOCAL_GET, val_ty, val_sub, res_loc, 0, 0)
             }
             return self.emit_unit()
+        }
+
+        if k == EXPR_CLOSURE {
+            return self.lower_closure(cur_ast, cur_mod, deps, root_ast, eid, exp_ty, exp_sub)
+        }
+
+        if k == EXPR_UNSAFE {
+            return self.lower_block(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_lhs[eid], exp_ty != IR_TY_UNIT, exp_ty)
         }
 
         if k == EXPR_BLOCK {
@@ -3260,9 +5751,12 @@ impl IrBuilder {
         }
         if scr_ty == IR_TY_ENUM && pat.starts_with("ctor:") {
             let cn = sub_str(pat + "", 5, pat.as_bytes().len())
-            let vid = match self.enum_ctor_vid.get(cn + "") {
-                Some(v) => v,
-                None => match self.enum_ctor_vid.get(strip_mod_qualifier(cn + "")) { Some(v2) => v2, None => 0 },
+            let mut vid = self.find_enum_variant(scr_sub, cn + "")
+            if vid < 0 {
+                vid = match self.enum_ctor_vid.get(cn + "") {
+                    Some(v) => v,
+                    None => match self.enum_ctor_vid.get(strip_mod_qualifier(cn + "")) { Some(v2) => v2, None => 0 },
+                }
             }
             let tag_v = self.emit(IR_OP_ENUM_TAG, IR_TY_I64, 0, sv, 0, 0)
             let cv = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, vid, 0, 0)
@@ -3318,9 +5812,12 @@ impl IrBuilder {
                         let lid = self.bind_local(bname, it, isub)
                         let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, lid, pv, 0)
                     } else if scr_ty == IR_TY_ENUM && bctor != "" {
-                        let vid = match self.enum_ctor_vid.get(bctor + "") {
-                            Some(v) => v,
-                            None => match self.enum_ctor_vid.get(strip_mod_qualifier(bctor + "")) { Some(v2) => v2, None => 0 },
+                        let mut vid = self.find_enum_variant(scr_sub, bctor + "")
+                        if vid < 0 {
+                            vid = match self.enum_ctor_vid.get(bctor + "") {
+                                Some(v) => v,
+                                None => match self.enum_ctor_vid.get(strip_mod_qualifier(bctor + "")) { Some(v2) => v2, None => 0 },
+                            }
                         }
                         let vp_st = self.mod_ir.enum_v_p_starts[self.mod_ir.enum_v_starts[scr_sub] + vid]
                         let pt = self.mod_ir.enum_p_tys[vp_st + idx]
@@ -3339,12 +5836,99 @@ impl IrBuilder {
         }
     }
 
+    fn lower_single_ast_fn(
+    &mut self,
+    cur_ast: &Ast,
+    cur_mod: Int64,
+    deps: &[Ast],
+    root_ast: &Ast,
+    item_id: Int64,
+    f_id: Int64,
+    owner: String,
+    ) -> Unit {
+        let body_id = cur_ast.item_bodies[item_id]
+        if body_id < 0 {
+            return
+        }
+        self.cur_fn = f_id
+        self.cur_self_owner = owner + ""
+        self.var_names = Vec::<String>::new()
+        self.var_locs = Vec::<Int64>::new()
+        self.var_depths = Vec::<Int64>::new()
+        self.scope_depth = 0
+        let loc_start = self.mod_ir.local_types.len()
+        let lss = self.mod_ir.fn_local_starts.as_mut_slice()
+        lss[f_id] = loc_start
+        let bbs_start = self.mod_ir.bb_term_kinds.len()
+        let bss = self.mod_ir.fn_bb_starts.as_mut_slice()
+        bss[f_id] = bbs_start
+
+        let entry_bb = self.alloc_bb()
+        self.start_bb(entry_bb)
+        self.push_scope()
+
+        let mut p_idx = 0
+        let np = cur_ast.param_item_ids.len()
+        let mut pi = 0
+        while pi < np {
+            if cur_ast.param_item_ids[pi] == item_id {
+                let pty = self.mod_ir.param_types[self.mod_ir.fn_p_starts[f_id] + p_idx]
+                let psub = self.mod_ir.param_subs[self.mod_ir.fn_p_starts[f_id] + p_idx]
+                let pname = cur_ast.param_names[pi]
+                let loc_id = self.bind_local(pname, pty, psub)
+                let pv = self.emit(IR_OP_PARAM, pty, psub, p_idx, 0, 0)
+                let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, pv, 0)
+                p_idx = p_idx + 1
+            }
+            pi = pi + 1
+        }
+
+        let rty = self.mod_ir.fn_ret_types[f_id]
+        let body_val = self.lower_block(cur_ast, cur_mod, deps, root_ast, body_id, rty != IR_TY_UNIT, rty)
+        if !self.cur_terminated {
+            if rty == IR_TY_UNIT {
+                let uv = self.emit_unit()
+                self.finish_bb(IR_TERM_RETURN, uv, -1, -1)
+            } else if self.mod_ir.inst_tys[body_val] == rty {
+                self.finish_bb(IR_TERM_RETURN, body_val, -1, -1)
+            } else {
+                self.finish_bb(IR_TERM_TRAP, ABI_ASSERTION_FAILED, -1, -1)
+            }
+        }
+        self.pop_scope()
+        self.cur_fn = -1
+        self.cur_self_owner = ""
+    }
+
     fn lower_module_fns(&mut self, cur_ast: &Ast, cur_mod: Int64, deps: &[Ast], root_ast: &Ast) -> Unit {
+        let parents = build_item_parent_map(
+        cur_ast.item_kinds.as_slice(),
+        cur_ast.item_param_counts.as_slice(),
+        ITEM_TRAIT,
+        ITEM_IMPL,
+        ITEM_FUNCTION,
+        )
         let n = cur_ast.item_kinds.len()
         let mod_pfx = int_to_str(cur_mod) + ":"
         let mut i = 0
         while i < n {
             if cur_ast.item_kinds[i] == ITEM_FUNCTION {
+                let pid = parents[i]
+                if pid >= 0 && cur_ast.item_kinds[pid] == ITEM_TRAIT {
+                    i = i + 1
+                    continue
+                }
+                let fn_tp = parse_tparams_meta(cur_ast.item_extra[i])
+                if pid >= 0 && cur_ast.item_kinds[pid] == ITEM_IMPL {
+                    let impl_tp = parse_tparams_meta(cur_ast.item_extra[pid])
+                    if impl_tp.0.len() > 0 || fn_tp.0.len() > 0 {
+                        i = i + 1
+                        continue
+                    }
+                } else if fn_tp.0.len() > 0 {
+                    i = i + 1
+                    continue
+                }
                 let body_id = cur_ast.item_bodies[i]
                 if body_id >= 0 {
                     let owner = parse_impl_owner_str(cur_ast.item_extra[i])
@@ -3352,52 +5936,7 @@ impl IrBuilder {
                     let key = if owner != "" { owner + "::" + fname } else { fname + "" }
                     match self.mod_fn_map.get(mod_pfx + key) {
                         Some(f_id) => {
-                            self.cur_fn = f_id
-                            self.cur_self_owner = owner + ""
-                            self.var_names = Vec::<String>::new()
-                            self.var_locs = Vec::<Int64>::new()
-                            self.var_depths = Vec::<Int64>::new()
-                            self.scope_depth = 0
-                            let loc_start = self.mod_ir.local_types.len()
-                            let lss = self.mod_ir.fn_local_starts.as_mut_slice()
-                            lss[f_id] = loc_start
-                            let bbs_start = self.mod_ir.bb_term_kinds.len()
-                            let bss = self.mod_ir.fn_bb_starts.as_mut_slice()
-                            bss[f_id] = bbs_start
-
-                            let entry_bb = self.alloc_bb()
-                            self.start_bb(entry_bb)
-                            self.push_scope()
-
-                            let mut p_idx = 0
-                            let np = cur_ast.param_item_ids.len()
-                            let mut pi = 0
-                            while pi < np {
-                                if cur_ast.param_item_ids[pi] == i {
-                                    let pty = self.mod_ir.param_types[self.mod_ir.fn_p_starts[f_id] + p_idx]
-                                    let psub = self.mod_ir.param_subs[self.mod_ir.fn_p_starts[f_id] + p_idx]
-                                    let pname = cur_ast.param_names[pi]
-                                    let loc_id = self.bind_local(pname, pty, psub)
-                                    let pv = self.emit(IR_OP_PARAM, pty, psub, p_idx, 0, 0)
-                                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, pv, 0)
-                                    p_idx = p_idx + 1
-                                }
-                                pi = pi + 1
-                            }
-
-                            let _ = self.lower_block(cur_ast, cur_mod, deps, root_ast, body_id, false, IR_TY_INVALID)
-                            if !self.cur_terminated {
-                                let rty = self.mod_ir.fn_ret_types[f_id]
-                                if rty == IR_TY_UNIT {
-                                    let uv = self.emit_unit()
-                                    self.finish_bb(IR_TERM_RETURN, uv, -1, -1)
-                                } else {
-                                    self.finish_bb(IR_TERM_TRAP, ABI_ASSERTION_FAILED, -1, -1)
-                                }
-                            }
-                            self.pop_scope()
-                            self.cur_fn = -1
-                            self.cur_self_owner = ""
+                            self.lower_single_ast_fn(cur_ast, cur_mod, deps, root_ast, i, f_id, owner + "")
                         },
                         None => {},
                     }
@@ -3407,23 +5946,186 @@ impl IrBuilder {
         }
     }
 
+    fn lower_one_mono_fn(&mut self, mq: Int64, deps: &[Ast], root_ast: &Ast) -> Unit {
+        let f_id = self.mono_f_ids[mq]
+        let m_id = self.mono_f_mods[mq]
+        let it_id = self.mono_f_items[mq]
+        let owner = self.mono_f_owners[mq] + ""
+        let st = self.mono_f_tp_starts[mq]
+        let cnt = self.mono_f_tp_counts[mq]
+        let mut tnames = Vec::<String>::new()
+        let mut tvals = Vec::<String>::new()
+        let mut ti = 0
+        while ti < cnt {
+            tnames.push(self.mono_tp_names[st + ti] + "")
+            tvals.push(self.mono_tp_vals[st + ti] + "")
+            ti = ti + 1
+        }
+        self.type_subst_names = tnames
+        self.type_subst_vals = tvals
+        if m_id == deps.len() {
+            self.lower_single_ast_fn(root_ast, m_id, deps, root_ast, it_id, f_id, owner)
+        } else {
+            let d = deps[m_id]
+            self.lower_single_ast_fn(&d, m_id, deps, root_ast, it_id, f_id, owner)
+        }
+        self.type_subst_names = Vec::<String>::new()
+        self.type_subst_vals = Vec::<String>::new()
+    }
+
+    fn lower_one_closure(&mut self, cq: Int64, deps: &[Ast], root_ast: &Ast) -> Unit {
+        let f_id = self.clos_f_ids[cq]
+        let m_id = self.clos_mods[cq]
+        let body_id = self.clos_body_ids[cq]
+        let is_block = self.clos_is_blocks[cq]
+        let env_sid = self.clos_env_sids[cq]
+        let owner = self.clos_self_owners[cq] + ""
+        let tp_st = self.clos_tp_starts[cq]
+        let tp_cnt = self.clos_tp_counts[cq]
+        let mut tnames = Vec::<String>::new()
+        let mut tvals = Vec::<String>::new()
+        let mut ti = 0
+        while ti < tp_cnt {
+            tnames.push(self.clos_tp_names[tp_st + ti] + "")
+            tvals.push(self.clos_tp_vals[tp_st + ti] + "")
+            ti = ti + 1
+        }
+        self.type_subst_names = tnames
+        self.type_subst_vals = tvals
+        self.cur_fn = f_id
+        self.cur_self_owner = owner
+        self.var_names = Vec::<String>::new()
+        self.var_locs = Vec::<Int64>::new()
+        self.var_depths = Vec::<Int64>::new()
+        self.scope_depth = 0
+        let loc_start = self.mod_ir.local_types.len()
+        let lss = self.mod_ir.fn_local_starts.as_mut_slice()
+        lss[f_id] = loc_start
+        let bbs_start = self.mod_ir.bb_term_kinds.len()
+        let bss = self.mod_ir.fn_bb_starts.as_mut_slice()
+        bss[f_id] = bbs_start
+
+        let entry_bb = self.alloc_bb()
+        self.start_bb(entry_bb)
+        self.push_scope()
+
+        let cap_cnt = self.clos_cap_counts[cq]
+        if cap_cnt > 0 && env_sid >= 0 {
+            let cap_st = self.clos_cap_starts[cq]
+            let env_pv = self.emit(IR_OP_PARAM, IR_TY_STRUCT, env_sid, 0, 0, 0)
+            let mut ci = 0
+            while ci < cap_cnt {
+                let cty = self.clos_cap_tys[cap_st + ci]
+                let csub = self.clos_cap_subs[cap_st + ci]
+                let cname = self.clos_cap_names[cap_st + ci] + ""
+                let fv = self.emit(IR_OP_FIELD_GET, cty, csub, env_pv, ci, 0)
+                let loc_id = self.bind_local(cname, cty, csub)
+                let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, fv, 0)
+                ci = ci + 1
+            }
+        }
+
+        let cp_st = self.clos_cp_starts[cq]
+        let cp_cnt = self.clos_cp_counts[cq]
+        let mut pi = 0
+        while pi < cp_cnt {
+            let pty = self.clos_cp_tys[cp_st + pi]
+            let psub = self.clos_cp_subs[cp_st + pi]
+            let pname = self.clos_cp_names[cp_st + pi] + ""
+            let loc_id = self.bind_local(pname, pty, psub)
+            let pv = self.emit(IR_OP_PARAM, pty, psub, pi + 1, 0, 0)
+            let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, pv, 0)
+            pi = pi + 1
+        }
+
+        let rty = self.mod_ir.fn_ret_types[f_id]
+        let rsub = self.mod_ir.fn_ret_subs[f_id]
+        let body_val = if m_id == deps.len() {
+            if is_block {
+                self.lower_block(root_ast, m_id, deps, root_ast, body_id, rty != IR_TY_UNIT, rty)
+            } else {
+                self.lower_expr(root_ast, m_id, deps, root_ast, body_id, rty, rsub)
+            }
+        } else {
+            let d = deps[m_id]
+            if is_block {
+                self.lower_block(&d, m_id, deps, root_ast, body_id, rty != IR_TY_UNIT, rty)
+            } else {
+                self.lower_expr(&d, m_id, deps, root_ast, body_id, rty, rsub)
+            }
+        }
+        if !self.cur_terminated {
+            if rty == IR_TY_UNIT {
+                let uv = self.emit_unit()
+                self.finish_bb(IR_TERM_RETURN, uv, -1, -1)
+            } else {
+                self.finish_bb(IR_TERM_RETURN, body_val, -1, -1)
+            }
+        }
+        self.pop_scope()
+        self.cur_fn = -1
+        self.cur_self_owner = ""
+        self.type_subst_names = Vec::<String>::new()
+        self.type_subst_vals = Vec::<String>::new()
+    }
+
+    fn lower_one_wrapper(&mut self, wq: Int64) -> Unit {
+        let wf_id = self.wrap_f_ids[wq]
+        let target_f = self.wrap_target_ids[wq]
+        self.cur_fn = wf_id
+        self.var_names = Vec::<String>::new()
+        self.var_locs = Vec::<Int64>::new()
+        self.var_depths = Vec::<Int64>::new()
+        self.scope_depth = 0
+        let loc_start = self.mod_ir.local_types.len()
+        let lss = self.mod_ir.fn_local_starts.as_mut_slice()
+        lss[wf_id] = loc_start
+        let bbs_start = self.mod_ir.bb_term_kinds.len()
+        let bss = self.mod_ir.fn_bb_starts.as_mut_slice()
+        bss[wf_id] = bbs_start
+
+        let entry_bb = self.alloc_bb()
+        self.start_bb(entry_bb)
+        let pc = self.mod_ir.fn_p_counts[target_f]
+        let ps = self.mod_ir.fn_p_starts[target_f]
+        let mut vals = Vec::<Int64>::new()
+        let mut i = 0
+        while i < pc {
+            let pty = self.mod_ir.param_types[ps + i]
+            let psub = self.mod_ir.param_subs[ps + i]
+            vals.push(self.emit(IR_OP_PARAM, pty, psub, i + 1, 0, 0))
+            i = i + 1
+        }
+        let ca_start = self.mod_ir.call_args.len()
+        i = 0
+        while i < vals.len() {
+            self.mod_ir.call_args.push(vals[i])
+            i = i + 1
+        }
+        let rty = self.mod_ir.fn_ret_types[target_f]
+        let rsub = self.mod_ir.fn_ret_subs[target_f]
+        let rv = self.emit(IR_OP_CALL, rty, rsub, target_f, ca_start, pc)
+        self.finish_bb(IR_TERM_RETURN, rv, -1, -1)
+        self.cur_fn = -1
+    }
+
     fn run_all(&mut self, root_ast: &Ast, deps: &[Ast]) -> Unit {
         let nd = deps.len()
         let mut mi = 0
         while mi < nd {
             let d = deps[mi]
-            self.register_type_names(&d)
+            self.register_type_names(&d, mi)
             mi = mi + 1
         }
-        self.register_type_names(root_ast)
+        self.register_type_names(root_ast, nd)
 
         mi = 0
         while mi < nd {
             let d = deps[mi]
-            self.register_decls(&d, mi, false)
+            self.register_decls(&d, mi, false, deps, root_ast)
             mi = mi + 1
         }
-        self.register_decls(root_ast, nd, true)
+        self.register_decls(root_ast, nd, true, deps, root_ast)
 
         mi = 0
         while mi < nd {
@@ -3432,7 +6134,86 @@ impl IrBuilder {
             mi = mi + 1
         }
         self.lower_module_fns(root_ast, nd, deps, root_ast)
+
+        let mut mq = 0
+        let mut cq = 0
+        let mut wq = 0
+        while mq < self.mono_f_ids.len() || cq < self.clos_f_ids.len() || wq < self.wrap_f_ids.len() {
+            while mq < self.mono_f_ids.len() {
+                self.lower_one_mono_fn(mq, deps, root_ast)
+                mq = mq + 1
+            }
+            while cq < self.clos_f_ids.len() {
+                self.lower_one_closure(cq, deps, root_ast)
+                cq = cq + 1
+            }
+            while wq < self.wrap_f_ids.len() {
+                self.lower_one_wrapper(wq)
+                wq = wq + 1
+            }
+        }
     }
+}
+
+fn split_last_path_seg(p: String) -> (String, String) {
+    let bs = p.as_bytes()
+    let n = bs.len()
+    let mut depth = 0
+    let mut split_at = -1
+    let mut i = 0
+    while i < n {
+        let b = bs[i]
+        if b == 60u8 || b == 40u8 {
+            depth = depth + 1
+        } else if (b == 62u8 || b == 41u8) && depth > 0 {
+            depth = depth - 1
+        } else if depth == 0 && b == 58u8 && i + 1 < n && bs[i + 1] == 58u8 {
+            if i + 2 < n && bs[i + 2] != 60u8 {
+                split_at = i
+            }
+            i = i + 1
+        }
+        i = i + 1
+    }
+    if split_at < 0 {
+        return ("", p)
+    }
+    return (sub_str(p + "", 0, split_at), sub_str(p + "", split_at + 2, n))
+}
+
+fn vec_has_str(xs: &[String], target: String) -> Bool {
+    let mut i = 0
+    while i < xs.len() {
+        if xs[i] == target {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn pop_cap_scope(bound: &mut Vec<String>, bdepth: &mut Vec<Int64>, depth: Int64) -> Unit {
+    while bdepth.len() > 0 {
+        let last = bdepth.len() - 1
+        if bdepth[last] < depth {
+            break
+        }
+        let _ = bound.pop()
+        let _ = bdepth.pop()
+    }
+}
+
+fn has_any_tparam(raw: String, tp_names: &[String]) -> Bool {
+    if tp_names.len() == 0 {
+        return false
+    }
+    let mut markers = Vec::<String>::new()
+    let mut i = 0
+    while i < tp_names.len() {
+        markers.push("__UNRESOLVED_TP__")
+        i = i + 1
+    }
+    return subst_type_expr(raw, tp_names, markers.as_slice(), "").contains("__UNRESOLVED_TP__")
 }
 
 fn lookup_arm_pat(cur_ast: &Ast, slot: Int64) -> String {
@@ -3464,9 +6245,14 @@ pub struct LowerIrResult {
     pub verified: Bool,
 }
 
-/// Lowers an AST and its transitive dependencies to typed VELO IR and runs mandatory verification.
-pub fn lower_and_verify_ir_with_deps(root_ast: Ast, deps: &[Ast], existing_diags: DiagBag) -> LowerIrResult {
-    let mut builder = IrBuilder::new(existing_diags)
+/// Lowers an AST and its transitive dependencies under explicit language profile to typed VELO IR.
+pub fn lower_and_verify_ir_with_profile(
+root_ast: Ast,
+deps: &[Ast],
+existing_diags: DiagBag,
+lang_profile: String,
+) -> LowerIrResult {
+    let mut builder = IrBuilder::new(existing_diags, lang_profile)
     builder.run_all(&root_ast, deps)
     let ir_out = builder.mod_ir
     let mut diag_out = builder.diags
@@ -3476,6 +6262,11 @@ pub fn lower_and_verify_ir_with_deps(root_ast: Ast, deps: &[Ast], existing_diags
         diags: diag_out,
         verified: ok,
     }
+}
+
+/// Lowers an AST and its transitive dependencies to typed VELO IR and runs mandatory verification.
+pub fn lower_and_verify_ir_with_deps(root_ast: Ast, deps: &[Ast], existing_diags: DiagBag) -> LowerIrResult {
+    return lower_and_verify_ir_with_profile(root_ast, deps, existing_diags, "easy")
 }
 
 /// Single-file convenience wrapper (VELO-SPEC-033).
@@ -3498,6 +6289,7 @@ fn test_veloc_ir_decimal128_and_verifier() -> Unit {
     bad.fn_ret_types.push(IR_TY_I64)
     bad.fn_ret_subs.push(IR_TY_UNIT)
     bad.fn_effects.push("")
+    bad.fn_extern_abi.push("")
     bad.fn_p_starts.push(0)
     bad.fn_p_counts.push(0)
     bad.fn_local_starts.push(0)

@@ -6,7 +6,7 @@
 
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
-> **Versión Publicada:** `v0.6.0` · **En Progreso (`v0.7.0-dev`):** Compilador *self-hosting* [`veloc`](veloc/velo.toml) (`VELO-SPEC-033`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Versión Publicada:** `v0.6.0` · **En Progreso (`v0.7.0-dev`):** Compilador *self-hosting* [`veloc`](veloc/velo.toml) (`VELO-SPEC-033`–`VELO-SPEC-036`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 ---
 
@@ -129,15 +129,17 @@ cd mi_tienda
 | Registro Auditado de Especificaciones | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
 <details>
-<summary><strong>Para Desarrolladores: Detalles Técnicos y Arquitectura Verificada (`v0.6.0` + `veloc` `VELO-SPEC-033` / `VELO-SPEC-034`)</strong></summary>
+<summary><strong>Para Desarrolladores: Detalles Técnicos y Arquitectura Verificada (`v0.6.0` + `veloc` `VELO-SPEC-033` / `034` / `035`)</strong></summary>
 
 - **Pipeline del Compilador:** `VELO Source` → Lexer → Parser Pratt/descenso recursivo → AST → Resolución de nombres → Verificador de tipos y decimales exactos → Verificador de Ownership & Borrowing (CFG + NLL, sin GC obligatorio) → Efectos *Default Deny* transitivos (perfiles `easy`/`pro`/`systems`) → `VELO IR` → Optimizador → **WebAssembly/WASI** o **LLVM Nativo** (`VELO_ABI_V0_4` sobre `#![no_std]` `velo-rt-decimal`). Cero dependencias Rust de terceros en los 25 crates del workspace.
 - **Motor Decimal Nativo:** Aritmética exacta de 128 bits base 10 (`38` dígitos, cero `Float64`), `Decimal<P, S>`, 6 modos de redondeo (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`), `div_exact`/`div_round`, `Money<C>`, `Percentage`, `Rate<From, To>` y `DynamicMoney`.
 - **Biblioteca Estándar (`14` módulos en VELO puro en `standard_library/core/`):** `math`, `finance`, `text`, `hash` (SHA-256), `sha3` (FIPS 202), `testing` (*shrinking* con SplitMix64 y `--mock-fs`/`--mock-random`), `fs`, `io`, `env`, `process`, `crypto` (`zeroize`, `ct_eq`, CSPRNG OS/WASI), `crypto::aead` (ChaCha20-Poly1305), `crypto::pqc` (`ML-KEM-768` + `VPQ\x01`) y `crypto::pqc_dsa` (`ML-DSA-65`, verificada contra OpenSSL 3.6.2).
 - **Concurrencia e Interop:** `TaskGroup<T>` (`fail_fast` + `CancelToken`), FFI C99/C++11 (`--emit-c-header`, `#[repr(C)]`), bindings JS/TS para WebAssembly (`--emit-web-bindings`) y servidor LSP 3.17 cero-dependencias (`velo lsp`).
-- **Compilador *Self-Hosting* [`veloc/`](veloc/velo.toml) (100% VELO Puro — 13 Módulos):**
+- **Compilador *Self-Hosting* [`veloc/`](veloc/velo.toml) (100% VELO Puro — 15 Módulos):**
   - **Etapa 1 (`VELO-SPEC-031`, `VELO-SPEC-032`):** Lexer completo, AST en arena, parser Pratt y verificador estático/decimal/efectos (`veloc check [--deny unused-result]`).
   - **Etapa 2 Parte 1 (`VELO-SPEC-033`, `v0.7.0-dev`):** `VELO IR` tipada SSA/CFG + `verify_ir` (`E0901`), emisor binario WebAssembly 1.0 en VELO puro (`wasm_bin.velo`), backend entero `BigU512`/`Decimal128` para WASM/WASI (`codegen_wasm.velo`) y subcomandos `veloc emit-ir` / `veloc build` generando binarios `.wasm` ejecutables directamente en Wasmtime.
   - **Etapa 2 Parte 2 (`VELO-SPEC-034`, `v0.7.0-dev`):** Tipos compuestos (`struct`/`impl`, `enum`/`match`, tuplas, `Option`), colecciones dinámicas (`Vec`, `Bytes`, `&[T]`/`&mut [T]`, `HashMap`, `HashSet`), enteros fijos, WASI Preview 1 modular *Default Deny* (`codegen_rt_wasi.velo`), compilación de `std::hash` en VELO puro y **autocompilación de punto fijo bit-a-bit (`veloc2.wasm == veloc3.wasm`)**.
+  - **Etapa 3 Parte 1 (`VELO-SPEC-035`, `v0.7.0-dev`):** Generics monomorfizados, `trait` e `impl Trait for Type` condicional (`generics.velo`), funciones `fn(...)`, *closures* capturantes (`call_indirect` + secciones Table/Element de WASM) y `.filter`/`.map`/`.fold`, heap `Box<T>` con ADTs recursivos y hash canónico de `Decimal`, más `--profile systems` (`unsafe`, punteros `*const T`/`*mut T`, `Arena` y `std::crypto` en `codegen_rt_sys.velo` + WASI `random_get`).
+  - **Etapa 3 Parte 2 (`VELO-SPEC-036`, `v0.7.0-dev`):** `extern "C"` FFI (importaciones `"env"` y exportaciones C-ABI sin *mangling*), concurrencia estructurada cooperativa (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>` en `codegen_rt_task.velo`) y carga de módulos `std::*` en VELO puro (`std::text`, `std::math`, `std::finance`, `std::hash`, `std::sha3`, `std::testing`) con paridad completa del lenguaje.
 
 </details>

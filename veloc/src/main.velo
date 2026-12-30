@@ -34,8 +34,8 @@ import ast {
     ITEM_EXTERN_BLOCK,
 }
 import parser { parse_tokens }
-import checker { check_ast_with_deps, sub_str }
-import ir { lower_and_verify_ir, lower_and_verify_ir_with_deps }
+import checker { check_ast_with_deps, check_ast_with_profile, sub_str }
+import ir { lower_and_verify_ir, lower_and_verify_ir_with_deps, lower_and_verify_ir_with_profile }
 import codegen_wasm { compile_ir_to_wasm }
 
 fn dirname_of(path: String) -> String {
@@ -129,11 +129,11 @@ fn load_local_dep_asts(entry_dir: String, root_ast: &Ast) -> Vec<Ast> effects [f
     return deps
 }
 
-fn ast_imports_std_hash(ast: &Ast) -> Bool {
+fn ast_imports_std_mod(ast: &Ast, mod_name: String) -> Bool {
     let n = ast.item_kinds.len()
     let mut i = 0
     while i < n {
-        if ast.item_kinds[i] == ITEM_IMPORT && ast.item_names[i] == "std::hash" {
+        if ast.item_kinds[i] == ITEM_IMPORT && ast.item_names[i] == mod_name {
             return true
         }
         i = i + 1
@@ -157,48 +157,54 @@ fn parent_dir_prefix(dir_pfx: String) -> String {
     return ""
 }
 
-fn append_std_hash_if_needed(entry_dir: String, root_ast: &Ast, deps: &mut Vec<Ast>) -> Unit effects [fs.read, env.read] {
-    let mut need_hash = ast_imports_std_hash(root_ast)
-    let mut di = 0
-    while !need_hash && di < deps.len() {
-        let d = deps[di]
-        if ast_imports_std_hash(&d) {
-            need_hash = true
-        }
-        di = di + 1
-    }
-    if !need_hash {
-        return
-    }
-    let mut candidates = Vec::<String>::new()
-    match var("VELO_STDLIB_DIR") {
-        Ok(sdir) => {
-            if sdir != "" {
-                candidates.push(sdir + "/core/hash.velo")
-            }
-        },
-        Err(_) => {},
-    }
+fn append_std_modules_if_needed(entry_dir: String, root_ast: &Ast, deps: &mut Vec<Ast>) -> Unit effects [fs.read, env.read] {
+    let std_mods = ["hash", "text", "math", "finance", "sha3", "testing"]
     let p1 = parent_dir_prefix(entry_dir + "")
     let p2 = parent_dir_prefix(p1 + "")
-    candidates.push(p2 + "standard_library/core/hash.velo")
-    candidates.push(p1 + "standard_library/core/hash.velo")
-    candidates.push(entry_dir + "standard_library/core/hash.velo")
-    candidates.push("standard_library/core/hash.velo")
-    let mut ci = 0
-    while ci < candidates.len() {
-        match read_to_string(candidates[ci] + "") {
-            Ok(hsrc) => {
-                let hl = lex_source(hsrc)
-                let hp = parse_tokens(hl.tokens, hl.diags)
-                if !hp.diags.has_errors() {
-                    deps.push(hp.ast)
-                    return
-                }
-            },
-            Err(_) => {},
+    let sdir = match var("VELO_STDLIB_DIR") {
+        Ok(v) => v + "",
+        Err(_) => "",
+    }
+    let mut mi = 0
+    while mi < std_mods.len() {
+        let mshort = std_mods[mi]
+        let mname = "std::" + mshort
+        let mut needed = ast_imports_std_mod(root_ast, mname + "")
+        let mut di = 0
+        while !needed && di < deps.len() {
+            let d = deps[di]
+            if ast_imports_std_mod(&d, mname + "") {
+                needed = true
+            }
+            di = di + 1
         }
-        ci = ci + 1
+        if needed {
+            let rel = "core/" + mshort + ".velo"
+            let mut candidates = Vec::<String>::new()
+            if sdir != "" {
+                candidates.push(sdir + "/" + rel)
+            }
+            candidates.push(p2 + "standard_library/" + rel)
+            candidates.push(p1 + "standard_library/" + rel)
+            candidates.push(entry_dir + "standard_library/" + rel)
+            candidates.push("standard_library/" + rel)
+            let mut ci = 0
+            while ci < candidates.len() {
+                match read_to_string(candidates[ci] + "") {
+                    Ok(hsrc) => {
+                        let hl = lex_source(hsrc)
+                        let hp = parse_tokens(hl.tokens, hl.diags)
+                        if !hp.diags.has_errors() {
+                            deps.push(hp.ast)
+                            break
+                        }
+                    },
+                    Err(_) => {},
+                }
+                ci = ci + 1
+            }
+        }
+        mi = mi + 1
     }
 }
 
@@ -231,11 +237,12 @@ file_name: String,
 src: String,
 dep_asts: &[Ast],
 deny_unused: Bool,
+lang_profile: String,
 ) -> (Bool, String) {
     let digest = sha256_hex(&src)
     let lex_out = lex_source(src)
     let parsed = parse_tokens(lex_out.tokens, lex_out.diags)
-    let checked = check_ast_with_deps(parsed.ast, parsed.diags, dep_asts, deny_unused)
+    let checked = check_ast_with_profile(parsed.ast, parsed.diags, dep_asts, deny_unused, lang_profile)
     let ok = !checked.diags.has_errors()
     let ok_str = if ok { "true" } else { "false" }
     let json = "{\"stage\":\"veloc-stage1\",\"cmd\":\"check\",\"file\":" + json_quote(file_name) + ",\"sha256\":" + json_quote(digest) + ",\"ok\":" + ok_str + ",\"checked_functions\":" + int_to_str(checked.checked_functions) + ",\"checked_exprs\":" + int_to_str(checked.checked_exprs) + ",\"checked_decimals\":" + int_to_str(checked.checked_decimals) + ",\"error_count\":" + int_to_str(checked.diags.error_count) + ",\"warning_count\":" + int_to_str(checked.diags.warning_count) + ",\"diagnostics\":" + checked.diags.to_json_array() + "}"
@@ -315,14 +322,15 @@ fn run_builtin_self_check() -> String {
     assert(wasm_out.len() > 64)
     assert(wasm_out[0] == 0x00u8 && wasm_out[1] == 0x61u8 && wasm_out[2] == 0x73u8 && wasm_out[3] == 0x6Du8)
 
-    // Unsupported Stage 3 item produces explicit `E0701`
-    let u_lex = lex_source("fn main() -> Unit {\n    let f = |x: Int64| -> Int64 { return x }\n}\n")
+    // Unsupported ABI in extern block produces explicit `E0601`
+    let u_lex = lex_source("extern \"Pascal\" {\n    fn p_add(a: Int64, b: Int64) -> Int64\n}\nfn main() -> Unit {}\n")
     let u_p = parse_tokens(u_lex.tokens, u_lex.diags)
-    let u_ir = lower_and_verify_ir(u_p.ast, u_p.diags)
-    assert(!u_ir.verified)
-    assert(u_ir.diags.to_json_array().contains("E0701"))
+    let empty_deps = Vec::<Ast>::new()
+    let u_chk = check_ast_with_profile(u_p.ast, u_p.diags, empty_deps.as_slice(), false, "default")
+    assert(u_chk.diags.has_errors())
+    assert(u_chk.diags.to_json_array().contains("E0601"))
 
-    return "{\"stage\":\"veloc-stage1\",\"cmd\":\"self-check\",\"ok\":true,\"stage2_ir_verified\":true,\"verified_decimals\":[\"0.1\",\"0.2\",\"0.3\"],\"negative_codes\":[\"E0001\",\"E0002\",\"E0003\",\"E0004\",\"E0005\",\"E0101\",\"E0201\",\"E0301\",\"E0302\",\"E0303\",\"E0305\",\"E0306\",\"E0401\",\"E0501\",\"E0701\",\"W0101\"]}"
+    return "{\"stage\":\"veloc-stage1\",\"cmd\":\"self-check\",\"ok\":true,\"stage2_ir_verified\":true,\"verified_decimals\":[\"0.1\",\"0.2\",\"0.3\"],\"negative_codes\":[\"E0001\",\"E0002\",\"E0003\",\"E0004\",\"E0005\",\"E0101\",\"E0201\",\"E0301\",\"E0302\",\"E0303\",\"E0305\",\"E0306\",\"E0401\",\"E0501\",\"E0601\",\"W0101\"]}"
 }
 
 // Built-in pure-VELO unit tests discoverable by `velo test veloc/src/main.velo`
@@ -425,16 +433,28 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
 
     if cmd == "check" {
         let mut deny_unused = false
-        let mut file_idx = 1
-        if argv.len() >= 3 && argv[1] == "--deny" && argv[2] == "unused-result" {
-            deny_unused = true
-            file_idx = 3
+        let mut lang_profile = "easy"
+        let mut path = ""
+        let mut ai = 1
+        while ai < argv.len() {
+            let arg = argv[ai]
+            if arg == "--deny" && ai + 1 < argv.len() && argv[ai + 1] == "unused-result" {
+                deny_unused = true
+                ai = ai + 2
+            } else if arg == "--profile" && ai + 1 < argv.len() {
+                lang_profile = argv[ai + 1]
+                ai = ai + 2
+            } else if path == "" {
+                path = arg
+                ai = ai + 1
+            } else {
+                ai = ai + 1
+            }
         }
-        if argv.len() <= file_idx {
-            eprint("usage: veloc check [--deny unused-result] <file.velo>")
+        if path == "" {
+            eprint("usage: veloc check [--deny unused-result] [--profile <easy|pro|systems>] <file.velo>")
             exit(2)
         }
-        let path = argv[file_idx]
         let src = match read_to_string(path + "") {
             Ok(s) => s,
             Err(_) => {
@@ -446,7 +466,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         let lex_tmp = lex_source(src + "")
         let parse_tmp = parse_tokens(lex_tmp.tokens, lex_tmp.diags)
         let deps = load_local_dep_asts(dirname_of(path + ""), &parse_tmp.ast)
-        let res = render_check_json(path, src, deps.as_slice(), deny_unused)
+        let res = render_check_json(path, src, deps.as_slice(), deny_unused, lang_profile)
         print(res.1)
         if !res.0 {
             exit(1)
@@ -455,11 +475,25 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
     }
 
     if cmd == "emit-ir" {
-        if argv.len() < 2 {
-            eprint("usage: veloc emit-ir <file.velo>")
+        let mut lang_profile = "easy"
+        let mut path = ""
+        let mut ai = 1
+        while ai < argv.len() {
+            let arg = argv[ai]
+            if arg == "--profile" && ai + 1 < argv.len() {
+                lang_profile = argv[ai + 1]
+                ai = ai + 2
+            } else if path == "" {
+                path = arg
+                ai = ai + 1
+            } else {
+                ai = ai + 1
+            }
+        }
+        if path == "" {
+            eprint("usage: veloc emit-ir [--profile <easy|pro|systems>] <file.velo>")
             exit(2)
         }
-        let path = argv[1]
         let src = match read_to_string(path + "") {
             Ok(s) => s,
             Err(_) => {
@@ -473,7 +507,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         let mut deps = load_local_dep_asts(dirname_of(path + ""), &parse_tmp.ast)
         let lex2 = lex_source(src + "")
         let parse2 = parse_tokens(lex2.tokens, lex2.diags)
-        let chk = check_ast_with_deps(parse2.ast, parse2.diags, deps.as_slice(), false)
+        let chk = check_ast_with_profile(parse2.ast, parse2.diags, deps.as_slice(), false, lang_profile + "")
         if chk.diags.has_errors() {
             let err_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"emit-ir\",\"file\":" + json_quote(path + "") + ",\"ok\":false,\"diagnostics\":" + chk.diags.to_json_array() + "}"
             print(err_json)
@@ -481,8 +515,8 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         }
         let lex3 = lex_source(src + "")
         let parse3 = parse_tokens(lex3.tokens, lex3.diags)
-        append_std_hash_if_needed(dirname_of(path + ""), &parse3.ast, &mut deps)
-        let ir_res = lower_and_verify_ir_with_deps(parse3.ast, deps.as_slice(), chk.diags)
+        append_std_modules_if_needed(dirname_of(path + ""), &parse3.ast, &mut deps)
+        let ir_res = lower_and_verify_ir_with_profile(parse3.ast, deps.as_slice(), chk.diags, lang_profile)
         print(ir_res.ir.to_json(path, ir_res.verified))
         if !ir_res.verified {
             exit(1)
@@ -493,11 +527,15 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
     if cmd == "build" {
         let mut in_path = ""
         let mut out_path = ""
+        let mut lang_profile = "easy"
         let mut ai = 1
         while ai < argv.len() {
             let arg = argv[ai]
             if arg == "-o" && ai + 1 < argv.len() {
                 out_path = argv[ai + 1]
+                ai = ai + 2
+            } else if arg == "--profile" && ai + 1 < argv.len() {
+                lang_profile = argv[ai + 1]
                 ai = ai + 2
             } else if in_path == "" {
                 in_path = arg
@@ -507,7 +545,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
             }
         }
         if in_path == "" {
-            eprint("usage: veloc build <file.velo> [-o <out.wasm>]")
+            eprint("usage: veloc build [--profile <easy|pro|systems>] <file.velo> [-o <out.wasm>]")
             exit(2)
         }
         if out_path == "" {
@@ -526,7 +564,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         let mut deps = load_local_dep_asts(dirname_of(in_path + ""), &parse_tmp.ast)
         let lex2 = lex_source(src + "")
         let parse2 = parse_tokens(lex2.tokens, lex2.diags)
-        let chk = check_ast_with_deps(parse2.ast, parse2.diags, deps.as_slice(), false)
+        let chk = check_ast_with_profile(parse2.ast, parse2.diags, deps.as_slice(), false, lang_profile + "")
         if chk.diags.has_errors() {
             let err_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"build\",\"file\":" + json_quote(in_path + "") + ",\"output\":" + json_quote(out_path + "") + ",\"ok\":false,\"diagnostics\":" + chk.diags.to_json_array() + "}"
             print(err_json)
@@ -534,8 +572,8 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         }
         let lex3 = lex_source(src + "")
         let parse3 = parse_tokens(lex3.tokens, lex3.diags)
-        append_std_hash_if_needed(dirname_of(in_path + ""), &parse3.ast, &mut deps)
-        let ir_res = lower_and_verify_ir_with_deps(parse3.ast, deps.as_slice(), chk.diags)
+        append_std_modules_if_needed(dirname_of(in_path + ""), &parse3.ast, &mut deps)
+        let ir_res = lower_and_verify_ir_with_profile(parse3.ast, deps.as_slice(), chk.diags, lang_profile)
         if !ir_res.verified {
             let err_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"build\",\"file\":" + json_quote(in_path + "") + ",\"output\":" + json_quote(out_path + "") + ",\"ok\":false,\"ir_verified\":false,\"diagnostics\":" + ir_res.diags.to_json_array() + "}"
             print(err_json)
