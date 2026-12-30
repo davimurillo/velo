@@ -1,0 +1,30 @@
+// Benchmark 2: Exact financial ledger (50,000 transactions) in Rattle (`github.com/anthropics/rattle`).
+// Note: Rattle (`#![dialect(Rust)]`) targets Linux x86-64 AVX2 and uses manual fixed-scale `i128`
+// (scale = 4), whereas financial decimal properties in AnTT live in formal proof libraries rather than
+// built-in currency literals.
+
+#![dialect(Rust)]
+
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+fn run_ledger(n: i64) -> i128 {
+    let mut balance: i128 = 0;
+    let mut unit: i128 = 10;      // 0.10 (scale 2)
+    let tax_rate: i128 = 18;      // 0.18 (scale 2)
+    let mut i: i64 = 1;
+    while i <= n {
+        let gross = unit * 100 + unit * tax_rate;
+        balance += gross;
+        unit += 1;
+        i += 1;
+    }
+    balance
+}
+
+fn main() -> io::Result<ExitCode> {
+    let total = run_ledger(50_000);
+    let line = format!("{}.{:04}\n", total / 10000, total % 10000);
+    io::stdout().write_all(line.as_bytes())?;
+    Ok(ExitCode::SUCCESS)
+}

@@ -77,7 +77,7 @@ fn trim_spaces(s: String) -> String {
     return s.trim()
 }
 
-fn sub_str(s: String, start: Int64, end: Int64) -> String {
+pub fn sub_str(s: String, start: Int64, end: Int64) -> String {
     let raw = s.as_bytes()
     let n = raw.len()
     let lo = if start < 0 { 0 } else { start }
@@ -140,6 +140,12 @@ pub fn norm_type(raw_ty: String) -> String {
     }
     if t == "Bytes" {
         return "Vec<UInt8>"
+    }
+    if t == "&Bytes" {
+        return "&Vec<UInt8>"
+    }
+    if t == "&mut Bytes" {
+        return "&mut Vec<UInt8>"
     }
     if t == "&[UInt8]" {
         return "&[UInt8]"
@@ -671,6 +677,11 @@ impl Checker {
         self.register_sig("Decimal::parse", ["String"], "Result<Decimal, Error>", "")
         self.register_sig("Decimal::from_i64", ["Int64"], "Decimal", "")
         self.register_sig("Int64::parse", ["String"], "Result<Int64, Error>", "")
+        self.register_sig("Int64::try_from_u64", ["UInt64"], "Result<Int64, Error>", "")
+        self.register_sig("Int64::from_u8", ["UInt8"], "Int64", "")
+        self.register_sig("UInt64::try_from_i64", ["Int64"], "Result<UInt64, Error>", "")
+        self.register_sig("UInt8::try_from_i64", ["Int64"], "Result<UInt8, Error>", "")
+        self.register_sig("UInt8::try_from_u64", ["UInt64"], "Result<UInt8, Error>", "")
         self.register_sig("Error::from_code", ["Int64"], "Error", "")
         self.register_sig("Arena::new", ["Int64"], "Result<Arena, Error>", "")
         self.register_sig0("Vec::new", "Vec<<any>>", "")
@@ -1687,7 +1698,16 @@ impl Checker {
                 if base_ty.starts_with("Result<") { return unwrap_result_ok(base_ty) }
                 if base_ty.starts_with("Option<") { return unwrap_option_inner(base_ty) }
             }
-            if mname == "is_ok" || mname == "is_err" || mname == "is_some" || mname == "is_none" || mname == "is_empty" || mname == "contains" || mname == "contains_key" || mname == "starts_with" || mname == "ends_with" || mname == "insert" || mname == "is_cancelled" {
+            if mname == "insert" {
+                if base_ty.starts_with("HashMap<") {
+                    return "Unit"
+                }
+                return "Bool"
+            }
+            if mname == "is_ok" || mname == "is_err" || mname == "is_some" || mname == "is_none" || mname == "is_empty" || mname == "contains" || mname == "contains_key" || mname == "starts_with" || mname == "ends_with" || mname == "is_cancelled" {
+                return "Bool"
+            }
+            if mname == "remove" && base_ty.starts_with("HashSet<") {
                 return "Bool"
             }
             if mname == "len" || mname == "code" || mname == "capacity" || mname == "used" || mname == "remaining" {
@@ -1695,6 +1715,12 @@ impl Checker {
             }
             if mname == "trim" || mname == "to_upper" || mname == "to_lower" {
                 return "String"
+            }
+            if base_ty == "String" && mname == "split" {
+                return "Vec<String>"
+            }
+            if base_ty == "String" && mname == "byte_at" {
+                return "Option<UInt8>"
             }
             if mname == "as_bytes" || mname == "as_slice" {
                 if base_ty == "String" || base_ty == "Vec<UInt8>" || base_ty == "&mut [UInt8]" {
@@ -1707,6 +1733,16 @@ impl Checker {
             if mname == "as_mut_slice" && base_ty.starts_with("Vec<") {
                 return "&mut [" + extract_generic_inner(base_ty, "Vec<") + "]"
             }
+            if (base_ty.starts_with("Vec<") || base_ty.starts_with("&")) && (mname == "pop" || mname == "get") {
+                let elem = if base_ty.starts_with("Vec<") { extract_generic_inner(base_ty + "", "Vec<") } else if base_ty.starts_with("&mut [") { sub_str(base_ty + "", 6, base_ty.as_bytes().len() - 1) } else { sub_str(base_ty + "", 2, base_ty.as_bytes().len() - 1) }
+                return "Option<" + elem + ">"
+            }
+            if mname == "push" || mname == "swap" {
+                return "Unit"
+            }
+            if (mname == "wrapping_add" || mname == "wrapping_sub" || mname == "wrapping_mul" || mname == "rotate_left" || mname == "rotate_right") && is_int_type(base_ty + "") {
+                return base_ty
+            }
             if mname == "wrapping_to_u8" { return "UInt8" }
             if mname == "wrapping_to_u16" { return "UInt16" }
             if mname == "wrapping_to_u32" { return "UInt32" }
@@ -1715,12 +1751,17 @@ impl Checker {
             if mname == "wrapping_to_i16" { return "Int16" }
             if mname == "wrapping_to_i32" { return "Int32" }
             if mname == "wrapping_to_i64" { return "Int64" }
-            if base_ty.starts_with("HashMap<") && (mname == "get" || mname == "remove") {
+            if base_ty.starts_with("HashMap<") && (mname == "get" || mname == "remove" || mname == "keys" || mname == "values") {
                 let inn = extract_generic_inner(base_ty + "", "HashMap<")
                 let parts = split_top_level_comma(inn)
                 if parts.len() >= 2 {
+                    if mname == "keys" { return "Vec<" + parts[0] + ">" }
+                    if mname == "values" { return "Vec<" + parts[1] + ">" }
                     return "Option<" + parts[1] + ">"
                 }
+            }
+            if base_ty.starts_with("HashSet<") && mname == "to_vec" {
+                return "Vec<" + extract_generic_inner(base_ty + "", "HashSet<") + ">"
             }
             if base_ty == "Arena" && mname == "alloc_bytes" {
                 return "Result<&mut [UInt8], Error>"
@@ -1744,8 +1785,25 @@ impl Checker {
 
         if k == EXPR_TUPLE_INDEX {
             let lhs = self.ast.expr_lhs[eid]
+            let idx_txt = self.ast.expr_texts[eid]
             let recv_ty = self.check_expr(lhs, "")
-            let _ = recv_ty
+            let base = deref_ref_type(recv_ty)
+            if base.starts_with("(") && base.ends_with(")") {
+                let nb = base.as_bytes().len()
+                if nb >= 2 {
+                    let parts = split_top_level_comma(sub_str(base, 1, nb - 1))
+                    let mut idx = 0
+                    let ib = idx_txt.as_bytes()
+                    let mut ii = 0
+                    while ii < ib.len() && ib[ii] >= 48u8 && ib[ii] <= 57u8 {
+                        idx = idx * 10 + (Int64::from_u8(ib[ii]) - 48)
+                        ii = ii + 1
+                    }
+                    if idx >= 0 && idx < parts.len() {
+                        return norm_type(parts[idx] + "")
+                    }
+                }
+            }
             return "<unknown>"
         }
 

@@ -144,10 +144,12 @@ pub struct Ast {
     pub closure_param_names: Vec<String>,
     pub closure_param_types: Vec<String>,
 
-    // Match arm pattern bindings linked to arm slot in `arg_exprs`
+    // Match arm pattern bindings & arm pattern tags linked to arm slot in `arg_exprs`
     pub arm_bind_arms: Vec<Int64>,
     pub arm_bind_names: Vec<String>,
     pub arm_bind_ctors: Vec<String>,
+    pub arm_pat_slots: Vec<Int64>,
+    pub arm_pat_tags: Vec<String>,
 
     // Exact base-10 decimal literals captured verbatim (zero Float64)
     pub decimal_literals: Vec<String>,
@@ -199,6 +201,8 @@ impl Ast {
             arm_bind_arms: Vec::<Int64>::new(),
             arm_bind_names: Vec::<String>::new(),
             arm_bind_ctors: Vec::<String>::new(),
+            arm_pat_slots: Vec::<Int64>::new(),
+            arm_pat_tags: Vec::<String>::new(),
             decimal_literals: Vec::<String>::new(),
         }
     }
@@ -315,6 +319,12 @@ impl Ast {
         self.arm_bind_arms.push(arm_slot)
         self.arm_bind_names.push(name)
         self.arm_bind_ctors.push(ctor)
+    }
+
+    /// Records the primary pattern tag for `arm_slot` in `arg_exprs`.
+    pub fn add_arm_pattern(&mut self, arm_slot: Int64, pat_tag: String) -> Unit {
+        self.arm_pat_slots.push(arm_slot)
+        self.arm_pat_tags.push(pat_tag)
     }
 
     /// Registers an expression node with default `extra = -1`.

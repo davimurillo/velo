@@ -1169,9 +1169,12 @@ impl Parser {
         let _ = self.expect(TK_KW_IF)
         let cond = self.parse_expr(0, false)
         let then_blk = self.parse_block()
+        let saved_else = self.pos
+        self.skip_newlines()
         let mut else_kind = ""
         let else_blk = if self.peek_kind() == TK_KW_ELSE {
             let _ = self.bump()
+            self.skip_newlines()
             if self.peek_kind() == TK_KW_IF {
                 else_kind = "else_if"
                 self.parse_if_expr()
@@ -1180,31 +1183,60 @@ impl Parser {
                 self.parse_block()
             }
         } else {
+            self.pos = saved_else
             -1
         }
         return self.ast.add_expr_ext(EXPR_IF, "if", else_kind, cond, then_blk, else_blk, line, col)
     }
 
-    fn parse_pattern(&mut self, ctor_ctx: String) -> Unit {
+    fn parse_pattern(&mut self, ctor_ctx: String) -> String {
         let k = self.peek_kind()
         if k == TK_UNDERSCORE {
             let _ = self.bump()
-            return
+            return "_"
         }
         if k == TK_MINUS {
             let _ = self.bump()
+            let nk = self.peek_kind()
+            let ntxt = self.cur_text()
+            let rad = if nk == TK_INT_LIT { self.ts.radices[self.pos] } else { 10 }
+            let prefixed = if rad == 16 { "0x" + ntxt } else if rad == 2 { "0b" + ntxt } else if rad == 8 { "0o" + ntxt } else { ntxt + "" }
             let _ = self.bump()
-            return
+            if nk == TK_DEC_LIT {
+                return "dec:-" + ntxt
+            }
+            return "lit:-" + prefixed
         }
-        if k == TK_INT_LIT || k == TK_DEC_LIT || k == TK_STR_LIT || k == TK_KW_TRUE || k == TK_KW_FALSE {
+        if k == TK_INT_LIT {
+            let txt = self.cur_text()
+            let rad = self.ts.radices[self.pos]
+            let prefixed = if rad == 16 { "0x" + txt } else if rad == 2 { "0b" + txt } else if rad == 8 { "0o" + txt } else { txt + "" }
             let _ = self.bump()
-            return
+            return "lit:" + prefixed
+        }
+        if k == TK_DEC_LIT {
+            let txt = self.cur_text()
+            let _ = self.bump()
+            return "dec:" + txt
+        }
+        if k == TK_STR_LIT {
+            let txt = self.cur_text()
+            let _ = self.bump()
+            return "str:" + txt
+        }
+        if k == TK_KW_TRUE {
+            let _ = self.bump()
+            return "bool:true"
+        }
+        if k == TK_KW_FALSE {
+            let _ = self.bump()
+            return "bool:false"
         }
         if k == TK_LPAREN {
             let _ = self.bump()
             self.skip_newlines()
             while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
-                self.parse_pattern("")
+                let _ = self.parse_pattern("")
                 self.skip_newlines()
                 if self.peek_kind() == TK_COMMA {
                     let _ = self.bump()
@@ -1214,7 +1246,7 @@ impl Parser {
                 }
             }
             let _ = self.expect(TK_RPAREN)
-            return
+            return "tup"
         }
         let explicit_mut = if k == TK_KW_MUT {
             let _ = self.bump()
@@ -1235,7 +1267,7 @@ impl Parser {
                 let _ = self.bump()
                 self.skip_newlines()
                 while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
-                    self.parse_pattern(full + "")
+                    let _ = self.parse_pattern(full + "")
                     self.skip_newlines()
                     if self.peek_kind() == TK_COMMA {
                         let _ = self.bump()
@@ -1245,18 +1277,20 @@ impl Parser {
                     }
                 }
                 let _ = self.expect(TK_RPAREN)
-                return
+                return "ctor:" + full
             }
             // Record binding if lower-case variable pattern or inside `Ok(x)`/`Some(x)` payload
             let raw_b = full.as_bytes()
             if !has_path && raw_b.len() > 0 && (explicit_mut || (raw_b[0] >= 97u8 && raw_b[0] <= 122u8) || ctor_ctx != "") {
-                self.pat_names.push(full)
+                self.pat_names.push(full + "")
                 self.pat_ctors.push(ctor_ctx + "")
+                return "var:" + full
             }
-            return
+            return "ctor:" + full
         }
         self.err_here("E0103", "expected match pattern, found `" + token_kind_name(k) + "`")
         let _ = self.bump()
+        return "_"
     }
 
     fn parse_match_expr(&mut self) -> Int64 {
@@ -1268,12 +1302,13 @@ impl Parser {
         let mut arm_bind_offsets = Vec::<Int64>::new()
         let mut all_bind_names = Vec::<String>::new()
         let mut all_bind_ctors = Vec::<String>::new()
+        let mut all_pat_tags = Vec::<String>::new()
         if self.expect(TK_LBRACE) {
             self.skip_separators()
             while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
                 let before = self.pos
                 let pat_start = self.pat_names.len()
-                self.parse_pattern("")
+                let pat_tag = self.parse_pattern("")
                 let _ = self.expect(TK_FAT_ARROW)
                 self.skip_newlines()
                 let encoded = if self.peek_kind() == TK_LBRACE {
@@ -1289,6 +1324,7 @@ impl Parser {
                     all_bind_ctors.push(self.pat_ctors[bi])
                     bi = bi + 1
                 }
+                all_pat_tags.push(pat_tag)
                 body_ids.push(encoded)
                 self.skip_newlines()
                 if self.peek_kind() == TK_COMMA {
@@ -1308,6 +1344,12 @@ impl Parser {
         while k < kn {
             self.ast.add_arm_binding(arm_start + arm_bind_offsets[k], all_bind_names[k], all_bind_ctors[k])
             k = k + 1
+        }
+        let mut pi = 0
+        let pn = all_pat_tags.len()
+        while pi < pn {
+            self.ast.add_arm_pattern(arm_start + pi, all_pat_tags[pi])
+            pi = pi + 1
         }
         return self.ast.add_expr_ext(EXPR_MATCH, "match", "", scrutinee, body_ids.len(), arm_start, line, col)
     }
@@ -1429,8 +1471,9 @@ impl Parser {
         if k == TK_INT_LIT {
             let txt = self.cur_text()
             let suf = self.ts.suffixes[self.pos]
+            let radix = self.ts.radices[self.pos]
             let _ = self.bump()
-            return self.ast.add_expr(EXPR_INT, txt, suf, -1, -1, line, col)
+            return self.ast.add_expr(EXPR_INT, txt, suf, radix, -1, line, col)
         }
 
         if k == TK_DEC_LIT {
@@ -1570,6 +1613,7 @@ impl Parser {
                 let _ = self.bump()
                 self.skip_newlines()
                 let mut f_exprs = Vec::<Int64>::new()
+                let mut f_names_csv = ""
                 while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
                     let fl = self.cur_line()
                     let fc = self.cur_col()
@@ -1579,8 +1623,12 @@ impl Parser {
                         self.skip_newlines()
                         self.parse_expr(0, true)
                     } else {
-                        self.ast.add_expr(EXPR_IDENT, fnm, "", -1, -1, fl, fc)
+                        self.ast.add_expr(EXPR_IDENT, fnm + "", "", -1, -1, fl, fc)
                     }
+                    if f_names_csv != "" {
+                        f_names_csv = f_names_csv + ","
+                    }
+                    f_names_csv = f_names_csv + fnm
                     f_exprs.push(fval)
                     self.skip_newlines()
                     if self.peek_kind() == TK_COMMA {
@@ -1592,7 +1640,7 @@ impl Parser {
                 }
                 let _ = self.expect(TK_RBRACE)
                 let start = self.ast.push_arg_exprs(f_exprs.as_slice())
-                return self.ast.add_expr_ext(EXPR_STRUCT_LIT, path, "", f_exprs.len(), f_exprs.len(), start, line, col)
+                return self.ast.add_expr_ext(EXPR_STRUCT_LIT, path, f_names_csv, f_exprs.len(), f_exprs.len(), start, line, col)
             }
             if is_path {
                 return self.ast.add_expr(EXPR_PATH, path, "", -1, -1, line, col)
