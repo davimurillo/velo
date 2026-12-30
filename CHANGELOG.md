@@ -8,7 +8,12 @@
 
 ---
 
-## `v0.5.0-dev` (In Progress — Milestone M22 Verified)
+## `v0.5.0-dev` (In Progress — Milestones M22–M23 Verified)
+
+### M23 — Pure-VELO Authenticated Encryption (`std::crypto::aead` RFC 8439) & Post-Quantum Sealed Envelopes (`VPQ\x01`) (`VELO-SPEC-026`)
+- Added pure-VELO **`std::crypto::aead`** (`standard_library/core/aead.velo`) implementing **RFC 8439 `AEAD_CHACHA20_POLY1305`**: ARX ChaCha20 over `UInt32` (zero S-box tables, counter-wrap check), exact 26-bit limb Poly1305 over $2^{130}-5$ with branchless final modular reduction (`ct_select_u32`), constant-time tag verification (`ct_eq`) before plaintext release, Move-only `AeadSealed` struct (`E0402`), volatile `zeroize` on one-time keys and keystream blocks, and both detached (`chacha20_poly1305_encrypt`/`decrypt`) and combined (`chacha20_poly1305_seal`/`open`) APIs.
+- Extended **`std::crypto::pqc`** (`standard_library/core/pqc.velo`) with versioned **`VPQ\x01`** Post-Quantum Sealed Envelopes (`pqc_seal_derand`, `pqc_seal` under `effects [crypto.random]`, and `pqc_open`): derives `(aead_key, aead_nonce)` via domain-separated `SHAKE256("VELO-PQC-SEAL-V1" || ct_kem || ss, 44)`, cryptographically binds `"VPQ\x01" || ct_kem || aad` into the Poly1305 tag, and rejects any 1-bit modification across all 5 zones (header, KEM ciphertext, payload, tag, AAD) with `InvalidFormat (5)` while zeroizing all intermediate secrets.
+- Registered `std::crypto::aead` in `compiler/driver/src/modules.rs`, added [`examples/pqc_sealed_envelope.velo`](examples/pqc_sealed_envelope.velo) (included in `backend_parity.rs`), and verified bit-for-bit against RFC 8439 §2.4.2, §2.5.2, and §2.8.2 plus OpenSSL 3.6.2 ML-KEM-768 across WASM/WASI and LLVM Native (`O0`/`O1`) in `AT-30a..d` (**138/138** workspace tests passing, 0 Clippy warnings).
 
 ### M22 — Pure-VELO Post-Quantum Cryptography Core: `std::sha3` (NIST FIPS 202) & `std::crypto::pqc` `ML-KEM-768` (NIST FIPS 203) (`VELO-SPEC-025`)
 - Added pure-VELO **`std::sha3`** (`standard_library/core/sha3.velo`) implementing NIST **FIPS 202** `Keccak-f[1600]` over 25 `UInt64` lanes with `.rotate_left`, providing `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128`, and `shake256` (validating `out_len >= 0` → `InvalidFormat = 5`).

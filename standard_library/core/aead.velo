@@ -1,0 +1,436 @@
+/// VELO Standard Library — `std::crypto::aead` (`VELO-SPEC-026`, M23)
+///
+/// Pure-VELO RFC 8439 `AEAD_CHACHA20_POLY1305` authenticated encryption engine:
+/// - ChaCha20 ARX stream cipher over `UInt32` (zero S-box lookup tables)
+/// - Poly1305 MAC over F_{2^130 - 5} using exact 26-bit limbs in `UInt64`
+/// - Constant-time tag verification (`std::crypto::ct_eq`), branchless final
+///   reduction (`std::crypto::ct_select_u32`), and volatile `zeroize` on secrets.
+
+import std::crypto { zeroize, ct_eq, ct_select_u32 }
+
+/// Non-`Copy` detached AEAD output (Move semantics prevent accidental buffer duplication).
+pub struct AeadSealed {
+    pub ciphertext: Bytes,
+    pub tag: Bytes,
+}
+
+fn load_le_u32(src: &[UInt8], off: Int64) -> UInt32 {
+    let b0 = UInt32::from_u8(src[off])
+    let b1 = UInt32::from_u8(src[off + 1]) << 8
+    let b2 = UInt32::from_u8(src[off + 2]) << 16
+    let b3 = UInt32::from_u8(src[off + 3]) << 24
+    return b0 | b1 | b2 | b3
+}
+
+fn push_le_u32(out: &mut Bytes, word: UInt32) -> Unit {
+    out.push(word.wrapping_to_u8())
+    out.push((word >> 8).wrapping_to_u8())
+    out.push((word >> 16).wrapping_to_u8())
+    out.push((word >> 24).wrapping_to_u8())
+}
+
+fn push_le_u64(out: &mut Bytes, word: UInt64) -> Unit {
+    out.push(word.wrapping_to_u8())
+    out.push((word >> 8).wrapping_to_u8())
+    out.push((word >> 16).wrapping_to_u8())
+    out.push((word >> 24).wrapping_to_u8())
+    out.push((word >> 32).wrapping_to_u8())
+    out.push((word >> 40).wrapping_to_u8())
+    out.push((word >> 48).wrapping_to_u8())
+    out.push((word >> 56).wrapping_to_u8())
+}
+
+fn quarter_round(w: &mut [UInt32], a: Int64, b: Int64, c: Int64, d: Int64) -> Unit {
+    let wa = w[a].wrapping_add(w[b])
+    let wd = (w[d] ^ wa).rotate_left(16u32)
+    let wc = w[c].wrapping_add(wd)
+    let wb = (w[b] ^ wc).rotate_left(12u32)
+    let wa2 = wa.wrapping_add(wb)
+    let wd2 = (wd ^ wa2).rotate_left(8u32)
+    let wc2 = wc.wrapping_add(wd2)
+    let wb2 = (wb ^ wc2).rotate_left(7u32)
+    w[a] = wa2
+    w[b] = wb2
+    w[c] = wc2
+    w[d] = wd2
+}
+
+fn chacha20_block(key: &[UInt8], counter: UInt32, nonce: &[UInt8]) -> Bytes {
+    let st: Vec<UInt32> = [
+    0x61707865u32,
+    0x3320646eu32,
+    0x79622d32u32,
+    0x6b206574u32,
+    load_le_u32(key, 0),
+    load_le_u32(key, 4),
+    load_le_u32(key, 8),
+    load_le_u32(key, 12),
+    load_le_u32(key, 16),
+    load_le_u32(key, 20),
+    load_le_u32(key, 24),
+    load_le_u32(key, 28),
+    counter,
+    load_le_u32(nonce, 0),
+    load_le_u32(nonce, 4),
+    load_le_u32(nonce, 8),
+    ]
+
+    let mut w = Vec::<UInt32>::new()
+    let mut i = 0
+    while i < 16 {
+        w.push(st[i])
+        i = i + 1
+    }
+
+    let mut round = 0
+    while round < 10 {
+        // Column rounds
+        quarter_round(w.as_mut_slice(), 0, 4, 8, 12)
+        quarter_round(w.as_mut_slice(), 1, 5, 9, 13)
+        quarter_round(w.as_mut_slice(), 2, 6, 10, 14)
+        quarter_round(w.as_mut_slice(), 3, 7, 11, 15)
+        // Diagonal rounds
+        quarter_round(w.as_mut_slice(), 0, 5, 10, 15)
+        quarter_round(w.as_mut_slice(), 1, 6, 11, 12)
+        quarter_round(w.as_mut_slice(), 2, 7, 8, 13)
+        quarter_round(w.as_mut_slice(), 3, 4, 9, 14)
+        round = round + 1
+    }
+
+    let mut out = Bytes::new()
+    let mut j = 0
+    while j < 16 {
+        push_le_u32(&mut out, w[j].wrapping_add(st[j]))
+        j = j + 1
+    }
+    return out
+}
+
+/// Applies the RFC 8439 §2.4 ChaCha20 keystream XOR to `input` starting at `counter`.
+/// Requires `key.len() == 32`, `nonce.len() == 12`, and non-wrapping 32-bit block counter.
+pub fn chacha20_xor(key: &[UInt8], counter: UInt32, nonce: &[UInt8], input: &[UInt8]) -> Result<Bytes, Error> {
+    if key.len() != 32 || nonce.len() != 12 {
+        return Err(Error::from_code(5))
+    }
+    let n = input.len()
+    if n == 0 {
+        return Ok(Bytes::new())
+    }
+    let blocks = (n + 63) / 64
+    let end_cnt = UInt64::from_u32(counter) + UInt64::try_from_i64(blocks).unwrap()
+    if end_cnt > 0x100000000u64 {
+        return Err(Error::from_code(5))
+    }
+
+    let mut out = Bytes::new()
+    let mut blk_cnt = counter
+    let mut off = 0
+    while off < n {
+        let mut ks = chacha20_block(key, blk_cnt, nonce)
+        blk_cnt = blk_cnt.wrapping_add(1u32)
+        let mut i = 0
+        while i < 64 && off + i < n {
+            out.push(input[off + i] ^ ks[i])
+            i = i + 1
+        }
+        zeroize(ks.as_mut_slice())
+        off = off + 64
+    }
+    return Ok(out)
+}
+
+/// Computes the exact 16-byte RFC 8439 §2.5 Poly1305 authenticator using branchless
+/// 26-bit limbs in `UInt64` (zero overflow, constant-time final modular reduction).
+/// Requires `one_time_key.len() == 32`; otherwise returns `Err(InvalidFormat = 5)`.
+pub fn poly1305_mac(one_time_key: &[UInt8], message: &[UInt8]) -> Result<Bytes, Error> {
+    if one_time_key.len() != 32 {
+        return Err(Error::from_code(5))
+    }
+
+    let t0 = UInt64::from_u32(load_le_u32(one_time_key, 0))
+    let t1 = UInt64::from_u32(load_le_u32(one_time_key, 4))
+    let t2 = UInt64::from_u32(load_le_u32(one_time_key, 8))
+    let t3 = UInt64::from_u32(load_le_u32(one_time_key, 12))
+
+    // Clamp r into five 26-bit limbs
+    let r0 = t0 & 0x3FFFFFFu64
+    let r1 = ((t0 >> 26) | (t1 << 6)) & 0x3FFFF03u64
+    let r2 = ((t1 >> 20) | (t2 << 12)) & 0x3FFC0FFu64
+    let r3 = ((t2 >> 14) | (t3 << 18)) & 0x3F03FFFu64
+    let r4 = (t3 >> 8) & 0x00FFFFFu64
+
+    let s1 = r1 * 5u64
+    let s2 = r2 * 5u64
+    let s3 = r3 * 5u64
+    let s4 = r4 * 5u64
+
+    let mut h0 = 0u64
+    let mut h1 = 0u64
+    let mut h2 = 0u64
+    let mut h3 = 0u64
+    let mut h4 = 0u64
+
+    let mut blk: Bytes = [
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    ]
+    let mut off = 0
+    while off < message.len() {
+        let rem = message.len() - off
+        let full = rem >= 16
+        let take = if full { 16 } else { rem }
+        let mut bi = 0
+        while bi < 16 {
+            blk[bi] = 0u8
+            bi = bi + 1
+        }
+        let mut ci = 0
+        while ci < take {
+            blk[ci] = message[off + ci]
+            ci = ci + 1
+        }
+        if !full {
+            blk[take] = 1u8
+        }
+
+        let b0 = UInt64::from_u32(load_le_u32(blk.as_slice(), 0))
+        let b1 = UInt64::from_u32(load_le_u32(blk.as_slice(), 4))
+        let b2 = UInt64::from_u32(load_le_u32(blk.as_slice(), 8))
+        let b3 = UInt64::from_u32(load_le_u32(blk.as_slice(), 12))
+        let hibit = if full { 1u64 << 24 } else { 0u64 }
+
+        h0 = h0 + (b0 & 0x3FFFFFFu64)
+        h1 = h1 + (((b0 >> 26) | (b1 << 6)) & 0x3FFFFFFu64)
+        h2 = h2 + (((b1 >> 20) | (b2 << 12)) & 0x3FFFFFFu64)
+        h3 = h3 + (((b2 >> 14) | (b3 << 18)) & 0x3FFFFFFu64)
+        h4 = h4 + ((b3 >> 8) | hibit)
+
+        let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+        let d1_init = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+        let d2_init = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+        let d3_init = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+        let d4_init = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+
+        let c0 = d0 >> 26
+        h0 = d0 & 0x3FFFFFFu64
+        let d1 = d1_init + c0
+        let c1 = d1 >> 26
+        h1 = d1 & 0x3FFFFFFu64
+        let d2 = d2_init + c1
+        let c2 = d2 >> 26
+        h2 = d2 & 0x3FFFFFFu64
+        let d3 = d3_init + c2
+        let c3 = d3 >> 26
+        h3 = d3 & 0x3FFFFFFu64
+        let d4 = d4_init + c3
+        let c4 = d4 >> 26
+        h4 = d4 & 0x3FFFFFFu64
+        h0 = h0 + c4 * 5u64
+        let c5 = h0 >> 26
+        h0 = h0 & 0x3FFFFFFu64
+        h1 = h1 + c5
+
+        off = off + 16
+    }
+    zeroize(blk.as_mut_slice())
+
+    // Final carry propagation
+    let fc1 = h1 >> 26
+    h1 = h1 & 0x3FFFFFFu64
+    h2 = h2 + fc1
+    let fc2 = h2 >> 26
+    h2 = h2 & 0x3FFFFFFu64
+    h3 = h3 + fc2
+    let fc3 = h3 >> 26
+    h3 = h3 & 0x3FFFFFFu64
+    h4 = h4 + fc3
+    let fc4 = h4 >> 26
+    h4 = h4 & 0x3FFFFFFu64
+    h0 = h0 + fc4 * 5u64
+    let fc5 = h0 >> 26
+    h0 = h0 & 0x3FFFFFFu64
+    h1 = h1 + fc5
+
+    // Constant-time conditional subtraction of p = 2^130 - 5
+    let g0_raw = h0 + 5u64
+    let gc0 = g0_raw >> 26
+    let g0 = g0_raw & 0x3FFFFFFu64
+    let g1_raw = h1 + gc0
+    let gc1 = g1_raw >> 26
+    let g1 = g1_raw & 0x3FFFFFFu64
+    let g2_raw = h2 + gc1
+    let gc2 = g2_raw >> 26
+    let g2 = g2_raw & 0x3FFFFFFu64
+    let g3_raw = h3 + gc2
+    let gc3 = g3_raw >> 26
+    let g3 = g3_raw & 0x3FFFFFFu64
+    let g4 = h4.wrapping_add(gc3).wrapping_sub(1u64 << 26)
+
+    // Bit 63 == 0 iff h >= 2^130 - 5 (no underflow)
+    let use_g = (g4 >> 63) == 0u64
+    h0 = UInt64::from_u32(ct_select_u32(use_g, g0.wrapping_to_u32(), h0.wrapping_to_u32()))
+    h1 = UInt64::from_u32(ct_select_u32(use_g, g1.wrapping_to_u32(), h1.wrapping_to_u32()))
+    h2 = UInt64::from_u32(ct_select_u32(use_g, g2.wrapping_to_u32(), h2.wrapping_to_u32()))
+    h3 = UInt64::from_u32(ct_select_u32(use_g, g3.wrapping_to_u32(), h3.wrapping_to_u32()))
+    h4 = UInt64::from_u32(ct_select_u32(use_g, (g4 & 0x3FFFFFFu64).wrapping_to_u32(), h4.wrapping_to_u32()))
+
+    // Reassemble 128-bit integer and add pad s = one_time_key[16..32] mod 2^128
+    let f0 = (h0 | (h1 << 26)) & 0xFFFFFFFFu64
+    let f1 = ((h1 >> 6) | (h2 << 20)) & 0xFFFFFFFFu64
+    let f2 = ((h2 >> 12) | (h3 << 14)) & 0xFFFFFFFFu64
+    let f3 = ((h3 >> 18) | (h4 << 8)) & 0xFFFFFFFFu64
+
+    let s_w0 = UInt64::from_u32(load_le_u32(one_time_key, 16))
+    let s_w1 = UInt64::from_u32(load_le_u32(one_time_key, 20))
+    let s_w2 = UInt64::from_u32(load_le_u32(one_time_key, 24))
+    let s_w3 = UInt64::from_u32(load_le_u32(one_time_key, 28))
+
+    let a0 = f0 + s_w0
+    let w0 = a0.wrapping_to_u32()
+    let a1 = (a0 >> 32) + f1 + s_w1
+    let w1 = a1.wrapping_to_u32()
+    let a2 = (a1 >> 32) + f2 + s_w2
+    let w2 = a2.wrapping_to_u32()
+    let a3 = (a2 >> 32) + f3 + s_w3
+    let w3 = a3.wrapping_to_u32()
+
+    let mut tag = Bytes::new()
+    push_le_u32(&mut tag, w0)
+    push_le_u32(&mut tag, w1)
+    push_le_u32(&mut tag, w2)
+    push_le_u32(&mut tag, w3)
+    return Ok(tag)
+}
+
+fn push_pad16(out: &mut Bytes, len: Int64) -> Unit {
+    let rem = len % 16
+    if rem != 0 {
+        let mut p = 16 - rem
+        while p > 0 {
+            out.push(0u8)
+            p = p - 1
+        }
+    }
+}
+
+fn compute_aead_tag(key: &[UInt8], nonce: &[UInt8], aad: &[UInt8], ciphertext: &[UInt8]) -> Result<Bytes, Error> {
+    let mut blk0 = chacha20_block(key, 0u32, nonce)
+    let mut otk = Bytes::new()
+    let mut i = 0
+    while i < 32 {
+        otk.push(blk0[i])
+        i = i + 1
+    }
+    zeroize(blk0.as_mut_slice())
+
+    let mut mac_data = Bytes::new()
+    let mut ai = 0
+    while ai < aad.len() {
+        mac_data.push(aad[ai])
+        ai = ai + 1
+    }
+    push_pad16(&mut mac_data, aad.len())
+
+    let mut ci = 0
+    while ci < ciphertext.len() {
+        mac_data.push(ciphertext[ci])
+        ci = ci + 1
+    }
+    push_pad16(&mut mac_data, ciphertext.len())
+
+    push_le_u64(&mut mac_data, UInt64::try_from_i64(aad.len()).unwrap())
+    push_le_u64(&mut mac_data, UInt64::try_from_i64(ciphertext.len()).unwrap())
+
+    let tag_res = poly1305_mac(otk.as_slice(), mac_data.as_slice())
+    zeroize(otk.as_mut_slice())
+    zeroize(mac_data.as_mut_slice())
+    return tag_res
+}
+
+/// Encrypts and authenticates `plaintext` with `aad` under RFC 8439 `AEAD_CHACHA20_POLY1305`.
+/// Requires `key.len() == 32` and `nonce.len() == 12`; returns detached `(ciphertext, tag)`.
+pub fn chacha20_poly1305_encrypt(
+key: &[UInt8],
+nonce: &[UInt8],
+plaintext: &[UInt8],
+aad: &[UInt8],
+) -> Result<AeadSealed, Error> {
+    if key.len() != 32 || nonce.len() != 12 {
+        return Err(Error::from_code(5))
+    }
+    let ciphertext = chacha20_xor(key, 1u32, nonce, plaintext)?
+    let tag = compute_aead_tag(key, nonce, aad, ciphertext.as_slice())?
+    return Ok(AeadSealed {
+        ciphertext: ciphertext,
+        tag: tag,
+    })
+}
+
+/// Verifies `tag` in constant time (`ct_eq`) before decrypting `ciphertext` under RFC 8439.
+/// Never releases unauthenticated plaintext; returns `Err(InvalidFormat = 5)` on any mismatch.
+pub fn chacha20_poly1305_decrypt(
+key: &[UInt8],
+nonce: &[UInt8],
+ciphertext: &[UInt8],
+tag: &[UInt8],
+aad: &[UInt8],
+) -> Result<Bytes, Error> {
+    if key.len() != 32 || nonce.len() != 12 || tag.len() != 16 {
+        return Err(Error::from_code(5))
+    }
+    let mut expected_tag = compute_aead_tag(key, nonce, aad, ciphertext)?
+    let ok = ct_eq(expected_tag.as_slice(), tag)
+    zeroize(expected_tag.as_mut_slice())
+    if !ok {
+        return Err(Error::from_code(5))
+    }
+    return chacha20_xor(key, 1u32, nonce, ciphertext)
+}
+
+/// Convenience RFC 8439 seal returning combined `ciphertext || tag` (`plaintext.len() + 16` bytes).
+pub fn chacha20_poly1305_seal(
+key: &[UInt8],
+nonce: &[UInt8],
+plaintext: &[UInt8],
+aad: &[UInt8],
+) -> Result<Bytes, Error> {
+    let sealed = chacha20_poly1305_encrypt(key, nonce, plaintext, aad)?
+    let mut out = Bytes::new()
+    let mut i = 0
+    while i < sealed.ciphertext.len() {
+        out.push(sealed.ciphertext[i])
+        i = i + 1
+    }
+    let mut j = 0
+    while j < sealed.tag.len() {
+        out.push(sealed.tag[j])
+        j = j + 1
+    }
+    return Ok(out)
+}
+
+/// Convenience RFC 8439 open verifying and decrypting a combined `ciphertext || tag` buffer.
+pub fn chacha20_poly1305_open(
+key: &[UInt8],
+nonce: &[UInt8],
+sealed: &[UInt8],
+aad: &[UInt8],
+) -> Result<Bytes, Error> {
+    if key.len() != 32 || nonce.len() != 12 || sealed.len() < 16 {
+        return Err(Error::from_code(5))
+    }
+    let ct_len = sealed.len() - 16
+    let mut ct = Bytes::new()
+    let mut i = 0
+    while i < ct_len {
+        ct.push(sealed[i])
+        i = i + 1
+    }
+    let mut tag = Bytes::new()
+    let mut j = 0
+    while j < 16 {
+        tag.push(sealed[ct_len + j])
+        j = j + 1
+    }
+    return chacha20_poly1305_decrypt(key, nonce, ct.as_slice(), tag.as_slice(), aad)
+}

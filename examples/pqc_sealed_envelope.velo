@@ -1,0 +1,99 @@
+// VELO M23 Reference Example (`VELO-SPEC-026`):
+// End-to-End Post-Quantum Authenticated Encryption in 100% Pure VELO:
+// - `std::crypto::aead`: RFC 8439 ChaCha20-Poly1305 (official §2.8.2 Sunscreen KAT)
+// - `std::crypto::pqc`: `VPQ\x01` Sealed Envelope (`ML-KEM-768` + `SHAKE256` KDF + `ChaCha20-Poly1305`)
+//   cross-verified bit-for-bit against OpenSSL 3.6.2 ML-KEM-768 + RFC 8439, plus live CSPRNG seal/open.
+
+import std::hash { bytes_to_hex, sha256_bytes }
+import std::crypto { zeroize }
+import std::crypto::aead { chacha20_poly1305_encrypt, chacha20_poly1305_decrypt }
+import std::crypto::pqc {
+    ml_kem_768_keygen_derand,
+    ml_kem_768_keygen,
+    pqc_seal_derand,
+    pqc_seal,
+    pqc_open,
+}
+
+fn seq_bytes(start: Int64, len: Int64) -> Bytes {
+    let mut out = Bytes::new()
+    let mut i = 0
+    while i < len {
+        out.push(UInt8::try_from_i64(start + i).unwrap())
+        i = i + 1
+    }
+    return out
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
+    // 1. Official RFC 8439 §2.8.2 AEAD_CHACHA20_POLY1305 Sunscreen KAT
+    let key = seq_bytes(0x80, 32)
+    let nonce: Bytes = [
+    0x07u8, 0x00u8, 0x00u8, 0x00u8,
+    0x40u8, 0x41u8, 0x42u8, 0x43u8,
+    0x44u8, 0x45u8, 0x46u8, 0x47u8,
+    ]
+    let aad: Bytes = [
+    0x50u8, 0x51u8, 0x52u8, 0x53u8,
+    0xc0u8, 0xc1u8, 0xc2u8, 0xc3u8,
+    0xc4u8, 0xc5u8, 0xc6u8, 0xc7u8,
+    ]
+    let pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".as_bytes()
+    let sealed = chacha20_poly1305_encrypt(key.as_slice(), nonce.as_slice(), pt.as_slice(), aad.as_slice())?
+    assert(bytes_to_hex(sealed.tag.as_slice()) == "1ae10b594f09e26a7e902ecbd0600691")
+    let opened = chacha20_poly1305_decrypt(
+    key.as_slice(),
+    nonce.as_slice(),
+    sealed.ciphertext.as_slice(),
+    sealed.tag.as_slice(),
+    aad.as_slice(),
+    )?
+    let recovered = String::from_utf8(opened)?
+    assert(recovered == "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+    print(bytes_to_hex(sealed.tag.as_slice()))
+
+    // 2. Deterministic Post-Quantum Sealed Envelope (`VPQ\x01`, bit-exact with OpenSSL 3.6.2)
+    let d = seq_bytes(0, 32)
+    let z = seq_bytes(32, 32)
+    let m = seq_bytes(64, 32)
+    let kp = ml_kem_768_keygen_derand(d.as_slice(), z.as_slice())?
+    let payload = "TRANSFER|USD|12500.75|ACC-9001".as_bytes()
+    let tx_aad = "tx-2026-0001".as_bytes()
+
+    let envelope = pqc_seal_derand(kp.ek.as_slice(), payload.as_slice(), tx_aad.as_slice(), m.as_slice())?
+    assert(envelope.len() == 1138)
+    let env_sha = sha256_bytes(envelope.as_slice())
+    assert(bytes_to_hex(env_sha.as_slice()) == "8f168641e5e0b16e3335a5d0ae526195e8632d012c161245cd9284b2cdfd7150")
+
+    let plain_bytes = pqc_open(kp.dk.as_slice(), envelope.as_slice(), tx_aad.as_slice())?
+    let plain_text = String::from_utf8(plain_bytes)?
+    assert(plain_text == "TRANSFER|USD|12500.75|ACC-9001")
+    print(plain_text)
+
+    // Wrong AAD must be rejected with InvalidFormat (5)
+    let wrong_aad = "tx-2026-9999".as_bytes()
+    let bad_code = match pqc_open(kp.dk.as_slice(), envelope.as_slice(), wrong_aad.as_slice()) {
+        Ok(_) => 0,
+        Err(e) => e.code(),
+    }
+    assert(bad_code == 5)
+
+    // 3. Live OS/WASI CSPRNG post-quantum seal/open (requires `--allow-random`)
+    match ml_kem_768_keygen() {
+        Ok(live_kp) => {
+            let mut kp_mut = live_kp
+            let live_env = pqc_seal(kp_mut.ek.as_slice(), payload.as_slice(), tx_aad.as_slice())?
+            let live_pt = pqc_open(kp_mut.dk.as_slice(), live_env.as_slice(), tx_aad.as_slice())?
+            let live_str = String::from_utf8(live_pt)?
+            assert(live_str == "TRANSFER|USD|12500.75|ACC-9001")
+            zeroize(kp_mut.dk.as_mut_slice())
+            print("live_pqc_seal_ok")
+        }
+        Err(err) => {
+            assert(err.code() == 14)
+            print("csprng_default_deny_ok")
+        }
+    }
+
+    return Ok(())
+}

@@ -104,6 +104,10 @@ path = "integration/self_hosting_readiness_acceptance.rs"
 name = "pqc_sha3_ml_kem_acceptance"
 path = "integration/pqc_sha3_ml_kem_acceptance.rs"
 
+[[test]]
+name = "aead_pqc_envelope_acceptance"
+path = "integration/aead_pqc_envelope_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

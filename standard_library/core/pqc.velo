@@ -1,14 +1,17 @@
-/// VELO Standard Library — `std::crypto::pqc` (`VELO-SPEC-025`, M22)
+/// VELO Standard Library — `std::crypto::pqc` (`VELO-SPEC-025`, `VELO-SPEC-026`, M22–M23)
 ///
 /// Pure-VELO NIST FIPS 203 `ML-KEM-768` post-quantum Key Encapsulation Mechanism
-/// ($n = 256, q = 3329, k = 3, \eta_1 = 2, \eta_2 = 2, d_u = 10, d_v = 4$).
+/// ($n = 256, q = 3329, k = 3, \eta_1 = 2, \eta_2 = 2, d_u = 10, d_v = 4$) and
+/// Post-Quantum Authenticated Sealed Envelopes (`VPQ\x01`: ML-KEM-768 + SHAKE256 + ChaCha20-Poly1305).
 ///
-/// Built directly on `std::sha3` (FIPS 202) and `std::crypto` (OS/WASI CSPRNG,
-/// volatile `zeroize`, constant-time `ct_eq`, `ct_select_u8`, `ct_select_i16`).
+/// Built directly on `std::sha3` (FIPS 202), `std::crypto` (OS/WASI CSPRNG,
+/// volatile `zeroize`, constant-time `ct_eq`, `ct_select_u8`, `ct_select_i16`),
+/// and `std::crypto::aead` (RFC 8439 ChaCha20-Poly1305).
 /// All modular reductions and compressions are branchless and division-free.
 
 import std::sha3 { sha3_256, sha3_512, shake128, shake256 }
 import std::crypto { random_bytes, zeroize, ct_eq, ct_select_u8, ct_select_i16 }
+import std::crypto::aead { chacha20_poly1305_seal, chacha20_poly1305_open }
 
 /// Non-`Copy` ML-KEM-768 key pair (Move semantics prevent accidental secret cloning).
 /// - `ek`: 1,184-byte encapsulation (public) key.
@@ -649,4 +652,117 @@ pub fn ml_kem_768_encaps(ek: &[UInt8]) -> Result<MlKem768Encap, Error> effects [
     let res = ml_kem_768_encaps_derand(ek, m.as_slice())
     zeroize(m.as_mut_slice())
     return res
+}
+
+// =============================================================================
+// 7. Post-Quantum Hybrid Sealed Envelopes (`VPQ\x01`: ML-KEM-768 + ChaCha20-Poly1305)
+// =============================================================================
+
+fn push_vpq_header(dst: &mut Bytes) -> Unit {
+    // "VPQ\x01"
+    dst.push(0x56u8)
+    dst.push(0x50u8)
+    dst.push(0x51u8)
+    dst.push(0x01u8)
+}
+
+fn derive_seal_key_nonce(ct_kem: &[UInt8], ss: &[UInt8]) -> Result<Bytes, Error> {
+    let domain = "VELO-PQC-SEAL-V1".as_bytes()
+    let mut kdf_in = Bytes::new()
+    append_bytes(&mut kdf_in, domain.as_slice(), 0, domain.len())
+    append_bytes(&mut kdf_in, ct_kem, 0, ct_kem.len())
+    append_bytes(&mut kdf_in, ss, 0, ss.len())
+    let kn_res = shake256(kdf_in.as_slice(), 44)
+    zeroize(kdf_in.as_mut_slice())
+    return kn_res
+}
+
+fn build_bound_aad(ct_kem: &[UInt8], aad: &[UInt8]) -> Bytes {
+    let mut bound = Bytes::new()
+    push_vpq_header(&mut bound)
+    append_bytes(&mut bound, ct_kem, 0, ct_kem.len())
+    append_bytes(&mut bound, aad, 0, aad.len())
+    return bound
+}
+
+/// Deterministic post-quantum authenticated encryption (`VPQ\x01`, auditable with KAT vectors).
+/// Produces `"VPQ\x01" || ct_kem (1088 B) || aead_ct (N B) || tag (16 B)` (`1108 + N` bytes).
+pub fn pqc_seal_derand(
+ek: &[UInt8],
+plaintext: &[UInt8],
+aad: &[UInt8],
+m: &[UInt8],
+) -> Result<Bytes, Error> {
+    let mut enc = ml_kem_768_encaps_derand(ek, m)?
+    let kn_res = derive_seal_key_nonce(enc.ciphertext.as_slice(), enc.shared_secret.as_slice())
+    zeroize(enc.shared_secret.as_mut_slice())
+    let mut kn = kn_res?
+
+    let mut aead_key = slice_copy(kn.as_slice(), 0, 32)
+    let mut aead_nonce = slice_copy(kn.as_slice(), 32, 12)
+    zeroize(kn.as_mut_slice())
+
+    let bound_aad = build_bound_aad(enc.ciphertext.as_slice(), aad)
+    let sealed_res = chacha20_poly1305_seal(
+    aead_key.as_slice(),
+    aead_nonce.as_slice(),
+    plaintext,
+    bound_aad.as_slice(),
+    )
+    zeroize(aead_key.as_mut_slice())
+    zeroize(aead_nonce.as_mut_slice())
+    let sealed = sealed_res?
+
+    let mut envelope = Bytes::new()
+    push_vpq_header(&mut envelope)
+    append_bytes(&mut envelope, enc.ciphertext.as_slice(), 0, enc.ciphertext.len())
+    append_bytes(&mut envelope, sealed.as_slice(), 0, sealed.len())
+    return Ok(envelope)
+}
+
+/// Seals `plaintext` under ML-KEM-768 public key `ek` using fresh OS / WASI CSPRNG entropy.
+/// Binds version header, KEM ciphertext, and `aad` into the AEAD authentication tag.
+pub fn pqc_seal(
+ek: &[UInt8],
+plaintext: &[UInt8],
+aad: &[UInt8],
+) -> Result<Bytes, Error> effects [crypto.random] {
+    let mut m = random_bytes(32)?
+    let res = pqc_seal_derand(ek, plaintext, aad, m.as_slice())
+    zeroize(m.as_mut_slice())
+    return res
+}
+
+/// Decapsulates and authenticates a `VPQ\x01` post-quantum sealed envelope under `dk`.
+/// Rejects any 1-bit tamper in header, KEM ciphertext, payload, tag, or `aad` with `Err(InvalidFormat = 5)`.
+pub fn pqc_open(dk: &[UInt8], envelope: &[UInt8], aad: &[UInt8]) -> Result<Bytes, Error> {
+    if dk.len() != 2400 || envelope.len() < 1108 {
+        return Err(Error::from_code(5))
+    }
+    if envelope[0] != 0x56u8 || envelope[1] != 0x50u8 || envelope[2] != 0x51u8 || envelope[3] != 0x01u8 {
+        return Err(Error::from_code(5))
+    }
+
+    let ct_kem = slice_copy(envelope, 4, 1088)
+    let sealed = slice_copy(envelope, 1092, envelope.len() - 1092)
+
+    let mut ss = ml_kem_768_decaps(dk, ct_kem.as_slice())?
+    let kn_res = derive_seal_key_nonce(ct_kem.as_slice(), ss.as_slice())
+    zeroize(ss.as_mut_slice())
+    let mut kn = kn_res?
+
+    let mut aead_key = slice_copy(kn.as_slice(), 0, 32)
+    let mut aead_nonce = slice_copy(kn.as_slice(), 32, 12)
+    zeroize(kn.as_mut_slice())
+
+    let bound_aad = build_bound_aad(ct_kem.as_slice(), aad)
+    let pt_res = chacha20_poly1305_open(
+    aead_key.as_slice(),
+    aead_nonce.as_slice(),
+    sealed.as_slice(),
+    bound_aad.as_slice(),
+    )
+    zeroize(aead_key.as_mut_slice())
+    zeroize(aead_nonce.as_mut_slice())
+    return pt_res
 }

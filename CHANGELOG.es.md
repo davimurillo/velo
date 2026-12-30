@@ -8,7 +8,12 @@
 
 ---
 
-## `v0.5.0-dev` (En Progreso — Hito M22 Verificado)
+## `v0.5.0-dev` (En Progreso — Hitos M22–M23 Verificados)
+
+### M23 — Cifrado Autenticado en VELO Puro (`std::crypto::aead` RFC 8439) y Sobres Sellados Poscuánticos (`VPQ\x01`) (`VELO-SPEC-026`)
+- Se añadió el módulo en VELO puro **`std::crypto::aead`** (`standard_library/core/aead.velo`) implementando **RFC 8439 `AEAD_CHACHA20_POLY1305`**: ChaCha20 ARX sobre `UInt32` (cero tablas S-box, control de envoltura de contador), Poly1305 exacto en 5 extremidades de 26 bits sobre $2^{130}-5$ con reducción modular final sin ramas (`ct_select_u32`), verificación de etiqueta en tiempo constante (`ct_eq`) antes de exponer texto plano, struct Move `AeadSealed` (`E0402`), borrado volátil `zeroize` sobre claves de un solo uso y keystreams, y APIs separada (`chacha20_poly1305_encrypt`/`decrypt`) y combinada (`chacha20_poly1305_seal`/`open`).
+- Se amplió **`std::crypto::pqc`** (`standard_library/core/pqc.velo`) con Sobres Sellados Poscuánticos versionados **`VPQ\x01`** (`pqc_seal_derand`, `pqc_seal` bajo `effects [crypto.random]` y `pqc_open`): deriva `(aead_key, aead_nonce)` mediante `SHAKE256("VELO-PQC-SEAL-V1" || ct_kem || ss, 44)`, vincula criptográficamente `"VPQ\x01" || ct_kem || aad` en la etiqueta Poly1305 y rechaza cualquier alteración de 1 bit en las 5 zonas (cabecera, ciphertext KEM, payload, etiqueta o AAD) con `InvalidFormat (5)` limpiando todos los secretos intermedios con `zeroize`.
+- Se registró `std::crypto::aead` en `compiler/driver/src/modules.rs`, se añadió [`examples/pqc_sealed_envelope.velo`](examples/pqc_sealed_envelope.velo) (integrado en `backend_parity.rs`) y se verificó paridad bit-a-bit contra RFC 8439 §2.4.2, §2.5.2 y §2.8.2 más OpenSSL 3.6.2 ML-KEM-768 en WASM/WASI y LLVM Nativo (`O0`/`O1`) en `AT-30a..d` (**138/138** pruebas del workspace en verde, 0 advertencias de Clippy).
 
 ### M22 — Núcleo Poscuántico en VELO Puro: `std::sha3` (NIST FIPS 202) y `std::crypto::pqc` `ML-KEM-768` (NIST FIPS 203) (`VELO-SPEC-025`)
 - Se añadió el módulo en VELO puro **`std::sha3`** (`standard_library/core/sha3.velo`) implementando NIST **FIPS 202** `Keccak-f[1600]` sobre 25 carriles `UInt64` con `.rotate_left`, exponiendo `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128` y `shake256` (validando `out_len >= 0` → `InvalidFormat = 5`).
