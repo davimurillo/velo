@@ -1,0 +1,26 @@
+// Benchmark 2: Exact financial ledger (50,000 transactions) in Blood (`github.com/anomalyco/blood`).
+// Note: Blood provides integer/float primitives (`i128`, `f64`), not native base-10 Decimal
+// literals or currency types like VELO; therefore this uses manual fixed-scale `i128` (scale = 4).
+
+fn run_ledger(n: i64) -> i128 {
+    let mut balance: i128 = 0
+    let mut unit: i128 = 10      // 0.10 (scale 2)
+    let tax_rate: i128 = 18      // 0.18 (scale 2)
+    let mut i: i64 = 1
+    while i <= n {
+        let gross: i128 = unit * 100 + unit * tax_rate
+        balance = balance + gross
+        unit = unit + 1
+        i = i + 1
+    }
+    balance
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let total = run_ledger(50000)
+        let whole = total / 10000
+        let frac = total % 10000
+        std.sys.Stdio.write_out("$whole.$frac\n")
+    }
+}

@@ -114,6 +114,15 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/main.velo
 ./target/debug/velo run --target native --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
 
+# Etapa 2 (`VELO-SPEC-033`, `VELO-SPEC-034`): inspeccionar VELO IR, compilar `.wasm` directamente y ejecutar bootstrap *fixed-point* (`veloc2.wasm == veloc3.wasm`)
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- emit-ir examples/decimal_exact.velo
+./target/debug/velo run --allow-fs . --allow-fs /tmp --allow-env veloc/src/main.velo -- build examples/decimal_exact.velo -o /tmp/decimal_exact.wasm
+wasmtime /tmp/decimal_exact.wasm
+./target/debug/velo build --target native veloc/src/main.velo -o /tmp/veloc1
+/tmp/veloc1 build veloc/src/main.velo -o /tmp/veloc2.wasm
+wasmtime --dir=. --dir=/tmp /tmp/veloc2.wasm build veloc/src/main.velo -o /tmp/veloc3.wasm
+cmp /tmp/veloc2.wasm /tmp/veloc3.wasm
+
 # Generar binario nativo standalone e inspeccionar la LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
 ./hello_native
@@ -157,7 +166,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Pruebas de Regresión y Benchmarks Reproducibles
 
 ```zsh
-# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, enteros fijos/Bytes/SHA-256, Box/&mut [T]/HashSet, E/S OS/WASI y CSPRNG Default-Deny, VELO SYSTEMS (unsafe/punteros/Arena/zeroize/ct_*), mini-compilador self-hosting, poscuántico std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / sobres VPQ / firmas ML-DSA-65 e interop en vivo OpenSSL 3.6.2, velo lsp, velo test v2 (std::testing con shrinking y efectos mockeables), compilador self-hosting veloc Etapa 1 en VELO puro (lexer/parser/AST/checker), paridad y VPM (`AT-01..AT-36`)
+# Suite completa: compilador, runtime, ownership, efectos, módulos, colecciones, generics/traits, closures/slices, hashmap/std::text, concurrencia estructurada, interop Nivel 1/2 C/WASM, velo doc, enteros fijos/Bytes/SHA-256, Box/&mut [T]/HashSet, E/S OS/WASI y CSPRNG Default-Deny, VELO SYSTEMS (unsafe/punteros/Arena/zeroize/ct_*), mini-compilador self-hosting, poscuántico std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / sobres VPQ / firmas ML-DSA-65 e interop en vivo OpenSSL 3.6.2, velo lsp, velo test v2 (std::testing con shrinking y efectos mockeables), compilador self-hosting veloc Etapa 1 y Etapa 2 con punto fijo (`veloc2.wasm == veloc3.wasm`), paridad y VPM (`AT-01..AT-38`)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

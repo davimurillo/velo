@@ -410,15 +410,20 @@ fn pqc_signed_and_sealed() -> Result<Unit, Error> effects [io.stdout, crypto.ran
 
 ---
 
-## 17. Self-Hosting Compiler `veloc` Stage 1 (`VELO-SPEC-031`, `VELO-SPEC-032`)
+## 17. Self-Hosting Compiler `veloc` Stage 1 & Stage 2 (`VELO-SPEC-031`–`034`)
 
-`veloc/` is VELO's own Stage-1 frontend and static/decimal semantic checker written in 100% pure VELO (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `main`). It executes identically on WASM/WASI and LLVM Native:
+`veloc/` is VELO's 13-module self-hosting compiler written in 100% pure VELO (`span`, `diag`, `token`, `lexer`, `ast`, `parser`, `checker`, `ir`, `wasm_bin`, `codegen_rt_col`, `codegen_rt_wasi`, `codegen_wasm`, `main`). Stage 1 parses and type/effect-checks VELO programs, Stage 2 Part 1 lowers to typed SSA/CFG `VELO IR` + `verify_ir` (`E0901`) with integer-only `BigU512`/`Decimal128` WASM codegen, and Stage 2 Part 2 (`VELO-SPEC-034`) compiles fixed-width ints, `struct`/`impl`, `enum`/`match`, tuples, `Option`, `Vec`, `Bytes`, `&[T]`/`&mut [T]`, `HashMap`, `HashSet`, modular Default-Deny WASI Preview 1, local module imports + pure-VELO `std::hash` to reach **bit-for-bit fixed-point self-hosting (`veloc2.wasm == veloc3.wasm`)** under Wasmtime:
 
 ```zsh
-# Built-in exact-decimal & negative-diagnostics self-check suite
+# Built-in exact-decimal, IR verifier & WASM emitter self-check suite
 ./target/debug/velo run veloc/src/main.velo
 
 # Multi-file static, exact-decimal, mutability & Default-Deny effect check via pure-VELO `veloc`
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check veloc/src/checker.velo
 ./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- check --deny unused-result examples/decimal_exact.velo
+
+# Stage 2: emit verified VELO IR summary, compile apps, and run fixed-point bootstrap (`veloc2.wasm == veloc3.wasm`)
+./target/debug/velo run --allow-fs . --allow-env veloc/src/main.velo -- emit-ir examples/decimal_exact.velo
+./target/debug/velo run --allow-fs . --allow-fs /tmp --allow-env veloc/src/main.velo -- build examples/decimal_exact.velo -o /tmp/decimal_exact.wasm
+wasmtime /tmp/decimal_exact.wasm
 ```

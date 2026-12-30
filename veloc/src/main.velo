@@ -9,10 +9,12 @@
 ///   veloc lex <file.velo>
 ///   veloc parse [--ast] <file.velo>
 ///   veloc check [--deny unused-result] <file.velo>
+///   veloc emit-ir <file.velo>
+///   veloc build <file.velo> [-o <out.wasm>]
 
-import std::fs { read_to_string }
-import std::env { args }
-import std::hash { sha256_hex }
+import std::fs { read_to_string, write_bytes }
+import std::env { args, var }
+import std::hash { sha256_hex, sha256_bytes, bytes_to_hex }
 import std::io { eprint }
 import std::process { exit }
 
@@ -32,7 +34,9 @@ import ast {
     ITEM_EXTERN_BLOCK,
 }
 import parser { parse_tokens }
-import checker { check_ast_with_deps }
+import checker { check_ast_with_deps, sub_str }
+import ir { lower_and_verify_ir, lower_and_verify_ir_with_deps }
+import codegen_wasm { compile_ir_to_wasm }
 
 fn dirname_of(path: String) -> String {
     let raw = path.as_bytes()
@@ -123,6 +127,79 @@ fn load_local_dep_asts(entry_dir: String, root_ast: &Ast) -> Vec<Ast> effects [f
         }
     }
     return deps
+}
+
+fn ast_imports_std_hash(ast: &Ast) -> Bool {
+    let n = ast.item_kinds.len()
+    let mut i = 0
+    while i < n {
+        if ast.item_kinds[i] == ITEM_IMPORT && ast.item_names[i] == "std::hash" {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn parent_dir_prefix(dir_pfx: String) -> String {
+    let bs = dir_pfx.as_bytes()
+    let mut n = bs.len()
+    if n > 0 && bs[n - 1] == 47u8 {
+        n = n - 1
+    }
+    let mut i = n - 1
+    while i >= 0 {
+        if bs[i] == 47u8 {
+            return sub_str(dir_pfx + "", 0, i + 1)
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+fn append_std_hash_if_needed(entry_dir: String, root_ast: &Ast, deps: &mut Vec<Ast>) -> Unit effects [fs.read, env.read] {
+    let mut need_hash = ast_imports_std_hash(root_ast)
+    let mut di = 0
+    while !need_hash && di < deps.len() {
+        let d = deps[di]
+        if ast_imports_std_hash(&d) {
+            need_hash = true
+        }
+        di = di + 1
+    }
+    if !need_hash {
+        return
+    }
+    let mut candidates = Vec::<String>::new()
+    match var("VELO_STDLIB_DIR") {
+        Ok(sdir) => {
+            if sdir != "" {
+                candidates.push(sdir + "/core/hash.velo")
+            }
+        },
+        Err(_) => {},
+    }
+    let p1 = parent_dir_prefix(entry_dir + "")
+    let p2 = parent_dir_prefix(p1 + "")
+    candidates.push(p2 + "standard_library/core/hash.velo")
+    candidates.push(p1 + "standard_library/core/hash.velo")
+    candidates.push(entry_dir + "standard_library/core/hash.velo")
+    candidates.push("standard_library/core/hash.velo")
+    let mut ci = 0
+    while ci < candidates.len() {
+        match read_to_string(candidates[ci] + "") {
+            Ok(hsrc) => {
+                let hl = lex_source(hsrc)
+                let hp = parse_tokens(hl.tokens, hl.diags)
+                if !hp.diags.has_errors() {
+                    deps.push(hp.ast)
+                    return
+                }
+            },
+            Err(_) => {},
+        }
+        ci = ci + 1
+    }
 }
 
 fn render_lex_json(file_name: String, src: String) -> (Bool, String) {
@@ -223,7 +300,29 @@ fn run_builtin_self_check() -> String {
     assert(neg_sem.1.contains("E0301"))
     assert(neg_sem.1.contains("E0303"))
 
-    return "{\"stage\":\"veloc-stage1\",\"cmd\":\"self-check\",\"ok\":true,\"verified_decimals\":[\"0.1\",\"0.2\",\"0.3\"],\"negative_codes\":[\"E0001\",\"E0002\",\"E0003\",\"E0004\",\"E0005\",\"E0101\",\"E0201\",\"E0301\",\"E0302\",\"E0303\",\"E0305\",\"E0306\",\"E0401\",\"E0501\",\"W0101\"]}"
+    // 5. Stage 2 IR lowering, IR verification, E0701 explicit boundary & WASM 1.0 emission
+    let s2_src = "fn add_dec(x: Decimal, y: Decimal) -> Decimal { return x + y }\nfn main() -> Result<Unit, Error> effects [io.stdout] {\n    let r = add_dec(0.1, 0.2)\n    assert(r == 0.3)\n    return Ok(())\n}\n"
+    let s2_lex = lex_source(s2_src)
+    let s2_parse = parse_tokens(s2_lex.tokens, s2_lex.diags)
+    let empty_d = Vec::<Ast>::new()
+    let s2_chk = check_ast_with_deps(s2_parse.ast, s2_parse.diags, empty_d.as_slice(), false)
+    assert(!s2_chk.diags.has_errors())
+    let s2_lex2 = lex_source("fn add_dec(x: Decimal, y: Decimal) -> Decimal { return x + y }\nfn main() -> Result<Unit, Error> effects [io.stdout] {\n    let r = add_dec(0.1, 0.2)\n    assert(r == 0.3)\n    return Ok(())\n}\n")
+    let s2_p2 = parse_tokens(s2_lex2.tokens, s2_lex2.diags)
+    let s2_ir = lower_and_verify_ir(s2_p2.ast, s2_p2.diags)
+    assert(s2_ir.verified)
+    let wasm_out = compile_ir_to_wasm(&s2_ir.ir)
+    assert(wasm_out.len() > 64)
+    assert(wasm_out[0] == 0x00u8 && wasm_out[1] == 0x61u8 && wasm_out[2] == 0x73u8 && wasm_out[3] == 0x6Du8)
+
+    // Unsupported Stage 3 item produces explicit `E0701`
+    let u_lex = lex_source("fn main() -> Unit {\n    let f = |x: Int64| -> Int64 { return x }\n}\n")
+    let u_p = parse_tokens(u_lex.tokens, u_lex.diags)
+    let u_ir = lower_and_verify_ir(u_p.ast, u_p.diags)
+    assert(!u_ir.verified)
+    assert(u_ir.diags.to_json_array().contains("E0701"))
+
+    return "{\"stage\":\"veloc-stage1\",\"cmd\":\"self-check\",\"ok\":true,\"stage2_ir_verified\":true,\"verified_decimals\":[\"0.1\",\"0.2\",\"0.3\"],\"negative_codes\":[\"E0001\",\"E0002\",\"E0003\",\"E0004\",\"E0005\",\"E0101\",\"E0201\",\"E0301\",\"E0302\",\"E0303\",\"E0305\",\"E0306\",\"E0401\",\"E0501\",\"E0701\",\"W0101\"]}"
 }
 
 // Built-in pure-VELO unit tests discoverable by `velo test veloc/src/main.velo`
@@ -254,7 +353,15 @@ fn test_veloc_checker_self_check_suite() -> Unit {
     assert(summary.contains("\"W0101\""))
 }
 
-fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, env.read, process.exit] {
+fn default_wasm_out(path: String) -> String {
+    let n = path.as_bytes().len()
+    if path.ends_with(".velo") && n > 5 {
+        return sub_str(path, 0, n - 5) + ".wasm"
+    }
+    return path + ".wasm"
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.write, env.read, process.exit] {
     let argv = match args() {
         Ok(list) => list,
         Err(_) => Vec::<String>::new(),
@@ -347,7 +454,108 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, env.rea
         return Ok(())
     }
 
-    eprint("veloc error: unknown command `" + cmd + "` (use `self-check`, `lex <file>`, `parse [--ast] <file>`, or `check [--deny unused-result] <file>`)")
+    if cmd == "emit-ir" {
+        if argv.len() < 2 {
+            eprint("usage: veloc emit-ir <file.velo>")
+            exit(2)
+        }
+        let path = argv[1]
+        let src = match read_to_string(path + "") {
+            Ok(s) => s,
+            Err(_) => {
+                eprint("veloc error: cannot read file `" + path + "` (grant `--allow-fs <dir>`)")
+                exit(1)
+                ""
+            },
+        }
+        let lex_tmp = lex_source(src + "")
+        let parse_tmp = parse_tokens(lex_tmp.tokens, lex_tmp.diags)
+        let mut deps = load_local_dep_asts(dirname_of(path + ""), &parse_tmp.ast)
+        let lex2 = lex_source(src + "")
+        let parse2 = parse_tokens(lex2.tokens, lex2.diags)
+        let chk = check_ast_with_deps(parse2.ast, parse2.diags, deps.as_slice(), false)
+        if chk.diags.has_errors() {
+            let err_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"emit-ir\",\"file\":" + json_quote(path + "") + ",\"ok\":false,\"diagnostics\":" + chk.diags.to_json_array() + "}"
+            print(err_json)
+            exit(1)
+        }
+        let lex3 = lex_source(src + "")
+        let parse3 = parse_tokens(lex3.tokens, lex3.diags)
+        append_std_hash_if_needed(dirname_of(path + ""), &parse3.ast, &mut deps)
+        let ir_res = lower_and_verify_ir_with_deps(parse3.ast, deps.as_slice(), chk.diags)
+        print(ir_res.ir.to_json(path, ir_res.verified))
+        if !ir_res.verified {
+            exit(1)
+        }
+        return Ok(())
+    }
+
+    if cmd == "build" {
+        let mut in_path = ""
+        let mut out_path = ""
+        let mut ai = 1
+        while ai < argv.len() {
+            let arg = argv[ai]
+            if arg == "-o" && ai + 1 < argv.len() {
+                out_path = argv[ai + 1]
+                ai = ai + 2
+            } else if in_path == "" {
+                in_path = arg
+                ai = ai + 1
+            } else {
+                ai = ai + 1
+            }
+        }
+        if in_path == "" {
+            eprint("usage: veloc build <file.velo> [-o <out.wasm>]")
+            exit(2)
+        }
+        if out_path == "" {
+            out_path = default_wasm_out(in_path + "")
+        }
+        let src = match read_to_string(in_path + "") {
+            Ok(s) => s,
+            Err(_) => {
+                eprint("veloc error: cannot read file `" + in_path + "` (grant `--allow-fs <dir>`)")
+                exit(1)
+                ""
+            },
+        }
+        let lex_tmp = lex_source(src + "")
+        let parse_tmp = parse_tokens(lex_tmp.tokens, lex_tmp.diags)
+        let mut deps = load_local_dep_asts(dirname_of(in_path + ""), &parse_tmp.ast)
+        let lex2 = lex_source(src + "")
+        let parse2 = parse_tokens(lex2.tokens, lex2.diags)
+        let chk = check_ast_with_deps(parse2.ast, parse2.diags, deps.as_slice(), false)
+        if chk.diags.has_errors() {
+            let err_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"build\",\"file\":" + json_quote(in_path + "") + ",\"output\":" + json_quote(out_path + "") + ",\"ok\":false,\"diagnostics\":" + chk.diags.to_json_array() + "}"
+            print(err_json)
+            exit(1)
+        }
+        let lex3 = lex_source(src + "")
+        let parse3 = parse_tokens(lex3.tokens, lex3.diags)
+        append_std_hash_if_needed(dirname_of(in_path + ""), &parse3.ast, &mut deps)
+        let ir_res = lower_and_verify_ir_with_deps(parse3.ast, deps.as_slice(), chk.diags)
+        if !ir_res.verified {
+            let err_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"build\",\"file\":" + json_quote(in_path + "") + ",\"output\":" + json_quote(out_path + "") + ",\"ok\":false,\"ir_verified\":false,\"diagnostics\":" + ir_res.diags.to_json_array() + "}"
+            print(err_json)
+            exit(1)
+        }
+        let wasm_bytes = compile_ir_to_wasm(&ir_res.ir)
+        let w_sha = bytes_to_hex(sha256_bytes(wasm_bytes.as_slice()).as_slice())
+        match write_bytes(out_path + "", wasm_bytes.as_slice()) {
+            Ok(_) => {},
+            Err(_) => {
+                eprint("veloc error: cannot write `" + out_path + "` (grant `--allow-fs <dir>`)")
+                exit(1)
+            },
+        }
+        let ok_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"build\",\"file\":" + json_quote(in_path) + ",\"output\":" + json_quote(out_path) + ",\"sha256_wasm\":" + json_quote(w_sha) + ",\"wasm_bytes\":" + int_to_str(wasm_bytes.len()) + ",\"ir_functions\":" + int_to_str(ir_res.ir.fn_names.len()) + ",\"ir_blocks\":" + int_to_str(ir_res.ir.bb_term_kinds.len()) + ",\"ir_instructions\":" + int_to_str(ir_res.ir.inst_ops.len()) + ",\"ir_verified\":true,\"ok\":true,\"diagnostics\":" + ir_res.diags.to_json_array() + "}"
+        print(ok_json)
+        return Ok(())
+    }
+
+    eprint("veloc error: unknown command `" + cmd + "` (use `self-check`, `lex`, `parse`, `check`, `emit-ir`, or `build`)")
     exit(2)
     return Ok(())
 }
