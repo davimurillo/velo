@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
 </p>
 
-# VELO Language Tour (`v0.5.0` — Verified through M25)
+# VELO Language Tour — Versatile Engineering Language & Operations (`v0.5.0`)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`LANGUAGE_TOUR.es.md`)](LANGUAGE_TOUR.es.md)
 

@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
 </p>
 
-# Getting Started — VELO (`v0.5.0`)
+# Getting Started — VELO (*Versatile Engineering Language & Operations*, `v0.5.0`)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`GETTING_STARTED.es.md`)](GETTING_STARTED.es.md)
 
@@ -37,8 +37,9 @@ cd my_app
 # Run inside the Default-Deny WebAssembly/WASI sandbox
 ../target/debug/velo run
 
-# Discover and run all `fn test_*()` suites (supports multi-file imports)
+# Discover and run all `fn test_*()` suites (Default-Deny; supports `--seed`, `--filter`, `--mock-fs`, `--mock-fs-file`, `--mock-random`, `--mock-all`)
 ../target/debug/velo test
+../target/debug/velo test --seed 2026 --mock-all --filter prop
 
 # Canonically format `.velo` files (or enforce formatting in CI with `--check`)
 ../target/debug/velo fmt --check
@@ -49,6 +50,9 @@ cd my_app
 
 # Generate Markdown API documentation from `///` comments & `pub` items
 ../target/debug/velo doc src -o docs_api.md
+
+# Start the official LSP 3.17 server for VS Code / Neovim / Zed / Helix (see editors/README.md)
+../target/debug/velo lsp
 ```
 
 ---
@@ -105,6 +109,8 @@ import fx_kit { usd_to_pen }
 ./target/debug/velo run --target native --allow-random examples/pqc_ml_dsa_65.velo
 ./target/debug/velo run --target native --allow-fs /tmp --env VELO_VAULT=1 --allow-random \
   examples/pqc_financial_vault.velo -- /tmp/velo_vault.vpq
+./target/debug/velo test --target native --mock-all --seed 2026 examples/property_testing_financial.velo
+./target/debug/velo run --target native --allow-fs . --env VELOC=1 veloc/src/main.velo -- parse --ast veloc/src/parser.velo
 
 # Build a standalone native binary and inspect emitted LLVM IR
 ./target/debug/velo build --target native --emit-llvm examples/hello.velo -o hello_native
@@ -149,7 +155,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Regression Suite & Reproducible Benchmarks
 
 ```zsh
-# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, fixed-width ints/Bytes/SHA-256, Box/&mut [T]/HashSet, Default-Deny OS/WASI I/O & CSPRNG, VELO SYSTEMS (unsafe/raw ptrs/Arena/zeroize/ct_*), self-hosting mini-compiler, post-quantum std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / VPQ envelopes / ML-DSA-65 signatures & live OpenSSL 3.6.2 interop, parity, and VPM test suite (145 tests)
+# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, fixed-width ints/Bytes/SHA-256, Box/&mut [T]/HashSet, Default-Deny OS/WASI I/O & CSPRNG, VELO SYSTEMS (unsafe/raw ptrs/Arena/zeroize/ct_*), self-hosting mini-compiler, post-quantum std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / VPQ envelopes / ML-DSA-65 signatures & live OpenSSL 3.6.2 interop, velo lsp, velo test v2 (std::testing property shrinking + mockable effects), pure-VELO self-hosting veloc Stage 1 lexer/parser/AST, parity, and VPM test suite (158 tests)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

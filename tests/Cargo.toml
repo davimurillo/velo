@@ -116,6 +116,18 @@ path = "integration/pqc_ml_dsa_65_acceptance.rs"
 name = "pqc_v0_5_release_acceptance"
 path = "integration/pqc_v0_5_release_acceptance.rs"
 
+[[test]]
+name = "lsp_and_security_acceptance"
+path = "integration/lsp_and_security_acceptance.rs"
+
+[[test]]
+name = "testing_v2_acceptance"
+path = "integration/testing_v2_acceptance.rs"
+
+[[test]]
+name = "veloc_stage1_parser_acceptance"
+path = "integration/veloc_stage1_parser_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

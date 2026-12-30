@@ -1223,6 +1223,15 @@ pub fn lower_program(
         }
     }
 
+    let mut const_exprs: HashMap<SymbolId, &ast::Expr> = HashMap::new();
+    for item in &program.items {
+        if let ast::Item::Const(c) = item
+            && let Some(&sym_id) = resolution.node_symbols.get(&c.id)
+        {
+            const_exprs.insert(sym_id, &c.value);
+        }
+    }
+
     let mut fn_thunks: HashMap<FuncId, FuncId> = HashMap::new();
     for item in &program.items {
         match item {
@@ -1239,6 +1248,7 @@ pub fn lower_program(
                     &enum_ids,
                     &fn_ids,
                     &extern_fn_ids,
+                    &const_exprs,
                     &mut fn_thunks,
                 );
             }
@@ -1257,6 +1267,7 @@ pub fn lower_program(
                             &enum_ids,
                             &fn_ids,
                             &extern_fn_ids,
+                            &const_exprs,
                             &mut fn_thunks,
                         );
                     }
@@ -1281,6 +1292,7 @@ fn lower_one_function(
     enum_ids: &HashMap<String, EnumId>,
     fn_ids: &HashMap<String, FuncId>,
     extern_fn_ids: &HashMap<String, ExternFuncId>,
+    const_exprs: &HashMap<SymbolId, &ast::Expr>,
     fn_thunks: &mut HashMap<FuncId, FuncId>,
 ) {
     let sig = &checked.fn_signatures[canonical_name];
@@ -1293,6 +1305,7 @@ fn lower_one_function(
         enum_ids,
         fn_ids,
         extern_fn_ids,
+        const_exprs,
         fn_thunks,
         fn_return_ty: ret_ty.clone(),
         locals: Vec::new(),
@@ -1355,6 +1368,7 @@ struct FnLowerer<'a> {
     enum_ids: &'a HashMap<String, EnumId>,
     fn_ids: &'a HashMap<String, FuncId>,
     extern_fn_ids: &'a HashMap<String, ExternFuncId>,
+    const_exprs: &'a HashMap<SymbolId, &'a ast::Expr>,
     fn_thunks: &'a mut HashMap<FuncId, FuncId>,
     fn_return_ty: IrType,
     locals: Vec<IrLocal>,
@@ -1894,6 +1908,9 @@ impl<'a> FnLowerer<'a> {
                     if let Some(&local_id) = self.sym_to_local.get(&sym_id) {
                         let ty = self.locals[local_id.0 as usize].ty.clone();
                         return self.emit(ty, InstKind::LocalGet(local_id), expr.span);
+                    }
+                    if let Some(&const_expr) = self.const_exprs.get(&sym_id) {
+                        return self.lower_expr(const_expr);
                     }
                     // Named function used as a first-class `fn(...) -> ...` value (VELO-SPEC-016)
                     if segments.len() == 1
@@ -4329,6 +4346,7 @@ impl<'a> FnLowerer<'a> {
             enum_ids: self.enum_ids,
             fn_ids: self.fn_ids,
             extern_fn_ids: self.extern_fn_ids,
+            const_exprs: self.const_exprs,
             fn_thunks: self.fn_thunks,
             fn_return_ty: ret_ty.clone(),
             locals: Vec::new(),

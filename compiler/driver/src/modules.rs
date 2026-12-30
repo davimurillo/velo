@@ -25,6 +25,7 @@ const STD_SHA3_SRC: &str = include_str!("../../../standard_library/core/sha3.vel
 const STD_CRYPTO_AEAD_SRC: &str = include_str!("../../../standard_library/core/aead.velo");
 const STD_CRYPTO_PQC_SRC: &str = include_str!("../../../standard_library/core/pqc.velo");
 const STD_CRYPTO_PQC_DSA_SRC: &str = include_str!("../../../standard_library/core/pqc_dsa.velo");
+const STD_TESTING_SRC: &str = include_str!("../../../standard_library/core/testing.velo");
 
 #[derive(Debug, Clone)]
 struct ExportedSymbol {
@@ -277,6 +278,11 @@ impl<'a> ModuleLoader<'a> {
                 ["std", "crypto", "pqc_dsa"] => Some((
                     "standard_library/core/pqc_dsa.velo".to_string(),
                     STD_CRYPTO_PQC_DSA_SRC.to_string(),
+                    None,
+                )),
+                ["std", "testing"] => Some((
+                    "standard_library/core/testing.velo".to_string(),
+                    STD_TESTING_SRC.to_string(),
                     None,
                 )),
                 _ => None,

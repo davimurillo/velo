@@ -15,6 +15,9 @@ velo-diagnostics = { path = "../diagnostics" }
 velo-lexer = { path = "../lexer" }
 velo-optimizer = { path = "../optimizer" }
 velo-parser = { path = "../parser" }
+velo-resolve = { path = "../resolve" }
+velo-semantic = { path = "../semantic" }
+velo-types = { path = "../types" }
 velo-rt-abi = { path = "../../runtime/abi" }
 velo-span = { path = "../span" }
 velo-vpm = { path = "../../vpm" }

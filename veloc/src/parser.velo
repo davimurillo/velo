@@ -1,0 +1,1634 @@
+/// `veloc` Stage 1 — Full Pratt & Recursive-Descent Parser (`VELO-SPEC-002`..`023`, `VELO-SPEC-031`, M28)
+///
+/// Parses the complete VELO v0.5/v0.6 grammar into the arena-indexed `Ast` with:
+/// - Exact `>>` nested-generic splitting (`Vec<Vec<UInt8>>`)
+/// - Struct-literal disambiguation in `if`/`while`/`for`/`match` headers
+/// - Chained tuple indexing (`.0.1`), closures (`|x| ...` / `|| ...`), `match`, `unsafe`, `extern "C"`, `#[repr(C)]`
+/// - Multi-error synchronization recovery (`E0101`, `E0102`, `E0103`) without infinite loops.
+
+import diag { DiagBag }
+import token {
+    TokenStream,
+    token_kind_name,
+    TK_EOF,
+    TK_NEWLINE,
+    TK_KW_FN,
+    TK_KW_LET,
+    TK_KW_MUT,
+    TK_KW_RETURN,
+    TK_KW_IF,
+    TK_KW_ELSE,
+    TK_KW_WHILE,
+    TK_KW_FOR,
+    TK_KW_IN,
+    TK_KW_LOOP,
+    TK_KW_BREAK,
+    TK_KW_CONTINUE,
+    TK_KW_MATCH,
+    TK_KW_STRUCT,
+    TK_KW_ENUM,
+    TK_KW_TRAIT,
+    TK_KW_IMPL,
+    TK_KW_TYPE,
+    TK_KW_PUB,
+    TK_KW_IMPORT,
+    TK_KW_AS,
+    TK_KW_TRUE,
+    TK_KW_FALSE,
+    TK_KW_EFFECTS,
+    TK_KW_DISCARD,
+    TK_KW_ASSERT,
+    TK_KW_CONST,
+    TK_KW_EXTERN,
+    TK_KW_UNSAFE,
+    TK_IDENT,
+    TK_UNDERSCORE,
+    TK_INT_LIT,
+    TK_DEC_LIT,
+    TK_F32_LIT,
+    TK_F64_LIT,
+    TK_STR_LIT,
+    TK_PLUS,
+    TK_MINUS,
+    TK_STAR,
+    TK_SLASH,
+    TK_PERCENT,
+    TK_EQ_EQ,
+    TK_BANG_EQ,
+    TK_LT,
+    TK_LT_EQ,
+    TK_GT,
+    TK_GT_EQ,
+    TK_AMP_AMP,
+    TK_PIPE_PIPE,
+    TK_PIPE,
+    TK_CARET,
+    TK_TILDE,
+    TK_SHL,
+    TK_SHR,
+    TK_BANG,
+    TK_EQ,
+    TK_ARROW,
+    TK_FAT_ARROW,
+    TK_AMP,
+    TK_QUESTION,
+    TK_COLON,
+    TK_COLON_COLON,
+    TK_COMMA,
+    TK_DOT,
+    TK_DOT_DOT,
+    TK_SEMI,
+    TK_LPAREN,
+    TK_RPAREN,
+    TK_LBRACE,
+    TK_RBRACE,
+    TK_LBRACKET,
+    TK_RBRACKET,
+    TK_HASH,
+}
+import ast {
+    Ast,
+    ITEM_IMPORT,
+    ITEM_FUNCTION,
+    ITEM_STRUCT,
+    ITEM_ENUM,
+    ITEM_TRAIT,
+    ITEM_IMPL,
+    ITEM_CONST,
+    ITEM_TYPE_ALIAS,
+    ITEM_EXTERN_BLOCK,
+    TY_PATH,
+    TY_REF,
+    TY_MUT_REF,
+    TY_SLICE,
+    TY_MUT_SLICE,
+    TY_PTR_CONST,
+    TY_PTR_MUT,
+    TY_TUPLE,
+    TY_FN,
+    TY_INT_ARG,
+    STMT_LET,
+    STMT_RETURN,
+    STMT_IF,
+    STMT_WHILE,
+    STMT_LOOP,
+    STMT_FOR,
+    STMT_BREAK,
+    STMT_CONTINUE,
+    STMT_DISCARD,
+    STMT_ASSERT,
+    STMT_UNSAFE,
+    STMT_ASSIGN,
+    STMT_EXPR,
+    STMT_BLOCK,
+    EXPR_INT,
+    EXPR_DEC,
+    EXPR_FLOAT,
+    EXPR_STR,
+    EXPR_BOOL,
+    EXPR_IDENT,
+    EXPR_PATH,
+    EXPR_UNARY,
+    EXPR_BINARY,
+    EXPR_CALL,
+    EXPR_METHOD,
+    EXPR_FIELD,
+    EXPR_TUPLE_INDEX,
+    EXPR_INDEX,
+    EXPR_SLICE,
+    EXPR_TRY,
+    EXPR_STRUCT_LIT,
+    EXPR_ARRAY,
+    EXPR_TUPLE,
+    EXPR_IF,
+    EXPR_MATCH,
+    EXPR_CLOSURE,
+    EXPR_UNSAFE,
+    EXPR_BLOCK,
+    EXPR_RANGE,
+    EXPR_ERROR,
+}
+
+/// Complete parse result carrying the arena `Ast` and merged lexer+parser `DiagBag`.
+pub struct ParseOutput {
+    pub ast: Ast,
+    pub diags: DiagBag,
+    pub token_count: Int64,
+}
+
+struct Parser {
+    ts: TokenStream,
+    pos: Int64,
+    pending_gt: Int64,
+    ast: Ast,
+    diags: DiagBag,
+}
+
+fn infix_left_bp(kind: Int64) -> Int64 {
+    if kind == TK_DOT_DOT { return 2 }
+    if kind == TK_PIPE_PIPE { return 4 }
+    if kind == TK_AMP_AMP { return 6 }
+    if kind == TK_PIPE { return 8 }
+    if kind == TK_CARET { return 10 }
+    if kind == TK_AMP { return 12 }
+    if kind == TK_EQ_EQ || kind == TK_BANG_EQ { return 14 }
+    if kind == TK_LT || kind == TK_LT_EQ || kind == TK_GT || kind == TK_GT_EQ { return 16 }
+    if kind == TK_SHL || kind == TK_SHR { return 18 }
+    if kind == TK_PLUS || kind == TK_MINUS { return 20 }
+    if kind == TK_STAR || kind == TK_SLASH || kind == TK_PERCENT { return 22 }
+    return 0
+}
+
+fn is_item_start(kind: Int64) -> Bool {
+    return kind == TK_KW_FN || kind == TK_KW_STRUCT || kind == TK_KW_ENUM || kind == TK_KW_TRAIT || kind == TK_KW_IMPL || kind == TK_KW_IMPORT || kind == TK_KW_CONST || kind == TK_KW_TYPE || kind == TK_KW_EXTERN || kind == TK_KW_PUB || kind == TK_HASH
+}
+
+impl Parser {
+    fn peek_kind(&self) -> Int64 {
+        if self.pending_gt > 0 {
+            return TK_GT
+        }
+        let n = self.ts.len()
+        if self.pos >= n {
+            return TK_EOF
+        }
+        return self.ts.kinds[self.pos]
+    }
+
+    fn peek_raw_kind(&self, offset: Int64) -> Int64 {
+        let idx = self.pos + offset
+        let n = self.ts.len()
+        if idx < 0 || idx >= n {
+            return TK_EOF
+        }
+        return self.ts.kinds[idx]
+    }
+
+    fn cur_line(&self) -> Int64 {
+        let n = self.ts.len()
+        let idx = if self.pos < n { self.pos } else { n - 1 }
+        return self.ts.lines[idx]
+    }
+
+    fn cur_col(&self) -> Int64 {
+        let n = self.ts.len()
+        let idx = if self.pos < n { self.pos } else { n - 1 }
+        return self.ts.cols[idx]
+    }
+
+    fn cur_start(&self) -> Int64 {
+        let n = self.ts.len()
+        let idx = if self.pos < n { self.pos } else { n - 1 }
+        return self.ts.starts[idx]
+    }
+
+    fn cur_end(&self) -> Int64 {
+        let n = self.ts.len()
+        let idx = if self.pos < n { self.pos } else { n - 1 }
+        return self.ts.ends[idx]
+    }
+
+    fn cur_text(&self) -> String {
+        let n = self.ts.len()
+        let idx = if self.pos < n { self.pos } else { n - 1 }
+        return self.ts.texts[idx]
+    }
+
+    fn bump(&mut self) -> Int64 {
+        if self.pending_gt > 0 {
+            self.pending_gt = self.pending_gt - 1
+            return TK_GT
+        }
+        let k = self.peek_kind()
+        if k != TK_EOF {
+            self.pos = self.pos + 1
+        }
+        return k
+    }
+
+    fn skip_newlines(&mut self) -> Unit {
+        while self.pending_gt == 0 && self.peek_kind() == TK_NEWLINE {
+            self.pos = self.pos + 1
+        }
+    }
+
+    fn skip_separators(&mut self) -> Unit {
+        while self.pending_gt == 0 && (self.peek_kind() == TK_NEWLINE || self.peek_kind() == TK_SEMI) {
+            self.pos = self.pos + 1
+        }
+    }
+
+    fn err_here(&mut self, code: String, msg: String) -> Unit {
+        let line = self.cur_line()
+        let col = self.cur_col()
+        let start = self.cur_start()
+        let end = self.cur_end()
+        self.diags.error(code, msg, line, col, start, end)
+    }
+
+    fn expect(&mut self, expected: Int64) -> Bool {
+        if self.peek_kind() == expected {
+            let _ = self.bump()
+            return true
+        }
+        let found = token_kind_name(self.peek_kind())
+        let want = token_kind_name(expected)
+        self.err_here("E0101", "expected `" + want + "`, found `" + found + "`")
+        return false
+    }
+
+    fn expect_ident(&mut self, ctx: String) -> String {
+        if self.peek_kind() == TK_IDENT {
+            let name = self.cur_text()
+            let _ = self.bump()
+            return name
+        }
+        let found = token_kind_name(self.peek_kind())
+        self.err_here("E0101", "expected identifier for " + ctx + ", found `" + found + "`")
+        return "<error>"
+    }
+
+    /// Consumes `>` in generic angle-bracket context, splitting `>>` (`TK_SHR`) cleanly.
+    fn expect_gt_generic(&mut self) -> Bool {
+        if self.pending_gt > 0 {
+            self.pending_gt = self.pending_gt - 1
+            return true
+        }
+        if self.peek_kind() == TK_GT {
+            self.pos = self.pos + 1
+            return true
+        }
+        if self.peek_kind() == TK_SHR {
+            self.pos = self.pos + 1
+            self.pending_gt = self.pending_gt + 1
+            return true
+        }
+        let found = token_kind_name(self.peek_kind())
+        self.err_here("E0101", "expected `>` to close generic arguments, found `" + found + "`")
+        return false
+    }
+
+    fn at_gt_generic(&self) -> Bool {
+        return self.pending_gt > 0 || self.peek_kind() == TK_GT || self.peek_kind() == TK_SHR
+    }
+
+    fn sync_to_item(&mut self) -> Unit {
+        self.pending_gt = 0
+        while self.peek_kind() != TK_EOF {
+            let k = self.peek_kind()
+            if is_item_start(k) {
+                return
+            }
+            if k == TK_RBRACE {
+                self.pos = self.pos + 1
+                return
+            }
+            self.pos = self.pos + 1
+        }
+    }
+
+    fn sync_to_stmt(&mut self) -> Unit {
+        self.pending_gt = 0
+        while self.peek_kind() != TK_EOF {
+            let k = self.peek_kind()
+            if k == TK_NEWLINE || k == TK_SEMI {
+                self.pos = self.pos + 1
+                return
+            }
+            if k == TK_RBRACE {
+                return
+            }
+            self.pos = self.pos + 1
+        }
+    }
+
+    // =========================================================================
+    // Top-level Program & Items
+    // =========================================================================
+
+    fn parse_program(&mut self) -> Unit {
+        self.skip_separators()
+        while self.peek_kind() != TK_EOF {
+            let before = self.pos
+            self.parse_item()
+            self.skip_separators()
+            if self.pos == before && self.peek_kind() != TK_EOF {
+                let bad_tok = token_kind_name(self.peek_kind())
+                self.err_here("E0102", "unexpected token `" + bad_tok + "` at top level")
+                self.pos = self.pos + 1
+                self.sync_to_item()
+                self.skip_separators()
+            }
+        }
+    }
+
+    fn parse_attributes(&mut self) -> String {
+        let mut attrs = ""
+        while self.peek_kind() == TK_HASH {
+            let _ = self.bump()
+            if !self.expect(TK_LBRACKET) {
+                break
+            }
+            let attr_name = self.expect_ident("attribute")
+            let mut inner = ""
+            if self.peek_kind() == TK_LPAREN {
+                let _ = self.bump()
+                while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
+                    if inner != "" {
+                        inner = inner + ","
+                    }
+                    inner = inner + self.cur_text()
+                    let _ = self.bump()
+                    if self.peek_kind() == TK_COMMA {
+                        let _ = self.bump()
+                    }
+                }
+                let _ = self.expect(TK_RPAREN)
+            }
+            let _ = self.expect(TK_RBRACKET)
+            if attrs != "" {
+                attrs = attrs + ";"
+            }
+            attrs = attrs + attr_name + "(" + inner + ")"
+            self.skip_newlines()
+        }
+        return attrs
+    }
+
+    fn parse_item(&mut self) -> Unit {
+        self.skip_separators()
+        let attrs = self.parse_attributes()
+        let line = self.cur_line()
+        let col = self.cur_col()
+
+        let is_pub = if self.peek_kind() == TK_KW_PUB {
+            let _ = self.bump()
+            true
+        } else {
+            false
+        }
+
+        let k = self.peek_kind()
+        if k == TK_KW_IMPORT {
+            self.parse_import(line, col)
+        } else if k == TK_KW_EXTERN {
+            self.parse_extern(is_pub, line, col)
+        } else if k == TK_KW_FN {
+            let _ = self.parse_fn_decl(is_pub, "", line, col, true)
+        } else if k == TK_KW_STRUCT {
+            self.parse_struct_decl(is_pub, attrs, line, col)
+        } else if k == TK_KW_ENUM {
+            self.parse_enum_decl(is_pub, line, col)
+        } else if k == TK_KW_TRAIT {
+            self.parse_trait_decl(is_pub, line, col)
+        } else if k == TK_KW_IMPL {
+            self.parse_impl_decl(line, col)
+        } else if k == TK_KW_CONST {
+            self.parse_const_decl(is_pub, line, col)
+        } else if k == TK_KW_TYPE {
+            self.parse_type_alias(is_pub, line, col)
+        } else {
+            self.err_here(
+            "E0103",
+            "expected top-level declaration (`fn`, `struct`, `enum`, `trait`, `impl`, `import`, `const`, `type`, `extern`), found `" + token_kind_name(k) + "`",
+            )
+            self.sync_to_item()
+        }
+    }
+
+    fn parse_import(&mut self, line: Int64, col: Int64) -> Unit {
+        let _ = self.bump()
+        let mut path = self.expect_ident("import path")
+        while self.peek_kind() == TK_COLON_COLON {
+            let _ = self.bump()
+            path = path + "::" + self.expect_ident("import path segment")
+        }
+        let mut extra = ""
+        if self.peek_kind() == TK_KW_AS {
+            let _ = self.bump()
+            extra = "as " + self.expect_ident("import alias")
+        } else if self.peek_kind() == TK_LBRACE {
+            let _ = self.bump()
+            self.skip_newlines()
+            let mut syms = ""
+            while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+                let sym = self.expect_ident("imported symbol")
+                if syms != "" {
+                    syms = syms + ","
+                }
+                syms = syms + sym
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_newlines()
+                } else {
+                    break
+                }
+            }
+            let _ = self.expect(TK_RBRACE)
+            extra = "{" + syms + "}"
+        }
+        let _ = self.ast.add_item(ITEM_IMPORT, path, false, line, col, "", "", 0, -1, extra)
+    }
+
+    fn parse_extern(&mut self, is_pub: Bool, line: Int64, col: Int64) -> Unit {
+        let _ = self.bump()
+        let abi = if self.peek_kind() == TK_STR_LIT {
+            let s = self.cur_text()
+            let _ = self.bump()
+            s
+        } else {
+            self.err_here("E0101", "expected ABI string literal (e.g. `\"C\"`) after `extern`")
+            "C"
+        }
+        if self.peek_kind() == TK_KW_FN {
+            let _ = self.parse_fn_decl(is_pub, abi, line, col, true)
+            return
+        }
+        if self.expect(TK_LBRACE) {
+            let mut count = 0
+            self.skip_separators()
+            while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+                let f_line = self.cur_line()
+                let f_col = self.cur_col()
+                let f_pub = if self.peek_kind() == TK_KW_PUB {
+                    let _ = self.bump()
+                    true
+                } else {
+                    false
+                }
+                if self.peek_kind() == TK_KW_FN {
+                    let _ = self.parse_fn_decl(f_pub, abi + "", f_line, f_col, false)
+                    count = count + 1
+                } else {
+                    self.err_here("E0103", "expected `fn` inside `extern` block")
+                    self.sync_to_stmt()
+                }
+                self.skip_separators()
+            }
+            let _ = self.expect(TK_RBRACE)
+            let _ = self.ast.add_item(ITEM_EXTERN_BLOCK, abi, is_pub, line, col, "", "", count, -1, "extern")
+        }
+    }
+
+    fn parse_type_params_opt(&mut self) -> String {
+        if self.peek_kind() != TK_LT {
+            return ""
+        }
+        let _ = self.bump()
+        let mut out = "<"
+        let mut first = true
+        self.skip_newlines()
+        while !self.at_gt_generic() && self.peek_kind() != TK_EOF {
+            if !first {
+                out = out + ","
+            }
+            first = false
+            let tp = self.expect_ident("type parameter")
+            out = out + tp
+            if self.peek_kind() == TK_COLON {
+                let _ = self.bump()
+                out = out + ":" + self.expect_ident("trait bound")
+                while self.peek_kind() == TK_PLUS {
+                    let _ = self.bump()
+                    out = out + "+" + self.expect_ident("trait bound")
+                }
+            }
+            self.skip_newlines()
+            if self.peek_kind() == TK_COMMA {
+                let _ = self.bump()
+                self.skip_newlines()
+            } else {
+                break
+            }
+        }
+        let _ = self.expect_gt_generic()
+        return out + ">"
+    }
+
+    fn parse_effects_clause_opt(&mut self) -> String {
+        if self.peek_kind() != TK_KW_EFFECTS {
+            return ""
+        }
+        let _ = self.bump()
+        if !self.expect(TK_LBRACKET) {
+            return ""
+        }
+        let mut effs = ""
+        self.skip_newlines()
+        while self.peek_kind() != TK_RBRACKET && self.peek_kind() != TK_EOF {
+            let mut path = self.expect_ident("effect name")
+            while self.peek_kind() == TK_DOT {
+                let _ = self.bump()
+                if self.peek_kind() == TK_IDENT || self.peek_kind() == TK_KW_UNSAFE {
+                    path = path + "." + self.cur_text()
+                    let _ = self.bump()
+                } else {
+                    path = path + "." + self.expect_ident("effect segment")
+                }
+            }
+            if effs != "" {
+                effs = effs + ","
+            }
+            effs = effs + path
+            self.skip_newlines()
+            if self.peek_kind() == TK_COMMA {
+                let _ = self.bump()
+                self.skip_newlines()
+            } else {
+                break
+            }
+        }
+        let _ = self.expect(TK_RBRACKET)
+        return effs
+    }
+
+    fn parse_fn_decl(
+    &mut self,
+    is_pub: Bool,
+    abi: String,
+    line: Int64,
+    col: Int64,
+    require_body: Bool,
+    ) -> Int64 {
+        let _ = self.expect(TK_KW_FN)
+        let name = self.expect_ident("function name")
+        let tparams = self.parse_type_params_opt()
+
+        let mut p_names = Vec::<String>::new()
+        let mut p_types = Vec::<String>::new()
+
+        if self.expect(TK_LPAREN) {
+            self.skip_newlines()
+            while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
+                if self.peek_kind() == TK_AMP {
+                    // `&self` or `&mut self`
+                    let _ = self.bump()
+                    let is_mut = if self.peek_kind() == TK_KW_MUT {
+                        let _ = self.bump()
+                        true
+                    } else {
+                        false
+                    }
+                    let sname = self.expect_ident("receiver `self`")
+                    p_names.push(sname)
+                    p_types.push(if is_mut { "&mut Self" } else { "&Self" })
+                } else {
+                    if self.peek_kind() == TK_KW_MUT {
+                        let _ = self.bump()
+                    }
+                    let pname = if self.peek_kind() == TK_UNDERSCORE {
+                        let _ = self.bump()
+                        "_"
+                    } else {
+                        self.expect_ident("parameter name")
+                    }
+                    if pname == "self" && self.peek_kind() != TK_COLON {
+                        p_names.push("self")
+                        p_types.push("Self")
+                    } else {
+                        let _ = self.expect(TK_COLON)
+                        let pty = self.parse_type()
+                        p_names.push(pname)
+                        p_types.push(pty)
+                    }
+                }
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_newlines()
+                } else {
+                    break
+                }
+            }
+            let _ = self.expect(TK_RPAREN)
+        }
+
+        let ret_type = if self.peek_kind() == TK_ARROW {
+            let _ = self.bump()
+            self.parse_type()
+        } else {
+            "Unit"
+        }
+
+        let eff_list = self.parse_effects_clause_opt()
+
+        let body_stmt = if require_body || self.peek_kind() == TK_LBRACE {
+            self.parse_block()
+        } else {
+            -1
+        }
+
+        let extra = if abi != "" { "extern \"" + abi + "\"" + tparams } else { tparams }
+        let item_id = self.ast.add_item(
+        ITEM_FUNCTION,
+        name,
+        is_pub,
+        line,
+        col,
+        ret_type,
+        eff_list,
+        p_names.len(),
+        body_stmt,
+        extra,
+        )
+        let mut i = 0
+        let pn = p_names.len()
+        while i < pn {
+            self.ast.add_param(item_id, p_names[i], p_types[i])
+            i = i + 1
+        }
+        return item_id
+    }
+
+    fn parse_struct_decl(&mut self, is_pub: Bool, attrs: String, line: Int64, col: Int64) -> Unit {
+        let _ = self.bump()
+        let name = self.expect_ident("struct name")
+        let tparams = self.parse_type_params_opt()
+        let mut field_count = 0
+        if self.expect(TK_LBRACE) {
+            self.skip_separators()
+            while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+                if self.peek_kind() == TK_KW_PUB {
+                    let _ = self.bump()
+                }
+                let _fname = self.expect_ident("struct field")
+                let _ = self.expect(TK_COLON)
+                let _fty = self.parse_type()
+                field_count = field_count + 1
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_separators()
+                } else {
+                    self.skip_separators()
+                }
+            }
+            let _ = self.expect(TK_RBRACE)
+        }
+        let extra = if attrs != "" { attrs + tparams } else { tparams }
+        let _ = self.ast.add_item(ITEM_STRUCT, name, is_pub, line, col, "", "", field_count, -1, extra)
+    }
+
+    fn parse_enum_decl(&mut self, is_pub: Bool, line: Int64, col: Int64) -> Unit {
+        let _ = self.bump()
+        let name = self.expect_ident("enum name")
+        let tparams = self.parse_type_params_opt()
+        let mut var_count = 0
+        if self.expect(TK_LBRACE) {
+            self.skip_separators()
+            while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+                let _vname = self.expect_ident("enum variant")
+                if self.peek_kind() == TK_LPAREN {
+                    let _ = self.bump()
+                    self.skip_newlines()
+                    while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
+                        let _ = self.parse_type()
+                        self.skip_newlines()
+                        if self.peek_kind() == TK_COMMA {
+                            let _ = self.bump()
+                            self.skip_newlines()
+                        } else {
+                            break
+                        }
+                    }
+                    let _ = self.expect(TK_RPAREN)
+                }
+                var_count = var_count + 1
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_separators()
+                } else {
+                    self.skip_separators()
+                }
+            }
+            let _ = self.expect(TK_RBRACE)
+        }
+        let _ = self.ast.add_item(ITEM_ENUM, name, is_pub, line, col, "", "", var_count, -1, tparams)
+    }
+
+    fn parse_trait_decl(&mut self, is_pub: Bool, line: Int64, col: Int64) -> Unit {
+        let _ = self.bump()
+        let name = self.expect_ident("trait name")
+        let tparams = self.parse_type_params_opt()
+        let mut method_count = 0
+        if self.expect(TK_LBRACE) {
+            self.skip_separators()
+            while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+                let ml = self.cur_line()
+                let mc = self.cur_col()
+                if self.peek_kind() == TK_KW_FN {
+                    let _ = self.parse_fn_decl(false, "", ml, mc, false)
+                    method_count = method_count + 1
+                } else {
+                    self.err_here("E0103", "expected `fn` signature inside `trait` body")
+                    self.sync_to_stmt()
+                }
+                self.skip_separators()
+            }
+            let _ = self.expect(TK_RBRACE)
+        }
+        let _ = self.ast.add_item(ITEM_TRAIT, name, is_pub, line, col, "", "", method_count, -1, tparams)
+    }
+
+    fn parse_impl_decl(&mut self, line: Int64, col: Int64) -> Unit {
+        let _ = self.bump()
+        let tparams = self.parse_type_params_opt()
+        let first_ty = self.parse_type()
+        let impl_name = if self.peek_kind() == TK_KW_FOR {
+            let _ = self.bump()
+            let target_ty = self.parse_type()
+            first_ty + " for " + target_ty
+        } else {
+            first_ty
+        }
+        let mut method_count = 0
+        if self.expect(TK_LBRACE) {
+            self.skip_separators()
+            while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+                let ml = self.cur_line()
+                let mc = self.cur_col()
+                let m_pub = if self.peek_kind() == TK_KW_PUB {
+                    let _ = self.bump()
+                    true
+                } else {
+                    false
+                }
+                if self.peek_kind() == TK_KW_FN {
+                    let _ = self.parse_fn_decl(m_pub, "", ml, mc, true)
+                    method_count = method_count + 1
+                } else {
+                    self.err_here("E0103", "expected `fn` method inside `impl` block")
+                    self.sync_to_stmt()
+                }
+                self.skip_separators()
+            }
+            let _ = self.expect(TK_RBRACE)
+        }
+        let _ = self.ast.add_item(ITEM_IMPL, impl_name, false, line, col, "", "", method_count, -1, tparams)
+    }
+
+    fn parse_const_decl(&mut self, is_pub: Bool, line: Int64, col: Int64) -> Unit {
+        let _ = self.bump()
+        let name = self.expect_ident("const name")
+        let _ = self.expect(TK_COLON)
+        let ty = self.parse_type()
+        let _ = self.expect(TK_EQ)
+        let val = self.parse_expr(0, true)
+        let _ = self.ast.add_item(ITEM_CONST, name, is_pub, line, col, ty, "", 0, val, "")
+    }
+
+    fn parse_type_alias(&mut self, is_pub: Bool, line: Int64, col: Int64) -> Unit {
+        let _ = self.bump()
+        let name = self.expect_ident("type alias name")
+        let _ = self.expect(TK_EQ)
+        let target = self.parse_type()
+        let _ = self.ast.add_item(ITEM_TYPE_ALIAS, name, is_pub, line, col, target, "", 0, -1, "")
+    }
+
+    // =========================================================================
+    // Type Expressions
+    // =========================================================================
+
+    fn parse_type(&mut self) -> String {
+        let line = self.cur_line()
+        let k = self.peek_kind()
+
+        if k == TK_AMP {
+            let _ = self.bump()
+            let is_mut = if self.peek_kind() == TK_KW_MUT {
+                let _ = self.bump()
+                true
+            } else {
+                false
+            }
+            if self.peek_kind() == TK_LBRACKET {
+                let _ = self.bump()
+                let elem = self.parse_type()
+                let _ = self.expect(TK_RBRACKET)
+                let txt = if is_mut { "&mut [" + elem + "]" } else { "&[" + elem + "]" }
+                let _ = self.ast.add_type(if is_mut { TY_MUT_SLICE } else { TY_SLICE }, txt + "", line)
+                return txt
+            }
+            let inner = self.parse_type()
+            let txt = if is_mut { "&mut " + inner } else { "&" + inner }
+            let _ = self.ast.add_type(if is_mut { TY_MUT_REF } else { TY_REF }, txt + "", line)
+            return txt
+        }
+
+        if k == TK_STAR {
+            let _ = self.bump()
+            let is_mut = if self.peek_kind() == TK_KW_MUT {
+                let _ = self.bump()
+                true
+            } else {
+                let _ = self.expect(TK_KW_CONST)
+                false
+            }
+            let inner = self.parse_type()
+            let txt = if is_mut { "*mut " + inner } else { "*const " + inner }
+            let _ = self.ast.add_type(if is_mut { TY_PTR_MUT } else { TY_PTR_CONST }, txt + "", line)
+            return txt
+        }
+
+        if k == TK_KW_FN {
+            let _ = self.bump()
+            let mut txt = "fn("
+            if self.expect(TK_LPAREN) {
+                let mut first = true
+                self.skip_newlines()
+                while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
+                    if !first {
+                        txt = txt + ", "
+                    }
+                    first = false
+                    txt = txt + self.parse_type()
+                    self.skip_newlines()
+                    if self.peek_kind() == TK_COMMA {
+                        let _ = self.bump()
+                        self.skip_newlines()
+                    } else {
+                        break
+                    }
+                }
+                let _ = self.expect(TK_RPAREN)
+            }
+            txt = txt + ")"
+            if self.peek_kind() == TK_ARROW {
+                let _ = self.bump()
+                txt = txt + " -> " + self.parse_type()
+            }
+            let _ = self.ast.add_type(TY_FN, txt + "", line)
+            return txt
+        }
+
+        if k == TK_LPAREN {
+            let _ = self.bump()
+            let mut txt = "("
+            let mut first = true
+            self.skip_newlines()
+            while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
+                if !first {
+                    txt = txt + ", "
+                }
+                first = false
+                txt = txt + self.parse_type()
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_newlines()
+                } else {
+                    break
+                }
+            }
+            let _ = self.expect(TK_RPAREN)
+            txt = txt + ")"
+            let _ = self.ast.add_type(TY_TUPLE, txt + "", line)
+            return txt
+        }
+
+        if k == TK_INT_LIT {
+            let lit = self.cur_text()
+            let _ = self.bump()
+            let _ = self.ast.add_type(TY_INT_ARG, lit + "", line)
+            return lit
+        }
+
+        if k == TK_IDENT {
+            let mut txt = self.cur_text()
+            let _ = self.bump()
+            while self.peek_kind() == TK_COLON_COLON {
+                let _ = self.bump()
+                txt = txt + "::" + self.expect_ident("type path segment")
+            }
+            if self.peek_kind() == TK_LT {
+                let _ = self.bump()
+                txt = txt + "<"
+                let mut first = true
+                self.skip_newlines()
+                while !self.at_gt_generic() && self.peek_kind() != TK_EOF {
+                    if !first {
+                        txt = txt + ", "
+                    }
+                    first = false
+                    txt = txt + self.parse_type()
+                    self.skip_newlines()
+                    if self.peek_kind() == TK_COMMA {
+                        let _ = self.bump()
+                        self.skip_newlines()
+                    } else {
+                        break
+                    }
+                }
+                let _ = self.expect_gt_generic()
+                txt = txt + ">"
+            }
+            let _ = self.ast.add_type(TY_PATH, txt + "", line)
+            return txt
+        }
+
+        self.err_here("E0103", "expected type expression, found `" + token_kind_name(k) + "`")
+        return "<error>"
+    }
+
+    // =========================================================================
+    // Blocks & Statements
+    // =========================================================================
+
+    fn parse_block(&mut self) -> Int64 {
+        let line = self.cur_line()
+        let col = self.cur_col()
+        if !self.expect(TK_LBRACE) {
+            return -1
+        }
+        self.skip_separators()
+        let mut stmt_count = 0
+        let mut last_stmt = -1
+        while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+            let before = self.pos
+            last_stmt = self.parse_stmt()
+            stmt_count = stmt_count + 1
+            self.skip_separators()
+            if self.pos == before && self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+                self.sync_to_stmt()
+                self.skip_separators()
+            }
+        }
+        let _ = self.expect(TK_RBRACE)
+        return self.ast.add_stmt(STMT_BLOCK, "", "", stmt_count, last_stmt, -1, line, col)
+    }
+
+    fn parse_stmt(&mut self) -> Int64 {
+        let line = self.cur_line()
+        let col = self.cur_col()
+        let k = self.peek_kind()
+
+        if k == TK_KW_LET {
+            let _ = self.bump()
+            let is_mut = if self.peek_kind() == TK_KW_MUT {
+                let _ = self.bump()
+                1
+            } else {
+                0
+            }
+            let name = if self.peek_kind() == TK_UNDERSCORE {
+                let _ = self.bump()
+                "_"
+            } else {
+                self.expect_ident("variable name")
+            }
+            let ty_ann = if self.peek_kind() == TK_COLON {
+                let _ = self.bump()
+                self.parse_type()
+            } else {
+                ""
+            }
+            let _ = self.expect(TK_EQ)
+            self.skip_newlines()
+            let init_expr = self.parse_expr(0, true)
+            return self.ast.add_stmt(STMT_LET, name, ty_ann, init_expr, is_mut, -1, line, col)
+        }
+
+        if k == TK_KW_RETURN {
+            let _ = self.bump()
+            let nk = self.peek_kind()
+            if nk == TK_NEWLINE || nk == TK_SEMI || nk == TK_RBRACE || nk == TK_EOF {
+                return self.ast.add_stmt(STMT_RETURN, "", "", -1, -1, -1, line, col)
+            }
+            let val = self.parse_expr(0, true)
+            return self.ast.add_stmt(STMT_RETURN, "", "", val, -1, -1, line, col)
+        }
+
+        if k == TK_KW_IF {
+            let expr_id = self.parse_if_expr()
+            return self.ast.add_stmt(STMT_IF, "", "", expr_id, -1, -1, line, col)
+        }
+
+        if k == TK_KW_WHILE {
+            let _ = self.bump()
+            let cond = self.parse_expr(0, false)
+            let body = self.parse_block()
+            return self.ast.add_stmt(STMT_WHILE, "", "", cond, body, -1, line, col)
+        }
+
+        if k == TK_KW_LOOP {
+            let _ = self.bump()
+            let body = self.parse_block()
+            return self.ast.add_stmt(STMT_LOOP, "", "", body, -1, -1, line, col)
+        }
+
+        if k == TK_KW_FOR {
+            let _ = self.bump()
+            let var_name = if self.peek_kind() == TK_UNDERSCORE {
+                let _ = self.bump()
+                "_"
+            } else {
+                self.expect_ident("loop variable")
+            }
+            let _ = self.expect(TK_KW_IN)
+            let iter = self.parse_expr(0, false)
+            let body = self.parse_block()
+            return self.ast.add_stmt(STMT_FOR, var_name, "", iter, body, -1, line, col)
+        }
+
+        if k == TK_KW_BREAK {
+            let _ = self.bump()
+            return self.ast.add_stmt(STMT_BREAK, "", "", -1, -1, -1, line, col)
+        }
+
+        if k == TK_KW_CONTINUE {
+            let _ = self.bump()
+            return self.ast.add_stmt(STMT_CONTINUE, "", "", -1, -1, -1, line, col)
+        }
+
+        if k == TK_KW_DISCARD {
+            let _ = self.bump()
+            let e = self.parse_expr(0, true)
+            return self.ast.add_stmt(STMT_DISCARD, "", "", e, -1, -1, line, col)
+        }
+
+        if k == TK_KW_ASSERT {
+            let _ = self.bump()
+            let mut cond = -1
+            let mut msg = -1
+            if self.expect(TK_LPAREN) {
+                self.skip_newlines()
+                cond = self.parse_expr(0, true)
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_newlines()
+                    if self.peek_kind() != TK_RPAREN {
+                        msg = self.parse_expr(0, true)
+                        self.skip_newlines()
+                    }
+                }
+                let _ = self.expect(TK_RPAREN)
+            }
+            return self.ast.add_stmt(STMT_ASSERT, "", "", cond, msg, -1, line, col)
+        }
+
+        if k == TK_KW_UNSAFE {
+            let _ = self.bump()
+            let body = self.parse_block()
+            return self.ast.add_stmt(STMT_UNSAFE, "", "", body, -1, -1, line, col)
+        }
+
+        let lhs = self.parse_expr(0, true)
+        if self.peek_kind() == TK_EQ {
+            let _ = self.bump()
+            self.skip_newlines()
+            let rhs = self.parse_expr(0, true)
+            return self.ast.add_stmt(STMT_ASSIGN, "", "", lhs, rhs, -1, line, col)
+        }
+        return self.ast.add_stmt(STMT_EXPR, "", "", lhs, -1, -1, line, col)
+    }
+
+    // =========================================================================
+    // Expressions (Pratt Precedence + Postfix + Closures + Match)
+    // =========================================================================
+
+    fn parse_if_expr(&mut self) -> Int64 {
+        let line = self.cur_line()
+        let col = self.cur_col()
+        let _ = self.expect(TK_KW_IF)
+        let cond = self.parse_expr(0, false)
+        let then_blk = self.parse_block()
+        let else_blk = if self.peek_kind() == TK_KW_ELSE {
+            let _ = self.bump()
+            if self.peek_kind() == TK_KW_IF {
+                self.parse_if_expr()
+            } else {
+                self.parse_block()
+            }
+        } else {
+            -1
+        }
+        return self.ast.add_expr(EXPR_IF, "if", "", cond, then_blk, line, col)
+    }
+
+    fn parse_pattern(&mut self) -> Unit {
+        let k = self.peek_kind()
+        if k == TK_UNDERSCORE {
+            let _ = self.bump()
+            return
+        }
+        if k == TK_MINUS {
+            let _ = self.bump()
+            let _ = self.bump()
+            return
+        }
+        if k == TK_INT_LIT || k == TK_DEC_LIT || k == TK_STR_LIT || k == TK_KW_TRUE || k == TK_KW_FALSE {
+            let _ = self.bump()
+            return
+        }
+        if k == TK_LPAREN {
+            let _ = self.bump()
+            self.skip_newlines()
+            while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
+                self.parse_pattern()
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_newlines()
+                } else {
+                    break
+                }
+            }
+            let _ = self.expect(TK_RPAREN)
+            return
+        }
+        if k == TK_KW_MUT {
+            let _ = self.bump()
+        }
+        if self.peek_kind() == TK_IDENT {
+            let _ = self.bump()
+            while self.peek_kind() == TK_COLON_COLON {
+                let _ = self.bump()
+                let _ = self.expect_ident("pattern segment")
+            }
+            if self.peek_kind() == TK_LPAREN {
+                let _ = self.bump()
+                self.skip_newlines()
+                while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
+                    self.parse_pattern()
+                    self.skip_newlines()
+                    if self.peek_kind() == TK_COMMA {
+                        let _ = self.bump()
+                        self.skip_newlines()
+                    } else {
+                        break
+                    }
+                }
+                let _ = self.expect(TK_RPAREN)
+            }
+            return
+        }
+        self.err_here("E0103", "expected match pattern, found `" + token_kind_name(k) + "`")
+        let _ = self.bump()
+    }
+
+    fn parse_match_expr(&mut self) -> Int64 {
+        let line = self.cur_line()
+        let col = self.cur_col()
+        let _ = self.bump()
+        let scrutinee = self.parse_expr(0, false)
+        let mut arm_count = 0
+        if self.expect(TK_LBRACE) {
+            self.skip_separators()
+            while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+                let before = self.pos
+                self.parse_pattern()
+                let _ = self.expect(TK_FAT_ARROW)
+                self.skip_newlines()
+                if self.peek_kind() == TK_LBRACE {
+                    let _ = self.parse_block()
+                } else {
+                    let _ = self.parse_expr(0, true)
+                }
+                arm_count = arm_count + 1
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                }
+                self.skip_separators()
+                if self.pos == before {
+                    self.sync_to_stmt()
+                    self.skip_separators()
+                }
+            }
+            let _ = self.expect(TK_RBRACE)
+        }
+        return self.ast.add_expr(EXPR_MATCH, "match", "", scrutinee, arm_count, line, col)
+    }
+
+    fn parse_closure_expr(&mut self, empty_params: Bool) -> Int64 {
+        let line = self.cur_line()
+        let col = self.cur_col()
+        let _ = self.bump()
+        let mut p_count = 0
+        if !empty_params {
+            self.skip_newlines()
+            while self.peek_kind() != TK_PIPE && self.peek_kind() != TK_EOF {
+                if self.peek_kind() == TK_UNDERSCORE {
+                    let _ = self.bump()
+                } else {
+                    let _ = self.expect_ident("closure parameter")
+                }
+                if self.peek_kind() == TK_COLON {
+                    let _ = self.bump()
+                    let _ = self.parse_type()
+                }
+                p_count = p_count + 1
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_newlines()
+                } else {
+                    break
+                }
+            }
+            let _ = self.expect(TK_PIPE)
+        }
+        if self.peek_kind() == TK_ARROW {
+            let _ = self.bump()
+            let _ = self.parse_type()
+        }
+        let body = if self.peek_kind() == TK_LBRACE {
+            self.parse_block()
+        } else {
+            self.parse_expr(0, true)
+        }
+        return self.ast.add_expr(EXPR_CLOSURE, "closure", "", p_count, body, line, col)
+    }
+
+    fn looks_like_struct_lit(&self) -> Bool {
+        if self.peek_kind() != TK_LBRACE {
+            return false
+        }
+        let mut off = 1
+        while self.peek_raw_kind(off) == TK_NEWLINE {
+            off = off + 1
+        }
+        let k1 = self.peek_raw_kind(off)
+        if k1 == TK_RBRACE {
+            return true
+        }
+        if k1 == TK_IDENT {
+            let k2 = self.peek_raw_kind(off + 1)
+            return k2 == TK_COLON || k2 == TK_COMMA || k2 == TK_RBRACE
+        }
+        return false
+    }
+
+    fn parse_turbofish_args(&mut self) -> String {
+        let _ = self.expect(TK_LT)
+        let mut out = "<"
+        let mut first = true
+        self.skip_newlines()
+        while !self.at_gt_generic() && self.peek_kind() != TK_EOF {
+            if !first {
+                out = out + ","
+            }
+            first = false
+            out = out + self.parse_type()
+            self.skip_newlines()
+            if self.peek_kind() == TK_COMMA {
+                let _ = self.bump()
+                self.skip_newlines()
+            } else {
+                break
+            }
+        }
+        let _ = self.expect_gt_generic()
+        return out + ">"
+    }
+
+    fn parse_primary(&mut self, allow_struct_lit: Bool) -> Int64 {
+        let line = self.cur_line()
+        let col = self.cur_col()
+        let k = self.peek_kind()
+
+        if k == TK_INT_LIT {
+            let txt = self.cur_text()
+            let suf = self.ts.suffixes[self.pos]
+            let _ = self.bump()
+            return self.ast.add_expr(EXPR_INT, txt, suf, -1, -1, line, col)
+        }
+
+        if k == TK_DEC_LIT {
+            let txt = self.cur_text()
+            let _ = self.bump()
+            return self.ast.add_expr(EXPR_DEC, txt, "Decimal", -1, -1, line, col)
+        }
+
+        if k == TK_F32_LIT || k == TK_F64_LIT {
+            let txt = self.cur_text()
+            let suf = self.ts.suffixes[self.pos]
+            let _ = self.bump()
+            return self.ast.add_expr(EXPR_FLOAT, txt, suf, -1, -1, line, col)
+        }
+
+        if k == TK_STR_LIT {
+            let txt = self.cur_text()
+            let _ = self.bump()
+            return self.ast.add_expr(EXPR_STR, txt, "", -1, -1, line, col)
+        }
+
+        if k == TK_KW_TRUE || k == TK_KW_FALSE {
+            let txt = self.cur_text()
+            let _ = self.bump()
+            return self.ast.add_expr(EXPR_BOOL, txt, "", -1, -1, line, col)
+        }
+
+        if k == TK_MINUS || k == TK_BANG || k == TK_TILDE || k == TK_STAR {
+            let op = self.cur_text()
+            let _ = self.bump()
+            let operand = self.parse_expr(25, allow_struct_lit)
+            return self.ast.add_expr(EXPR_UNARY, "", op, operand, -1, line, col)
+        }
+
+        if k == TK_AMP {
+            let _ = self.bump()
+            let op = if self.peek_kind() == TK_KW_MUT {
+                let _ = self.bump()
+                "&mut"
+            } else {
+                "&"
+            }
+            let operand = self.parse_expr(25, allow_struct_lit)
+            return self.ast.add_expr(EXPR_UNARY, "", op, operand, -1, line, col)
+        }
+
+        if k == TK_KW_IF {
+            return self.parse_if_expr()
+        }
+
+        if k == TK_KW_MATCH {
+            return self.parse_match_expr()
+        }
+
+        if k == TK_KW_UNSAFE {
+            let _ = self.bump()
+            let blk = self.parse_block()
+            return self.ast.add_expr(EXPR_UNSAFE, "unsafe", "", blk, -1, line, col)
+        }
+
+        if k == TK_LBRACE {
+            let blk = self.parse_block()
+            return self.ast.add_expr(EXPR_BLOCK, "block", "", blk, -1, line, col)
+        }
+
+        if k == TK_PIPE_PIPE {
+            return self.parse_closure_expr(true)
+        }
+
+        if k == TK_PIPE {
+            return self.parse_closure_expr(false)
+        }
+
+        if k == TK_LPAREN {
+            let _ = self.bump()
+            self.skip_newlines()
+            if self.peek_kind() == TK_RPAREN {
+                let _ = self.bump()
+                return self.ast.add_expr(EXPR_TUPLE, "()", "", 0, -1, line, col)
+            }
+            let first = self.parse_expr(0, true)
+            self.skip_newlines()
+            if self.peek_kind() == TK_COMMA {
+                let mut count = 1
+                while self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_newlines()
+                    if self.peek_kind() == TK_RPAREN {
+                        break
+                    }
+                    let _ = self.parse_expr(0, true)
+                    count = count + 1
+                    self.skip_newlines()
+                }
+                let _ = self.expect(TK_RPAREN)
+                return self.ast.add_expr(EXPR_TUPLE, "tuple", "", first, count, line, col)
+            }
+            let _ = self.expect(TK_RPAREN)
+            return first
+        }
+
+        if k == TK_LBRACKET {
+            let _ = self.bump()
+            self.skip_newlines()
+            let mut count = 0
+            let mut first = -1
+            while self.peek_kind() != TK_RBRACKET && self.peek_kind() != TK_EOF {
+                let elem = self.parse_expr(0, true)
+                if count == 0 {
+                    first = elem
+                }
+                count = count + 1
+                self.skip_newlines()
+                if self.peek_kind() == TK_COMMA {
+                    let _ = self.bump()
+                    self.skip_newlines()
+                } else {
+                    break
+                }
+            }
+            let _ = self.expect(TK_RBRACKET)
+            return self.ast.add_expr(EXPR_ARRAY, "array", "", first, count, line, col)
+        }
+
+        if k == TK_IDENT {
+            let mut path = self.cur_text()
+            let mut is_path = false
+            let _ = self.bump()
+            while self.peek_kind() == TK_COLON_COLON {
+                is_path = true
+                let _ = self.bump()
+                if self.peek_kind() == TK_LT {
+                    path = path + "::" + self.parse_turbofish_args()
+                } else {
+                    path = path + "::" + self.expect_ident("path segment")
+                }
+            }
+            if allow_struct_lit && self.looks_like_struct_lit() {
+                let _ = self.bump()
+                self.skip_newlines()
+                let mut f_count = 0
+                while self.peek_kind() != TK_RBRACE && self.peek_kind() != TK_EOF {
+                    let _fn = self.expect_ident("struct literal field")
+                    if self.peek_kind() == TK_COLON {
+                        let _ = self.bump()
+                        self.skip_newlines()
+                        let _fv = self.parse_expr(0, true)
+                    }
+                    f_count = f_count + 1
+                    self.skip_newlines()
+                    if self.peek_kind() == TK_COMMA {
+                        let _ = self.bump()
+                        self.skip_newlines()
+                    } else {
+                        break
+                    }
+                }
+                let _ = self.expect(TK_RBRACE)
+                return self.ast.add_expr(EXPR_STRUCT_LIT, path, "", f_count, -1, line, col)
+            }
+            if is_path {
+                return self.ast.add_expr(EXPR_PATH, path, "", -1, -1, line, col)
+            }
+            return self.ast.add_expr(EXPR_IDENT, path, "", -1, -1, line, col)
+        }
+
+        self.err_here("E0103", "expected expression, found `" + token_kind_name(k) + "`")
+        if k != TK_EOF && k != TK_RBRACE && k != TK_RPAREN && k != TK_NEWLINE {
+            let _ = self.bump()
+        }
+        return self.ast.add_expr(EXPR_ERROR, "", "", -1, -1, line, col)
+    }
+
+    fn parse_postfix(&mut self, init_lhs: Int64) -> Int64 {
+        let mut lhs = init_lhs
+        while true {
+            let line = self.cur_line()
+            let col = self.cur_col()
+            let k = self.peek_kind()
+
+            if k == TK_LPAREN {
+                let _ = self.bump()
+                self.skip_newlines()
+                let mut argc = 0
+                while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
+                    let _ = self.parse_expr(0, true)
+                    argc = argc + 1
+                    self.skip_newlines()
+                    if self.peek_kind() == TK_COMMA {
+                        let _ = self.bump()
+                        self.skip_newlines()
+                    } else {
+                        break
+                    }
+                }
+                let _ = self.expect(TK_RPAREN)
+                lhs = self.ast.add_expr(EXPR_CALL, "", "", lhs, argc, line, col)
+            } else if k == TK_LBRACKET {
+                let _ = self.bump()
+                self.skip_newlines()
+                let idx_expr = self.parse_expr(0, true)
+                self.skip_newlines()
+                let _ = self.expect(TK_RBRACKET)
+                let is_slice = idx_expr >= 0 && self.ast.expr_kinds[idx_expr] == EXPR_RANGE
+                lhs = self.ast.add_expr(
+                if is_slice { EXPR_SLICE } else { EXPR_INDEX },
+                "",
+                "",
+                lhs,
+                idx_expr,
+                line,
+                col,
+                )
+            } else if k == TK_DOT {
+                let _ = self.bump()
+                let nk = self.peek_kind()
+                if nk == TK_INT_LIT || nk == TK_DEC_LIT {
+                    let idx_txt = self.cur_text()
+                    let _ = self.bump()
+                    lhs = self.ast.add_expr(EXPR_TUPLE_INDEX, idx_txt, "", lhs, -1, line, col)
+                } else {
+                    let member = self.expect_ident("field or method name")
+                    if self.peek_kind() == TK_COLON_COLON && self.peek_raw_kind(1) == TK_LT {
+                        let _ = self.bump()
+                        let _ = self.parse_turbofish_args()
+                    }
+                    if self.peek_kind() == TK_LPAREN {
+                        let _ = self.bump()
+                        self.skip_newlines()
+                        let mut argc = 0
+                        while self.peek_kind() != TK_RPAREN && self.peek_kind() != TK_EOF {
+                            let _ = self.parse_expr(0, true)
+                            argc = argc + 1
+                            self.skip_newlines()
+                            if self.peek_kind() == TK_COMMA {
+                                let _ = self.bump()
+                                self.skip_newlines()
+                            } else {
+                                break
+                            }
+                        }
+                        let _ = self.expect(TK_RPAREN)
+                        lhs = self.ast.add_expr(EXPR_METHOD, member, "", lhs, argc, line, col)
+                    } else {
+                        lhs = self.ast.add_expr(EXPR_FIELD, member, "", lhs, -1, line, col)
+                    }
+                }
+            } else if k == TK_QUESTION {
+                let _ = self.bump()
+                lhs = self.ast.add_expr(EXPR_TRY, "", "?", lhs, -1, line, col)
+            } else {
+                break
+            }
+        }
+        return lhs
+    }
+
+    fn parse_expr(&mut self, min_bp: Int64, allow_struct_lit: Bool) -> Int64 {
+        let primary = self.parse_primary(allow_struct_lit)
+        let mut lhs = self.parse_postfix(primary)
+
+        while true {
+            let op_kind = self.peek_kind()
+            let l_bp = infix_left_bp(op_kind)
+            if l_bp == 0 || l_bp < min_bp {
+                break
+            }
+            let line = self.cur_line()
+            let col = self.cur_col()
+            let op_text = self.cur_text()
+            let _ = self.bump()
+            self.skip_newlines()
+            let rhs = self.parse_expr(l_bp + 1, allow_struct_lit)
+            let kind = if op_kind == TK_DOT_DOT { EXPR_RANGE } else { EXPR_BINARY }
+            lhs = self.ast.add_expr(kind, "", op_text, lhs, rhs, line, col)
+        }
+        return lhs
+    }
+}
+
+/// Parses a lexed `TokenStream` and lexer `DiagBag` into a complete `ParseOutput`.
+pub fn parse_tokens(tokens: TokenStream, diags: DiagBag) -> ParseOutput {
+    let tok_count = tokens.len()
+    let mut parser = Parser {
+        ts: tokens,
+        pos: 0,
+        pending_gt: 0,
+        ast: Ast::new(),
+        diags: diags,
+    }
+    parser.parse_program()
+    return ParseOutput {
+        ast: parser.ast,
+        diags: parser.diags,
+        token_count: tok_count,
+    }
+}

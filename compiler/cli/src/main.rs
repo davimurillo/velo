@@ -1,6 +1,8 @@
 //! `velo` toolchain CLI entry point (VELO-SPEC-007, VELO-SPEC-009, VELO-SPEC-019).
 
 mod docgen;
+mod json;
+mod lsp;
 
 use std::env;
 use std::fs;
@@ -8,10 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use velo_diagnostics::DiagnosticPolicy;
 use velo_driver::{
-    CompileOptions, CompileTarget, DiagnosticFormat, Profile, RunCapabilities, check_file,
-    compile_file, emit_c_header, emit_web_bindings, find_clang, find_native_runtime_lib,
-    find_wasmtime, link_llvm_ir_to_native_with_links, run_native_with_caps, run_velo_tests_file,
-    run_wasm_with_caps,
+    CompileOptions, CompileTarget, DiagnosticFormat, Profile, RunCapabilities, TestOptions,
+    check_file, compile_file, emit_c_header, emit_web_bindings, find_clang,
+    find_native_runtime_lib, find_wasmtime, generate_default_test_seed,
+    link_llvm_ir_to_native_with_links, run_native_with_caps, run_velo_tests_file_with_options,
+    run_wasm_with_caps, validate_mock_fs_rel_path,
 };
 use velo_fmt::format_source;
 use velo_optimizer::OptLevel;
@@ -47,6 +50,7 @@ fn main() -> ExitCode {
         "fmt" => cmd_fmt(&args[1..]),
         "doc" => cmd_doc(&args[1..]),
         "lock" => cmd_lock(&args[1..]),
+        "lsp" => lsp::run_lsp(),
         other => {
             eprintln!("error: unknown subcommand `{other}`");
             print_usage();
@@ -57,7 +61,7 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     println!(
-        "VELO Universal Programming Language Toolchain (v{})\n\
+        "VELO — Versatile Engineering Language & Operations Toolchain (v{})\n\
          \n\
          USAGE:\n\
          \tvelo <COMMAND> [OPTIONS]\n\
@@ -72,6 +76,7 @@ fn print_usage() {
          \tfmt   <path>        Format `.velo` files canonically (use `--check` for CI)\n\
          \tdoc   [path]        Generate Markdown API documentation (`-o <file.md>`)\n\
          \tlock  [--check]     Generate or verify deterministic `velo.lock` (SHA-256)\n\
+         \tlsp                 Start official VELO Language Server (LSP 3.17 over stdio)\n\
          \tdoctor              Inspect toolchain, ABI, backends, and active verifiers\n\
          \n\
          OPTIONS:\n\
@@ -86,10 +91,16 @@ fn print_usage() {
          \t--opt-level <0|1>            Optimization level (default: 1)\n\
          \t--deny unused-result         Elevate W0101 unused Result warnings to errors\n\
          \t--deny warnings              Elevate all warnings to errors\n\
-         \t--allow-fs <dir>             Grant sandboxed FS access to <dir> during `velo run` (repeatable)\n\
-         \t--allow-env[=<KEY>]          Grant sandboxed env/args access during `velo run`\n\
-         \t--env <KEY=VAL>              Pass an explicit env var into `velo run` (enables env)\n\
-         \t--allow-random               Grant OS/WASI CSPRNG access during `velo run`\n\
+         \t--allow-fs <dir>             Grant sandboxed FS access to <dir> during `velo run` / `test` (repeatable)\n\
+         \t--allow-env[=<KEY>]          Grant sandboxed env/args access during `velo run` / `test`\n\
+         \t--env <KEY=VAL>              Pass an explicit env var into `velo run` / `test` (enables env)\n\
+         \t--allow-random               Grant OS/WASI CSPRNG access during `velo run` / `test`\n\
+         \t--seed <u64>                 Set deterministic property/mock seed for `velo test`\n\
+         \t--filter <substr>            Run only `test_*` functions matching <substr> (`velo test`)\n\
+         \t--mock-fs                    Give each `velo test` case a clean ephemeral virtual FS sandbox\n\
+         \t--mock-fs-file <rel=data>    Pre-populate relative fixture in `--mock-fs` (repeatable)\n\
+         \t--mock-random                Use deterministic SplitMix64 CSPRNG seeded by `--seed` (`velo test`)\n\
+         \t--mock-all                   Enable `--mock-fs`, `--mock-random`, and synthetic `VELO_TEST_SEED` (`velo test`)\n\
          \t--format <text|json>         Diagnostic output format (default: text)\n\
          \t--check                      Check formatting without writing (`fmt`)",
         env!("CARGO_PKG_VERSION")
@@ -105,7 +116,7 @@ fn cmd_doctor() -> ExitCode {
     println!("  decimal engine:  native 128-bit base-10 exact (38 digits, 6 rounding modes, zero f64)");
     println!("  active backends: wasm32-wasi (Default-Deny WASI sandbox), native (LLVM IR -> machine code)");
     println!("  active profiles: easy, pro, systems");
-    println!("  active tools:    check, build, run, test, fmt, doc, lock, new, init, emit-c-header, emit-web-bindings, vpm (velo.toml + velo.lock SHA-256)");
+    println!("  active tools:    check, build, run, test, fmt, doc, lock, lsp, new, init, emit-c-header, emit-web-bindings, vpm (velo.toml + velo.lock SHA-256)");
     println!("  active checks:   lexer, parser, resolve, types, decimal-exact, mutability, result-must-use, exhaustiveness, ir-verifier, ownership-cfg, effects-default-deny, ffi-boundaries");
 
     let mut ok = true;
@@ -215,6 +226,12 @@ struct ParsedArgs {
     format: DiagnosticFormat,
     options: CompileOptions,
     caps: RunCapabilities,
+    test_seed: Option<u64>,
+    test_filter: Option<String>,
+    mock_fs: bool,
+    mock_fs_files: Vec<(PathBuf, Vec<u8>)>,
+    mock_random: bool,
+    mock_all: bool,
 }
 
 fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
@@ -244,6 +261,12 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut check_only = false;
     let mut format = DiagnosticFormat::Text;
     let mut caps = RunCapabilities::default();
+    let mut test_seed: Option<u64> = None;
+    let mut test_filter: Option<String> = None;
+    let mut mock_fs = false;
+    let mut mock_fs_files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut mock_random = false;
+    let mut mock_all = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -284,6 +307,56 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
             }
             "--allow-random" => {
                 caps.allow_random = true;
+            }
+            "--seed" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing integer seed after `--seed`")?;
+                let parsed = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid `--seed` value `{raw}` (expected unsigned 64-bit integer)"))?;
+                test_seed = Some(parsed);
+            }
+            arg if arg.starts_with("--seed=") => {
+                let raw = &arg["--seed=".len()..];
+                let parsed = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid `--seed` value `{raw}` (expected unsigned 64-bit integer)"))?;
+                test_seed = Some(parsed);
+            }
+            "--filter" => {
+                i += 1;
+                let pat = args.get(i).ok_or("missing pattern after `--filter`")?;
+                test_filter = Some(pat.clone());
+            }
+            arg if arg.starts_with("--filter=") => {
+                let pat = &arg["--filter=".len()..];
+                if pat.is_empty() {
+                    return Err("empty pattern in `--filter=`".to_string());
+                }
+                test_filter = Some(pat.to_string());
+            }
+            "--mock-fs" => {
+                mock_fs = true;
+            }
+            "--mock-fs-file" => {
+                i += 1;
+                let spec = args
+                    .get(i)
+                    .ok_or("missing `<rel_path>=<content>` after `--mock-fs-file`")?;
+                let (rel, content) = spec.split_once('=').ok_or_else(|| {
+                    format!("expected `<rel_path>=<content>` after `--mock-fs-file`, found `{spec}`")
+                })?;
+                let clean = validate_mock_fs_rel_path(rel)?;
+                mock_fs = true;
+                mock_fs_files.push((clean, content.as_bytes().to_vec()));
+            }
+            "--mock-random" => {
+                mock_random = true;
+            }
+            "--mock-all" => {
+                mock_all = true;
+                mock_fs = true;
+                mock_random = true;
             }
             "-o" => {
                 i += 1;
@@ -399,6 +472,12 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
         format,
         options,
         caps,
+        test_seed,
+        test_filter,
+        mock_fs,
+        mock_fs_files,
+        mock_random,
+        mock_all,
     })
 }
 
@@ -604,6 +683,12 @@ fn cmd_run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if parsed.mock_random || parsed.mock_fs || parsed.mock_all || parsed.test_seed.is_some() {
+        eprintln!(
+            "error: `--mock-fs`, `--mock-random`, `--mock-all`, and `--seed` are exclusive to `velo test` (never allowed in `velo run`)"
+        );
+        return ExitCode::from(2);
+    }
     let file = match resolve_entry_file(&parsed) {
         Ok(f) => f,
         Err(e) => {
@@ -685,12 +770,29 @@ fn cmd_test(args: &[String]) -> ExitCode {
     }
     velo_files.sort();
 
+    let active_seed = parsed.test_seed.unwrap_or_else(generate_default_test_seed);
+    let mut caps = parsed.caps;
+    if parsed.mock_all {
+        caps.env_vars
+            .push(("VELO_TEST_SEED".to_string(), active_seed.to_string()));
+    }
+    let test_opts = TestOptions {
+        seed: parsed.test_seed,
+        filter: parsed.test_filter,
+        mock_fs: parsed.mock_fs,
+        mock_fs_files: parsed.mock_fs_files,
+        mock_random: parsed.mock_random,
+        caps,
+    };
+
     let mut total_passed = 0usize;
     let mut total_failed = 0usize;
     let mut had_compile_error = false;
+    let mut reported_seed = active_seed;
 
     for file in velo_files {
-        let report = run_velo_tests_file(&file, parsed.options);
+        let report = run_velo_tests_file_with_options(&file, parsed.options, &test_opts);
+        reported_seed = report.seed;
         if let Some(err) = &report.compile_error {
             had_compile_error = true;
             eprintln!("COMPILE FAIL {}:\n{err}", report.file);
@@ -699,7 +801,12 @@ fn cmd_test(args: &[String]) -> ExitCode {
         if report.cases.is_empty() {
             continue;
         }
-        println!("running {} test(s) in {}", report.cases.len(), report.file);
+        println!(
+            "running {} test(s) in {} (seed={})",
+            report.cases.len(),
+            report.file,
+            reported_seed
+        );
         for case in &report.cases {
             if case.passed {
                 println!("  test {} ... ok ({:.2} ms)", case.name, case.duration_ms);
@@ -715,15 +822,19 @@ fn cmd_test(args: &[String]) -> ExitCode {
     }
 
     println!(
-        "\ntest result: {}. {} passed; {} failed",
+        "\ntest result: {}. {} passed; {} failed (seed={})",
         if total_failed == 0 && !had_compile_error {
             "ok"
         } else {
             "FAILED"
         },
         total_passed,
-        total_failed
+        total_failed,
+        reported_seed
     );
+    if total_failed > 0 {
+        println!("reproduce with: velo test --seed {reported_seed}");
+    }
 
     if total_failed == 0 && !had_compile_error {
         ExitCode::SUCCESS

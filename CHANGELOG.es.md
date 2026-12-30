@@ -2,9 +2,32 @@
   <img src="docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Registro de Cambios — VELO Universal Programming Language
+# Registro de Cambios — VELO (*Lenguaje Versátil de Ingeniería y Operaciones*)
 
 > 🌐 **Idioma / Language:** [English (`CHANGELOG.md`)](CHANGELOG.md) | **Español**
+
+---
+
+## `v0.6.0-dev` (En Progreso — Hitos M26–M28 Verificados)
+
+### M28 — Compilador *Self-Hosting* `veloc` Etapa 1 (Parte 1: Lexer, Parser, AST y Diagnósticos JSON en 100% VELO Puro) (`VELO-SPEC-031`)
+- Se creó el paquete real del compilador *self-hosted* **`veloc/`** en 100% VELO puro (`veloc/velo.toml` + `veloc/src/{span,diag,token,lexer,ast,parser,main}.velo`, cero código Rust dentro de `veloc/`):
+  - Lexer completo `VELO-SPEC-001` (`lexer.velo` + `token.velo` + `span.velo`) preservando literales decimales base-10 exactos verbatim sin `Float64`, con soporte para `0x`/`0b`/`0o`, sufijos `i8..u64`/`f32`/`f64`, escapes UTF-8, comentarios `/* */` anidados, índice línea/columna `LineIndex` 1-based y diagnósticos `E0001..E0005`.
+  - AST tipado indexado en arena (`ast.velo`) y parser Pratt + descenso recursivo completo (`parser.velo`) cubriendo toda la gramática VELO v0.5/v0.6 (`import`, `fn`, `struct`, `enum`, `trait`, `impl`, `const`, `type`, `extern "C"`, `#[repr(C)]`, genéricos anidados `>>`, *struct shorthand*, `.0.1`, `match`, *closures*, `unsafe`, `effects [...]`) con recuperación multi-error `E0101..E0103` y CLI JSON RFC 8259 (`self-check`, `lex`, `parse [--ast]`).
+- Se corrigió el lowering real de `Item::Const` / `pub const` en `compiler/ir/src/lib.rs`, detectado durante el *dogfooding* de *self-hosting*, soportando constantes de todos los tipos núcleo (`Int8..UInt64`, `Decimal`, `Bool`, `String` y expresiones constantes).
+- Verificado en `AT-35a..d` en **WASM/WASI y LLVM Nativo**: `veloc` autoparsea sus **7** archivos fuente propios (`veloc/src/*.velo`) y **10** archivos complejos del repositorio (incluyendo `pqc_financial_vault.velo`, `pqc_dsa.velo` y `std::testing`) con 0 errores y JSON bit-a-bit idéntico, pasa `velo fmt --check` / `velo doc` / `velo test` y reporta diagnósticos negativos exactos + rechazo *Default Deny* (**158/158** pruebas del workspace en verde, 0 advertencias de Clippy).
+
+### M27 — `velo test` v2: Property-Based Testing en VELO Puro (`std::testing`) y Efectos Mockeables Deterministas (`VELO-SPEC-030`)
+- Se añadió el módulo en VELO puro **`std::testing`** (`standard_library/core/testing.velo`, 14.º módulo `std::*`, integrado en el autocompletado de `velo lsp`) con PRNG determinista SplitMix64 **`Rng`**, generadores con sesgo a valores frontera (`Int64`, `Decimal` financiero exacto sin `Float64`, `Bytes`, `String` ASCII) y **shrinking automático** hasta el contraejemplo mínimo (`check_i64`, `check_i64_pair`, `check_decimal`, `check_bytes`), junto a `test_seed` y reportes estructurados en `stderr` (`assert_*_prop`).
+- Se amplió **`velo test`** (`compiler/driver`, `compiler/cli`, `compiler/codegen`, `runtime/ffi`) con `--seed <u64>`, `--filter <substr>`, sandbox de sistema de archivos efímero aislado por caso de prueba (`--mock-fs`, `--mock-fs-file <rel=data>` con validación anti-escape y limpieza automática), CSPRNG determinista SplitMix64 exclusivo de pruebas (`--mock-random`, idéntico bit-a-bit entre WASM/WASI, LLVM Nativo y `std::testing::Rng::new`), `--mock-all`, sugerencia de reproducción ante fallo (`reproduce with: velo test --seed <N>`) y rechazo estricto de `--mock-*`/`--seed` en `velo run`.
+- Se cerró la paridad *Default Deny* en `velo test --target native` (enrutando pruebas nativas mediante `run_native_with_caps` con `__VELO_SANDBOX=1`) y se corrigió la emisión de la tabla `funcref` WASM (Sección 4 en `wasm_bin.rs`/`codegen`) cuando existe `call_indirect` en módulos con cero *closures* instanciados.
+- Se añadió [`examples/property_testing_financial.velo`](examples/property_testing_financial.velo) y se verificó extremo a extremo en WASM/WASI y LLVM Nativo en `AT-34a..d` (**154/154** pruebas del workspace en verde, 0 advertencias de Clippy).
+
+### M26 — Política Formal de Seguridad (`SECURITY.md`) y Servidor Oficial `velo lsp` Cero Dependencias (`VELO-SPEC-029`)
+- Se añadieron políticas de seguridad bilingües en la raíz ([`SECURITY.md`](SECURITY.md) y [`SECURITY.es.md`](SECURITY.es.md)) declarando transparentemente garantías verificadas, límites actuales (auditoría FIPS 140-3, fronteras `unsafe`/`ffi.unsafe`, hashing determinista FNV-1a) y reporte privado de vulnerabilidades.
+- Se expuso `velo_driver::AnalysisSnapshot` y `analyze_source_with_path` en `compiler/driver/src/lib.rs` reutilizando el pipeline estático real del compilador sin ejecutar código de usuario ni duplicar fases.
+- Se implementó el servidor oficial **LSP 3.17** **`velo lsp`** (`compiler/cli/src/json.rs` + `compiler/cli/src/lsp.rs`) con cero crates Rust externos y `#![forbid(unsafe_code)]`: JSON-RPC 2.0 `Content-Length` sobre `stdio`, `textDocument/publishDiagnostics` en vivo, `textDocument/hover` con tipos inferidos, `effects` y comentarios `///`, `textDocument/definition`, `textDocument/completion` contextual (`RoundingMode::*`, `std::*`, `std::crypto::*`, `.`, símbolos locales, tipos y palabras clave), `textDocument/formatting` canónico (`velo-fmt`) y `textDocument/documentSymbol` jerárquico.
+- Se añadieron guías bilingües para Neovim, Helix, Zed y VS Code ([`editors/README.md`](editors/README.md) y [`editors/README.es.md`](editors/README.es.md)) y se verificaron sesiones `velo lsp` reales en vivo en `AT-33a..d` + pruebas unitarias JSON de `velo-cli` (**150/150** pruebas del workspace en verde, 0 advertencias de Clippy).
 
 ---
 
