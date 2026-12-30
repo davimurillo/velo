@@ -1,0 +1,652 @@
+/// VELO Standard Library — `std::crypto::pqc` (`VELO-SPEC-025`, M22)
+///
+/// Pure-VELO NIST FIPS 203 `ML-KEM-768` post-quantum Key Encapsulation Mechanism
+/// ($n = 256, q = 3329, k = 3, \eta_1 = 2, \eta_2 = 2, d_u = 10, d_v = 4$).
+///
+/// Built directly on `std::sha3` (FIPS 202) and `std::crypto` (OS/WASI CSPRNG,
+/// volatile `zeroize`, constant-time `ct_eq`, `ct_select_u8`, `ct_select_i16`).
+/// All modular reductions and compressions are branchless and division-free.
+
+import std::sha3 { sha3_256, sha3_512, shake128, shake256 }
+import std::crypto { random_bytes, zeroize, ct_eq, ct_select_u8, ct_select_i16 }
+
+/// Non-`Copy` ML-KEM-768 key pair (Move semantics prevent accidental secret cloning).
+/// - `ek`: 1,184-byte encapsulation (public) key.
+/// - `dk`: 2,400-byte decapsulation (secret) key.
+pub struct MlKem768KeyPair {
+    pub ek: Bytes,
+    pub dk: Bytes,
+}
+
+/// Non-`Copy` ML-KEM-768 encapsulation output.
+/// - `ciphertext`: 1,088-byte ciphertext to transmit to the key holder.
+/// - `shared_secret`: 32-byte shared secret key.
+pub struct MlKem768Encap {
+    pub ciphertext: Bytes,
+    pub shared_secret: Bytes,
+}
+
+// =============================================================================
+// 1. Branchless Field Arithmetic in Z_3329 and FIPS 203 NTT Constants
+// =============================================================================
+
+fn mod_q(x: Int64) -> Int16 {
+    // Floor Barrett reduction: floor(2^26 / 3329) = 20158.
+    // Exact and non-negative for all 0 <= x < 3329^2 + 10000.
+    let qh = (x * 20158) >> 26
+    let r = (x - qh * 3329).wrapping_to_i16()
+    return ct_select_i16(r >= 3329i16, r - 3329i16, r)
+}
+
+fn add_q(a: Int16, b: Int16) -> Int16 {
+    let s = a + b
+    return ct_select_i16(s >= 3329i16, s - 3329i16, s)
+}
+
+fn sub_q(a: Int16, b: Int16) -> Int16 {
+    let d = a - b
+    return ct_select_i16(d < 0i16, d + 3329i16, d)
+}
+
+fn mul_q(a: Int16, b: Int16) -> Int16 {
+    return mod_q(Int64::from_i16(a) * Int64::from_i16(b))
+}
+
+fn compress_d(x: Int16, d: UInt32, mask: Int64) -> Int64 {
+    // Division-free branchless FIPS 203 Compress_d(x) using ceil(2^32 / 3329) = 1290168.
+    let num = (Int64::from_i16(x) << d) + 1664
+    let q_est = (num * 1290168) >> 32
+    return q_est & mask
+}
+
+fn decompress_d(y: Int64, d: UInt32, half: Int64) -> Int16 {
+    return (((y * 3329) + half) >> d).wrapping_to_i16()
+}
+
+fn zetas_table() -> Vec<Int16> {
+    return [
+    1i16, 1729i16, 2580i16, 3289i16, 2642i16, 630i16, 1897i16, 848i16,
+    1062i16, 1919i16, 193i16, 797i16, 2786i16, 3260i16, 569i16, 1746i16,
+    296i16, 2447i16, 1339i16, 1476i16, 3046i16, 56i16, 2240i16, 1333i16,
+    1426i16, 2094i16, 535i16, 2882i16, 2393i16, 2879i16, 1974i16, 821i16,
+    289i16, 331i16, 3253i16, 1756i16, 1197i16, 2304i16, 2277i16, 2055i16,
+    650i16, 1977i16, 2513i16, 632i16, 2865i16, 33i16, 1320i16, 1915i16,
+    2319i16, 1435i16, 807i16, 452i16, 1438i16, 2868i16, 1534i16, 2402i16,
+    2647i16, 2617i16, 1481i16, 648i16, 2474i16, 3110i16, 1227i16, 910i16,
+    17i16, 2761i16, 583i16, 2649i16, 1637i16, 723i16, 2288i16, 1100i16,
+    1409i16, 2662i16, 3281i16, 233i16, 756i16, 2156i16, 3015i16, 3050i16,
+    1703i16, 1651i16, 2789i16, 1789i16, 1847i16, 952i16, 1461i16, 2687i16,
+    939i16, 2308i16, 2437i16, 2388i16, 733i16, 2337i16, 268i16, 641i16,
+    1584i16, 2298i16, 2037i16, 3220i16, 375i16, 2549i16, 2090i16, 1645i16,
+    1063i16, 319i16, 2773i16, 757i16, 2099i16, 561i16, 2466i16, 2594i16,
+    2804i16, 1092i16, 403i16, 1026i16, 1143i16, 2150i16, 2775i16, 886i16,
+    1722i16, 1212i16, 1874i16, 1029i16, 2110i16, 2935i16, 885i16, 2154i16,
+    ]
+}
+
+// =============================================================================
+// 2. Polynomial Helpers & In-Place NTT / InvNTT (FIPS 203 Algorithms 9, 10, 11)
+// =============================================================================
+
+fn poly_zeros(len: Int64) -> Vec<Int16> {
+    let mut out = Vec::<Int16>::new()
+    let mut i = 0
+    while i < len {
+        out.push(0i16)
+        i = i + 1
+    }
+    return out
+}
+
+fn ntt(f: &mut [Int16], zetas: &[Int16]) -> Unit {
+    let mut idx = 1
+    let mut step = 128
+    while step >= 2 {
+        let mut start = 0
+        while start < 256 {
+            let zeta = zetas[idx]
+            idx = idx + 1
+            let mut j = start
+            while j < start + step {
+                let t = mul_q(zeta, f[j + step])
+                let fj = f[j]
+                f[j + step] = sub_q(fj, t)
+                f[j] = add_q(fj, t)
+                j = j + 1
+            }
+            start = start + 2 * step
+        }
+        step = step / 2
+    }
+}
+
+fn inv_ntt(f: &mut [Int16], zetas: &[Int16]) -> Unit {
+    let mut idx = 127
+    let mut step = 2
+    while step <= 128 {
+        let mut start = 0
+        while start < 256 {
+            let zeta = zetas[idx]
+            idx = idx - 1
+            let mut j = start
+            while j < start + step {
+                let t = f[j]
+                let fjl = f[j + step]
+                f[j] = add_q(t, fjl)
+                f[j + step] = mul_q(zeta, sub_q(fjl, t))
+                j = j + 1
+            }
+            start = start + 2 * step
+        }
+        step = step * 2
+    }
+    let mut i = 0
+    while i < 256 {
+        // 128^-1 mod 3329 = 3303
+        f[i] = mul_q(f[i], 3303i16)
+        i = i + 1
+    }
+}
+
+fn basemul_acc(dst: &mut [Int16], f: &[Int16], f_off: Int64, g: &[Int16], g_off: Int64, zetas: &[Int16]) -> Unit {
+    let mut i = 0
+    while i < 128 {
+        let z = zetas[64 + (i / 2)]
+        let gamma = ct_select_i16((i % 2) == 0, z, 3329i16 - z)
+        let a0 = f[f_off + 2 * i]
+        let a1 = f[f_off + 2 * i + 1]
+        let b0 = g[g_off + 2 * i]
+        let b1 = g[g_off + 2 * i + 1]
+        let c0 = add_q(mul_q(a0, b0), mul_q(mul_q(a1, b1), gamma))
+        let c1 = add_q(mul_q(a0, b1), mul_q(a1, b0))
+        dst[2 * i] = add_q(dst[2 * i], c0)
+        dst[2 * i + 1] = add_q(dst[2 * i + 1], c1)
+        i = i + 1
+    }
+}
+
+fn poly_add_in_place(dst: &mut [Int16], rhs: &[Int16], rhs_off: Int64) -> Unit {
+    let mut i = 0
+    while i < 256 {
+        dst[i] = add_q(dst[i], rhs[rhs_off + i])
+        i = i + 1
+    }
+}
+
+fn poly_sub_in_place(dst: &mut [Int16], rhs: &[Int16]) -> Unit {
+    let mut i = 0
+    while i < 256 {
+        dst[i] = sub_q(dst[i], rhs[i])
+        i = i + 1
+    }
+}
+
+// =============================================================================
+// 3. Sampling Algorithms (FIPS 203 Algorithms 7 & 8)
+// =============================================================================
+
+fn append_bytes(dst: &mut Bytes, src: &[UInt8], start: Int64, len: Int64) -> Unit {
+    let mut i = 0
+    while i < len {
+        dst.push(src[start + i])
+        i = i + 1
+    }
+}
+
+fn slice_copy(src: &[UInt8], start: Int64, len: Int64) -> Bytes {
+    let mut out = Bytes::new()
+    append_bytes(&mut out, src, start, len)
+    return out
+}
+
+fn sample_ntt(rho: &[UInt8], rho_off: Int64, b1: UInt8, b2: UInt8) -> Result<Vec<Int16>, Error> {
+    let mut seed = Bytes::new()
+    append_bytes(&mut seed, rho, rho_off, 32)
+    seed.push(b1)
+    seed.push(b2)
+
+    let mut out_len = 840
+    while true {
+        let buf = shake128(seed.as_slice(), out_len)?
+        let mut poly = Vec::<Int16>::new()
+        let mut pos = 0
+        while poly.len() < 256 && pos + 3 <= buf.len() {
+            let b0 = Int16::from_u8(buf[pos])
+            let b1_val = Int16::from_u8(buf[pos + 1])
+            let b2_val = Int16::from_u8(buf[pos + 2])
+            let d1 = b0 | ((b1_val & 0x0Fi16) << 8)
+            let d2 = (b1_val >> 4) | (b2_val << 4)
+            pos = pos + 3
+            if d1 < 3329i16 {
+                poly.push(d1)
+            }
+            if d2 < 3329i16 && poly.len() < 256 {
+                poly.push(d2)
+            }
+        }
+        if poly.len() == 256 {
+            return Ok(poly)
+        }
+        out_len = out_len + 168
+    }
+    return Err(Error::from_code(5))
+}
+
+fn sample_cbd2_into(dst: &mut [Int16], sigma: &[UInt8], sigma_off: Int64, nonce: UInt8) -> Result<Unit, Error> {
+    let mut seed = Bytes::new()
+    append_bytes(&mut seed, sigma, sigma_off, 32)
+    seed.push(nonce)
+    let mut buf = shake256(seed.as_slice(), 128)?
+    zeroize(seed.as_mut_slice())
+
+    let mut i = 0
+    while i < 128 {
+        let b = Int16::from_u8(buf[i])
+        let x0 = (b & 1i16) + ((b >> 1) & 1i16)
+        let y0 = ((b >> 2) & 1i16) + ((b >> 3) & 1i16)
+        dst[2 * i] = sub_q(x0, y0)
+        let x1 = ((b >> 4) & 1i16) + ((b >> 5) & 1i16)
+        let y1 = ((b >> 6) & 1i16) + ((b >> 7) & 1i16)
+        dst[2 * i + 1] = sub_q(x1, y1)
+        i = i + 1
+    }
+    zeroize(buf.as_mut_slice())
+    return Ok(())
+}
+
+// =============================================================================
+// 4. Byte Encoding, Decoding & Compression (FIPS 203 Algorithms 5 & 6)
+// =============================================================================
+
+fn encode_12_into(out: &mut Bytes, f: &[Int16], f_off: Int64) -> Unit {
+    let mut i = 0
+    while i < 256 {
+        let a = f[f_off + i]
+        let b = f[f_off + i + 1]
+        out.push((a & 0xFFi16).wrapping_to_u8())
+        out.push((((a >> 8) & 0x0Fi16) | ((b & 0x0Fi16) << 4)).wrapping_to_u8())
+        out.push(((b >> 4) & 0xFFi16).wrapping_to_u8())
+        i = i + 2
+    }
+}
+
+fn decode_12_into(dst: &mut [Int16], buf: &[UInt8], off: Int64, check_q: Bool) -> Result<Unit, Error> {
+    let mut i = 0
+    while i < 128 {
+        let b0 = Int16::from_u8(buf[off + 3 * i])
+        let b1 = Int16::from_u8(buf[off + 3 * i + 1])
+        let b2 = Int16::from_u8(buf[off + 3 * i + 2])
+        let a = b0 | ((b1 & 0x0Fi16) << 8)
+        let b = (b1 >> 4) | (b2 << 4)
+        if check_q {
+            if a >= 3329i16 || b >= 3329i16 {
+                return Err(Error::from_code(5))
+            }
+            dst[2 * i] = a
+            dst[2 * i + 1] = b
+        } else {
+            dst[2 * i] = ct_select_i16(a >= 3329i16, a - 3329i16, a)
+            dst[2 * i + 1] = ct_select_i16(b >= 3329i16, b - 3329i16, b)
+        }
+        i = i + 1
+    }
+    return Ok(())
+}
+
+fn encode_10_into(out: &mut Bytes, f: &[Int16], f_off: Int64) -> Unit {
+    let mut i = 0
+    while i < 256 {
+        let c0 = compress_d(f[f_off + i], 10u32, 0x3FF)
+        let c1 = compress_d(f[f_off + i + 1], 10u32, 0x3FF)
+        let c2 = compress_d(f[f_off + i + 2], 10u32, 0x3FF)
+        let c3 = compress_d(f[f_off + i + 3], 10u32, 0x3FF)
+        out.push((c0 & 0xFF).wrapping_to_u8())
+        out.push((((c0 >> 8) & 0x03) | ((c1 & 0x3F) << 2)).wrapping_to_u8())
+        out.push((((c1 >> 6) & 0x0F) | ((c2 & 0x0F) << 4)).wrapping_to_u8())
+        out.push((((c2 >> 4) & 0x3F) | ((c3 & 0x03) << 6)).wrapping_to_u8())
+        out.push(((c3 >> 2) & 0xFF).wrapping_to_u8())
+        i = i + 4
+    }
+}
+
+fn decode_10_into(dst: &mut [Int16], buf: &[UInt8], off: Int64) -> Unit {
+    let mut i = 0
+    while i < 64 {
+        let b0 = Int64::from_u8(buf[off + 5 * i])
+        let b1 = Int64::from_u8(buf[off + 5 * i + 1])
+        let b2 = Int64::from_u8(buf[off + 5 * i + 2])
+        let b3 = Int64::from_u8(buf[off + 5 * i + 3])
+        let b4 = Int64::from_u8(buf[off + 5 * i + 4])
+        let c0 = b0 | ((b1 & 0x03) << 8)
+        let c1 = (b1 >> 2) | ((b2 & 0x0F) << 6)
+        let c2 = (b2 >> 4) | ((b3 & 0x3F) << 4)
+        let c3 = (b3 >> 6) | (b4 << 2)
+        dst[4 * i] = decompress_d(c0, 10u32, 512)
+        dst[4 * i + 1] = decompress_d(c1, 10u32, 512)
+        dst[4 * i + 2] = decompress_d(c2, 10u32, 512)
+        dst[4 * i + 3] = decompress_d(c3, 10u32, 512)
+        i = i + 1
+    }
+}
+
+fn encode_4_into(out: &mut Bytes, f: &[Int16]) -> Unit {
+    let mut i = 0
+    while i < 256 {
+        let c0 = compress_d(f[i], 4u32, 0x0F)
+        let c1 = compress_d(f[i + 1], 4u32, 0x0F)
+        out.push((c0 | (c1 << 4)).wrapping_to_u8())
+        i = i + 2
+    }
+}
+
+fn decode_4(buf: &[UInt8], off: Int64) -> Vec<Int16> {
+    let mut dst = poly_zeros(256)
+    let mut i = 0
+    while i < 128 {
+        let b = Int64::from_u8(buf[off + i])
+        dst[2 * i] = decompress_d(b & 0x0F, 4u32, 8)
+        dst[2 * i + 1] = decompress_d(b >> 4, 4u32, 8)
+        i = i + 1
+    }
+    return dst
+}
+
+fn encode_1(f: &[Int16]) -> Bytes {
+    let mut out = Bytes::new()
+    let mut byte_idx = 0
+    while byte_idx < 32 {
+        let mut acc = 0u8
+        let mut bit = 0
+        while bit < 8 {
+            let coeff = f[byte_idx * 8 + bit]
+            let b = compress_d(coeff, 1u32, 1).wrapping_to_u8()
+            let shift = UInt32::try_from_i64(bit).unwrap()
+            acc = acc | (b << shift)
+            bit = bit + 1
+        }
+        out.push(acc)
+        byte_idx = byte_idx + 1
+    }
+    return out
+}
+
+fn decode_1(buf: &[UInt8]) -> Vec<Int16> {
+    let mut dst = poly_zeros(256)
+    let mut byte_idx = 0
+    while byte_idx < 32 {
+        let b = Int64::from_u8(buf[byte_idx])
+        let mut bit = 0
+        while bit < 8 {
+            let shift = UInt32::try_from_i64(bit).unwrap()
+            let v = (b >> shift) & 1
+            dst[byte_idx * 8 + bit] = decompress_d(v, 1u32, 1)
+            bit = bit + 1
+        }
+        byte_idx = byte_idx + 1
+    }
+    return dst
+}
+
+// =============================================================================
+// 5. K-PKE Internal Primitives (FIPS 203 Algorithms 13, 14, 15; k = 3)
+// =============================================================================
+
+struct KpkeKeyPair {
+    ek_pke: Bytes,
+    dk_pke: Bytes,
+}
+
+fn kpke_keygen(d: &[UInt8], zetas: &[Int16]) -> Result<KpkeKeyPair, Error> {
+    // FIPS 203 final rule: (rho, sigma) = G(d || 0x03)
+    let mut g_in = Bytes::new()
+    append_bytes(&mut g_in, d, 0, 32)
+    g_in.push(3u8)
+    let mut g = sha3_512(g_in.as_slice())
+    zeroize(g_in.as_mut_slice())
+
+    let mut s_hat = poly_zeros(768)
+    let mut e_hat = poly_zeros(768)
+    let mut i = 0
+    while i < 3 {
+        let nonce_s = UInt8::try_from_i64(i).unwrap()
+        let nonce_e = UInt8::try_from_i64(3 + i).unwrap()
+        sample_cbd2_into(s_hat.slice_mut(i * 256, (i + 1) * 256), g.as_slice(), 32, nonce_s)?
+        ntt(s_hat.slice_mut(i * 256, (i + 1) * 256), zetas)
+        sample_cbd2_into(e_hat.slice_mut(i * 256, (i + 1) * 256), g.as_slice(), 32, nonce_e)?
+        ntt(e_hat.slice_mut(i * 256, (i + 1) * 256), zetas)
+        i = i + 1
+    }
+
+    let mut ek_pke = Bytes::new()
+    let mut row = 0
+    while row < 3 {
+        let mut t_row = poly_zeros(256)
+        poly_add_in_place(t_row.as_mut_slice(), e_hat.as_slice(), row * 256)
+        let mut col = 0
+        while col < 3 {
+            let b_col = UInt8::try_from_i64(col).unwrap()
+            let b_row = UInt8::try_from_i64(row).unwrap()
+            let a_ij = sample_ntt(g.as_slice(), 0, b_col, b_row)?
+            basemul_acc(t_row.as_mut_slice(), a_ij.as_slice(), 0, s_hat.as_slice(), col * 256, zetas)
+            col = col + 1
+        }
+        encode_12_into(&mut ek_pke, t_row.as_slice(), 0)
+        row = row + 1
+    }
+    append_bytes(&mut ek_pke, g.as_slice(), 0, 32)
+
+    let mut dk_pke = Bytes::new()
+    let mut k_idx = 0
+    while k_idx < 3 {
+        encode_12_into(&mut dk_pke, s_hat.as_slice(), k_idx * 256)
+        k_idx = k_idx + 1
+    }
+
+    zeroize(g.as_mut_slice())
+    return Ok(KpkeKeyPair {
+        ek_pke: ek_pke,
+        dk_pke: dk_pke,
+    })
+}
+
+fn kpke_encrypt(ek_pke: &[UInt8], m: &[UInt8], r: &[UInt8], zetas: &[Int16]) -> Result<Bytes, Error> {
+    // FIPS 203 §7.2 encapsulation key modulus validation (< 3329)
+    let mut t_hat = poly_zeros(768)
+    let mut i = 0
+    while i < 3 {
+        decode_12_into(t_hat.slice_mut(i * 256, (i + 1) * 256), ek_pke, i * 384, true)?
+        i = i + 1
+    }
+
+    let mut y_hat = poly_zeros(768)
+    let mut e1 = poly_zeros(768)
+    let mut j = 0
+    while j < 3 {
+        let nonce_y = UInt8::try_from_i64(j).unwrap()
+        let nonce_e1 = UInt8::try_from_i64(3 + j).unwrap()
+        sample_cbd2_into(y_hat.slice_mut(j * 256, (j + 1) * 256), r, 0, nonce_y)?
+        ntt(y_hat.slice_mut(j * 256, (j + 1) * 256), zetas)
+        sample_cbd2_into(e1.slice_mut(j * 256, (j + 1) * 256), r, 0, nonce_e1)?
+        j = j + 1
+    }
+    let mut e2 = poly_zeros(256)
+    sample_cbd2_into(e2.as_mut_slice(), r, 0, 6u8)?
+
+    // u = InvNTT(A^T * y_hat) + e1
+    let mut ct = Bytes::new()
+    let mut row = 0
+    while row < 3 {
+        let mut acc = poly_zeros(256)
+        let mut col = 0
+        while col < 3 {
+            let b_row = UInt8::try_from_i64(row).unwrap()
+            let b_col = UInt8::try_from_i64(col).unwrap()
+            // Transpose A^T: SampleNTT(rho || row || col)
+            let a_ji = sample_ntt(ek_pke, 1152, b_row, b_col)?
+            basemul_acc(acc.as_mut_slice(), a_ji.as_slice(), 0, y_hat.as_slice(), col * 256, zetas)
+            col = col + 1
+        }
+        inv_ntt(acc.as_mut_slice(), zetas)
+        poly_add_in_place(acc.as_mut_slice(), e1.as_slice(), row * 256)
+        encode_10_into(&mut ct, acc.as_slice(), 0)
+        row = row + 1
+    }
+
+    // v = InvNTT(t_hat^T * y_hat) + e2 + Decompress_1(m)
+    let mut acc_v = poly_zeros(256)
+    let mut k_idx = 0
+    while k_idx < 3 {
+        basemul_acc(acc_v.as_mut_slice(), t_hat.as_slice(), k_idx * 256, y_hat.as_slice(), k_idx * 256, zetas)
+        k_idx = k_idx + 1
+    }
+    inv_ntt(acc_v.as_mut_slice(), zetas)
+    poly_add_in_place(acc_v.as_mut_slice(), e2.as_slice(), 0)
+    let mu = decode_1(m)
+    poly_add_in_place(acc_v.as_mut_slice(), mu.as_slice(), 0)
+    encode_4_into(&mut ct, acc_v.as_slice())
+    return Ok(ct)
+}
+
+fn kpke_decrypt(dk_pke: &[UInt8], c: &[UInt8], zetas: &[Int16]) -> Result<Bytes, Error> {
+    let mut acc = poly_zeros(256)
+    let mut s_poly = poly_zeros(256)
+    let mut u_poly = poly_zeros(256)
+    let mut i = 0
+    while i < 3 {
+        decode_12_into(s_poly.as_mut_slice(), dk_pke, i * 384, false)?
+        decode_10_into(u_poly.as_mut_slice(), c, i * 320)
+        ntt(u_poly.as_mut_slice(), zetas)
+        basemul_acc(acc.as_mut_slice(), s_poly.as_slice(), 0, u_poly.as_slice(), 0, zetas)
+        i = i + 1
+    }
+    inv_ntt(acc.as_mut_slice(), zetas)
+    let mut v = decode_4(c, 960)
+    poly_sub_in_place(v.as_mut_slice(), acc.as_slice())
+    return Ok(encode_1(v.as_slice()))
+}
+
+// =============================================================================
+// 6. Public NIST FIPS 203 ML-KEM-768 API (Algorithms 16, 17, 18, 19, 20, 21)
+// =============================================================================
+
+/// Deterministic NIST FIPS 203 `ML-KEM.KeyGen_internal(d, z)` (pure, auditable with KAT vectors).
+/// Requires `d.len() == 32` and `z.len() == 32`; otherwise returns `Err(InvalidFormat = 5)`.
+pub fn ml_kem_768_keygen_derand(d: &[UInt8], z: &[UInt8]) -> Result<MlKem768KeyPair, Error> {
+    if d.len() != 32 || z.len() != 32 {
+        return Err(Error::from_code(5))
+    }
+    let zetas = zetas_table()
+    let kpke = kpke_keygen(d, zetas.as_slice())?
+    let h_ek = sha3_256(kpke.ek_pke.as_slice())
+
+    let mut dk = Bytes::new()
+    append_bytes(&mut dk, kpke.dk_pke.as_slice(), 0, 1152)
+    append_bytes(&mut dk, kpke.ek_pke.as_slice(), 0, 1184)
+    append_bytes(&mut dk, h_ek.as_slice(), 0, 32)
+    append_bytes(&mut dk, z, 0, 32)
+
+    return Ok(MlKem768KeyPair {
+        ek: kpke.ek_pke,
+        dk: dk,
+    })
+}
+
+/// Deterministic NIST FIPS 203 `ML-KEM.Encaps_internal(ek, m)` (pure, auditable with KAT vectors).
+/// Validates `ek.len() == 1184`, `m.len() == 32`, and every 12-bit coefficient of `ek` is `< 3329`.
+pub fn ml_kem_768_encaps_derand(ek: &[UInt8], m: &[UInt8]) -> Result<MlKem768Encap, Error> {
+    if ek.len() != 1184 || m.len() != 32 {
+        return Err(Error::from_code(5))
+    }
+    let zetas = zetas_table()
+    let h_ek = sha3_256(ek)
+
+    let mut g_in = Bytes::new()
+    append_bytes(&mut g_in, m, 0, 32)
+    append_bytes(&mut g_in, h_ek.as_slice(), 0, 32)
+    let mut g = sha3_512(g_in.as_slice())
+    zeroize(g_in.as_mut_slice())
+
+    let k_ss = slice_copy(g.as_slice(), 0, 32)
+    let mut r = slice_copy(g.as_slice(), 32, 32)
+    zeroize(g.as_mut_slice())
+
+    let ct_res = kpke_encrypt(ek, m, r.as_slice(), zetas.as_slice())
+    zeroize(r.as_mut_slice())
+    let ciphertext = ct_res?
+
+    return Ok(MlKem768Encap {
+        ciphertext: ciphertext,
+        shared_secret: k_ss,
+    })
+}
+
+/// NIST FIPS 203 `ML-KEM.Decaps(dk, c)` with §7.3 input validation and constant-time implicit rejection.
+/// Validates `dk.len() == 2400`, `ciphertext.len() == 1088`, and `ct_eq(dk[2336..2368], sha3_256(ek))`.
+/// On ciphertext mismatch, returns `SHAKE256(z || ciphertext, 32)` selected branchlessly via `ct_select_u8`.
+pub fn ml_kem_768_decaps(dk: &[UInt8], ciphertext: &[UInt8]) -> Result<Bytes, Error> {
+    if dk.len() != 2400 || ciphertext.len() != 1088 {
+        return Err(Error::from_code(5))
+    }
+
+    // FIPS 203 §7.3 decapsulation key hash check
+    let ek_bytes = slice_copy(dk, 1152, 1184)
+    let h_stored = slice_copy(dk, 2336, 32)
+    let h_actual = sha3_256(ek_bytes.as_slice())
+    if !ct_eq(h_stored.as_slice(), h_actual.as_slice()) {
+        return Err(Error::from_code(5))
+    }
+
+    let zetas = zetas_table()
+    let mut m_prime = kpke_decrypt(dk, ciphertext, zetas.as_slice())?
+
+    let mut g_in = Bytes::new()
+    append_bytes(&mut g_in, m_prime.as_slice(), 0, 32)
+    append_bytes(&mut g_in, h_stored.as_slice(), 0, 32)
+    let mut g = sha3_512(g_in.as_slice())
+    zeroize(g_in.as_mut_slice())
+
+    let mut k_prime = slice_copy(g.as_slice(), 0, 32)
+    let mut r_prime = slice_copy(g.as_slice(), 32, 32)
+    zeroize(g.as_mut_slice())
+
+    let mut j_in = Bytes::new()
+    append_bytes(&mut j_in, dk, 2368, 32)
+    append_bytes(&mut j_in, ciphertext, 0, 1088)
+    let mut k_bar = shake256(j_in.as_slice(), 32)?
+    zeroize(j_in.as_mut_slice())
+
+    let c_prime_res = kpke_encrypt(ek_bytes.as_slice(), m_prime.as_slice(), r_prime.as_slice(), zetas.as_slice())
+    zeroize(m_prime.as_mut_slice())
+    zeroize(r_prime.as_mut_slice())
+    let c_prime = c_prime_res?
+
+    // Branchless constant-time implicit rejection (FIPS 203 Algorithm 18)
+    let match_ok = ct_eq(ciphertext, c_prime.as_slice())
+    let mut out_ss = Bytes::new()
+    let mut i = 0
+    while i < 32 {
+        out_ss.push(ct_select_u8(match_ok, k_prime[i], k_bar[i]))
+        i = i + 1
+    }
+    zeroize(k_prime.as_mut_slice())
+    zeroize(k_bar.as_mut_slice())
+    return Ok(out_ss)
+}
+
+/// Generates a fresh ML-KEM-768 key pair using OS / WASI CSPRNG (`effects [crypto.random]`).
+pub fn ml_kem_768_keygen() -> Result<MlKem768KeyPair, Error> effects [crypto.random] {
+    let mut d = random_bytes(32)?
+    let mut z = random_bytes(32)?
+    let res = ml_kem_768_keygen_derand(d.as_slice(), z.as_slice())
+    zeroize(d.as_mut_slice())
+    zeroize(z.as_mut_slice())
+    return res
+}
+
+/// Encapsulates a fresh 32-byte shared secret to `ek` using OS / WASI CSPRNG (`effects [crypto.random]`).
+pub fn ml_kem_768_encaps(ek: &[UInt8]) -> Result<MlKem768Encap, Error> effects [crypto.random] {
+    let mut m = random_bytes(32)?
+    let res = ml_kem_768_encaps_derand(ek, m.as_slice())
+    zeroize(m.as_mut_slice())
+    return res
+}

@@ -366,7 +366,34 @@ fn systems_demo() -> Result<Unit, Error> effects [sys.unsafe] {
 
 ---
 
-## 15. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
+## 15. Criptografía Poscuántica: `std::sha3` (FIPS 202) y `std::crypto::pqc` `ML-KEM-768` (FIPS 203) (`VELO-SPEC-025`)
+
+- **NIST FIPS 202 en VELO puro (`std::sha3`):** `sha3_256`, `sha3_512`, `sha3_256_hex`, `sha3_512_hex`, `shake128` y `shake256` construidos directamente sobre `Keccak-f[1600]` (`UInt64` + `.rotate_left`).
+- **NIST FIPS 203 en VELO puro (`std::crypto::pqc`):** `ML-KEM-768` (`ek` 1,184 B, `dk` 2,400 B, `ciphertext` 1,088 B, `shared_secret` 32 B) con structs de clave con semántica Move (`MlKem768KeyPair`, `MlKem768Encap` → `E0402`), reducción Barrett y compresión sin ramas, validaciones FIPS 203 §7.2/§7.3 (`InvalidFormat = 5`), rechazo implícito en tiempo constante (`ct_eq` + `ct_select_u8`), borrado volátil `zeroize` y efecto *Default Deny* `effects [crypto.random]` (`--allow-random`).
+
+```velo
+import std::sha3 { sha3_256_hex }
+import std::crypto { ct_eq, zeroize }
+import std::crypto::pqc { ml_kem_768_keygen, ml_kem_768_encaps, ml_kem_768_decaps }
+
+fn pqc_exchange() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
+    let mut alice = ml_kem_768_keygen()?
+    let mut bob = ml_kem_768_encaps(alice.ek.as_slice())?
+    let mut alice_ss = ml_kem_768_decaps(alice.dk.as_slice(), bob.ciphertext.as_slice())?
+
+    assert(ct_eq(bob.shared_secret.as_slice(), alice_ss.as_slice()))
+    print(sha3_256_hex(alice_ss.as_slice()))
+
+    zeroize(alice.dk.as_mut_slice())
+    zeroize(bob.shared_secret.as_mut_slice())
+    zeroize(alice_ss.as_mut_slice())
+    return Ok(())
+}
+```
+
+---
+
+## 16. Ownership, Borrowing (NLL), `Result<T, E>` y Efectos *Default Deny*
 
 - **Inmutabilidad por defecto:** `let` es inmutable (`E0401`); usa `let mut` para mutar.
 - **Move vs Copy:** Un tipo compuesto es `Copy` si y solo si todos sus campos son `Copy`. Structs/enums con `String` se mueven al transferirse (`E0402`); préstamos `&x` y `&mut x` se verifican en CFG con NLL (`E0403` exclusividad, `E0404` referencias colgantes).

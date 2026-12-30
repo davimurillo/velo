@@ -1,0 +1,234 @@
+/// VELO Standard Library — `std::sha3` (`VELO-SPEC-025`, M22)
+///
+/// Pure-VELO deterministic NIST FIPS 202 Keccak-f[1600], SHA3-256, SHA3-512,
+/// SHAKE128, and SHAKE256 cryptographic engine.
+/// Built exclusively on fixed-width `UInt8`, `UInt32`, `UInt64`, bitwise operators,
+/// explicit `.rotate_left`, and safe mutable slices `&mut [UInt64]`.
+
+import std::hash { bytes_to_hex }
+
+fn keccak_f1600(st: &mut [UInt64]) -> Unit {
+    let rc: Vec<UInt64> = [
+    0x0000000000000001u64,
+    0x0000000000008082u64,
+    0x800000000000808au64,
+    0x8000000080008000u64,
+    0x000000000000808bu64,
+    0x0000000080000001u64,
+    0x8000000080008081u64,
+    0x8000000000008009u64,
+    0x000000000000008au64,
+    0x0000000000000088u64,
+    0x0000000080008009u64,
+    0x000000008000000au64,
+    0x000000008000808bu64,
+    0x800000000000008bu64,
+    0x8000000000008089u64,
+    0x8000000000008003u64,
+    0x8000000000008002u64,
+    0x8000000000000080u64,
+    0x000000000000800au64,
+    0x800000008000000au64,
+    0x8000000080008081u64,
+    0x8000000000008080u64,
+    0x0000000080000001u64,
+    0x8000000080008008u64,
+    ]
+    let rho: Vec<UInt32> = [
+    0u32,
+    1u32,
+    62u32,
+    28u32,
+    27u32,
+    36u32,
+    44u32,
+    6u32,
+    55u32,
+    20u32,
+    3u32,
+    10u32,
+    43u32,
+    25u32,
+    39u32,
+    41u32,
+    45u32,
+    15u32,
+    21u32,
+    8u32,
+    18u32,
+    2u32,
+    61u32,
+    56u32,
+    14u32,
+    ]
+    let mut b: Vec<UInt64> = [
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    ]
+
+    let mut round = 0
+    while round < 24 {
+        // Theta step
+        let c0 = st[0] ^ st[5] ^ st[10] ^ st[15] ^ st[20]
+        let c1 = st[1] ^ st[6] ^ st[11] ^ st[16] ^ st[21]
+        let c2 = st[2] ^ st[7] ^ st[12] ^ st[17] ^ st[22]
+        let c3 = st[3] ^ st[8] ^ st[13] ^ st[18] ^ st[23]
+        let c4 = st[4] ^ st[9] ^ st[14] ^ st[19] ^ st[24]
+
+        let d0 = c4 ^ c1.rotate_left(1u32)
+        let d1 = c0 ^ c2.rotate_left(1u32)
+        let d2 = c1 ^ c3.rotate_left(1u32)
+        let d3 = c2 ^ c4.rotate_left(1u32)
+        let d4 = c3 ^ c0.rotate_left(1u32)
+
+        let mut row = 0
+        while row < 25 {
+            st[row] = st[row] ^ d0
+            st[row + 1] = st[row + 1] ^ d1
+            st[row + 2] = st[row + 2] ^ d2
+            st[row + 3] = st[row + 3] ^ d3
+            st[row + 4] = st[row + 4] ^ d4
+            row = row + 5
+        }
+
+        // Rho and Pi steps
+        let mut x = 0
+        while x < 5 {
+            let mut y = 0
+            while y < 5 {
+                let idx = x + 5 * y
+                let nx = y
+                let ny = (2 * x + 3 * y) % 5
+                b[nx + 5 * ny] = st[idx].rotate_left(rho[idx])
+                y = y + 1
+            }
+            x = x + 1
+        }
+
+        // Chi step
+        let mut cy = 0
+        while cy < 25 {
+            let b0 = b[cy]
+            let b1 = b[cy + 1]
+            let b2 = b[cy + 2]
+            let b3 = b[cy + 3]
+            let b4 = b[cy + 4]
+            st[cy] = b0 ^ ((~b1) & b2)
+            st[cy + 1] = b1 ^ ((~b2) & b3)
+            st[cy + 2] = b2 ^ ((~b3) & b4)
+            st[cy + 3] = b3 ^ ((~b4) & b0)
+            st[cy + 4] = b4 ^ ((~b0) & b1)
+            cy = cy + 5
+        }
+
+        // Iota step
+        st[0] = st[0] ^ rc[round]
+        round = round + 1
+    }
+}
+
+fn keccak_sponge(data: &[UInt8], rate: Int64, domain: UInt8, out_len: Int64) -> Bytes {
+    let mut st: Vec<UInt64> = [
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    0u64, 0u64, 0u64, 0u64, 0u64,
+    ]
+
+    // Pad message: data || domain || 0x00* || (last byte ^= 0x80)
+    let mut padded = Bytes::new()
+    let mut idx = 0
+    while idx < data.len() {
+        padded.push(data[idx])
+        idx = idx + 1
+    }
+    padded.push(domain)
+    while (padded.len() % rate) != 0 {
+        padded.push(0x00u8)
+    }
+    let last_idx = padded.len() - 1
+    padded[last_idx] = padded[last_idx] ^ 0x80u8
+
+    // Absorb phase (little-endian 64-bit lanes)
+    let lanes = rate / 8
+    let mut off = 0
+    while off < padded.len() {
+        let mut i = 0
+        while i < lanes {
+            let base = off + i * 8
+            let w0 = UInt64::from_u8(padded[base]) | (UInt64::from_u8(padded[base + 1]) << 8)
+            let w1 = (UInt64::from_u8(padded[base + 2]) << 16) | (UInt64::from_u8(padded[base + 3]) << 24)
+            let w2 = (UInt64::from_u8(padded[base + 4]) << 32) | (UInt64::from_u8(padded[base + 5]) << 40)
+            let w3 = (UInt64::from_u8(padded[base + 6]) << 48) | (UInt64::from_u8(padded[base + 7]) << 56)
+            let w = w0 | w1 | w2 | w3
+            st[i] = st[i] ^ w
+            i = i + 1
+        }
+        keccak_f1600(st.as_mut_slice())
+        off = off + rate
+    }
+
+    // Squeeze phase
+    let mut out = Bytes::new()
+    while out.len() < out_len {
+        let mut i = 0
+        while i < lanes && out.len() < out_len {
+            let w = st[i]
+            let mut b = 0
+            while b < 8 && out.len() < out_len {
+                let shift = UInt32::try_from_i64(b * 8).unwrap()
+                out.push((w >> shift).wrapping_to_u8())
+                b = b + 1
+            }
+            i = i + 1
+        }
+        if out.len() < out_len {
+            keccak_f1600(st.as_mut_slice())
+        }
+    }
+    return out
+}
+
+/// Computes the exact 32-byte NIST FIPS 202 SHA3-256 digest of a byte slice.
+pub fn sha3_256(data: &[UInt8]) -> Bytes {
+    return keccak_sponge(data, 136, 0x06u8, 32)
+}
+
+/// Computes the exact 64-byte NIST FIPS 202 SHA3-512 digest of a byte slice.
+pub fn sha3_512(data: &[UInt8]) -> Bytes {
+    return keccak_sponge(data, 72, 0x06u8, 64)
+}
+
+/// Computes the lowercase 64-character hexadecimal SHA3-256 digest of a byte slice.
+pub fn sha3_256_hex(data: &[UInt8]) -> String {
+    let digest = sha3_256(data)
+    return bytes_to_hex(digest.as_slice())
+}
+
+/// Computes the lowercase 128-character hexadecimal SHA3-512 digest of a byte slice.
+pub fn sha3_512_hex(data: &[UInt8]) -> String {
+    let digest = sha3_512(data)
+    return bytes_to_hex(digest.as_slice())
+}
+
+/// Computes `out_len` bytes of the NIST FIPS 202 SHAKE128 extendable-output function (XOF).
+/// Returns `Err(InvalidFormat = 5)` if `out_len < 0`.
+pub fn shake128(data: &[UInt8], out_len: Int64) -> Result<Bytes, Error> {
+    if out_len < 0 {
+        return Err(Error::from_code(5))
+    }
+    return Ok(keccak_sponge(data, 168, 0x1Fu8, out_len))
+}
+
+/// Computes `out_len` bytes of the NIST FIPS 202 SHAKE256 extendable-output function (XOF).
+/// Returns `Err(InvalidFormat = 5)` if `out_len < 0`.
+pub fn shake256(data: &[UInt8], out_len: Int64) -> Result<Bytes, Error> {
+    if out_len < 0 {
+        return Err(Error::from_code(5))
+    }
+    return Ok(keccak_sponge(data, 136, 0x1Fu8, out_len))
+}
