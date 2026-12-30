@@ -1,90 +1,87 @@
-<p align="center">
-  <img src="../docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
-</p>
+# Benchmarks Reproducibles de VELO `v0.6.0` (`M29`)
 
-# VELO — Benchmarks Reproducibles (`v0.5.0` — WASM/WASI + LLVM Nativo + PQC en VELO Puro)
+*Idioma: [English](./RESULTS.md) | Español*
 
-> 🌐 **Idioma / Language:** [English (`RESULTS.md`)](RESULTS.md) | **Español**
->
-> **Principio (§2):** Toda cifra aquí reportada proviene de ejecuciones reproducibles con verificación exacta de salida (`python3 benchmarks/run_benchmarks.py`).
+Todos los resultados siguientes son reproducibles directamente desde este repositorio mediante:
 
-## Entorno de Medición
+```bash
+cargo build --release --bin velo
+cargo build --release -p velo-rt-ffi
+python3 benchmarks/run_benchmarks.py
+```
 
-- **Hardware / SO:** Apple Silicon `arm64` — `macOS 27.3`
-- **VELO:** **`v0.5.0`** (`--release`, `VELO_ABI_V0_4`), medido en sus **dos backends oficiales**:
-  - `wasm32-wasi` (sandbox *Default Deny* ejecutado con `wasmtime 52.0.1`)
-  - `native` (VELO IR → LLVM IR → `clang -O2` + `libvelo_rt_ffi.a` sobre `#![no_std]` `velo-rt-decimal`)
-- **Referencias:** C (Apple `clang 21.0.0 -O3`), Rust (`rustc 1.101.0 -O`), Bun (`1.4.4`), Node.js (`v24.14.1`), Python (`3.12.7` + `decimal.Decimal` C `libmpdec`).
-- **Metodología:** 1 ejecución de calentamiento + 5 ejecuciones cronometradas (incluyendo arranque de proceso; mediana de arranque de Wasmtime `6.63 ms`), verificando salida exacta idéntica en todos los lenguajes.
+- **Host:** `arm64 / macOS` (Apple Silicon)
+- **Metodología:** 1 ejecución de calentamiento + 5 ejecuciones cronometradas de extremo a extremo por fila (mínimo, mediana y máximo en milisegundos).
+- **Línea base de arranque Wasmtime:** `7.27 ms` mediana (`wasmtime 52.0.1` lanzando un binario WASI mínimo de VELO).
+- **Nota sobre decimales exactos:** Toda operación financiera de VELO usa aritmética `Decimal` nativa de 128 bits base 10 (`38` dígitos significativos, cero `Float64`, `RoundingMode::HALF_EVEN` / `HALF_UP` y separación explícita de monedas).
 
-## Compilación y Tamaño de Binarios (`v0.5.0`)
+## Tamaños Binarios y Tiempos de Compilación (`velo 0.6.0 --release`)
 
-| Programa | WASM (`velo build`) | LLVM Nativo (`velo build --target native`) |
-|---|---|---|
-| `benchmarks/int_loop/bench.velo` | `10,587 bytes` (~10.6 KB) | `83.20 ms` · Mach-O `arm64` estático (`1.57 MB` con runtime) |
-| `benchmarks/decimal_ledger/bench.velo` | `9.43 ms` · `10,617 bytes` | `78.00 ms` · Mach-O `arm64` (`1.57 MB`) |
-| `benchmarks/decimal_rounding/bench.velo` | `8.39 ms` · `10,628 bytes` | `83.41 ms` · Mach-O `arm64` (`1.57 MB`) |
-| `benchmarks/pqc_suite/bench.velo` *(FIPS 202+203+204 + RFC 8439 completo)* | `32.35 ms` · `161,755 bytes` (~158 KB) | `511.26 ms` · Mach-O `arm64` (`1.66 MB`) |
-
----
-
-## Benchmark 1 — Bucle Entero `Int64` (20,000,000 iteraciones, salida exacta: `33648008`)
-
-| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo |
+| Programa | Tamaño WASM | Compilación WASM | Tamaño Nativo LLVM | Compilación Nativo LLVM |
 |---|---:|---:|---:|---:|
-| C (Apple `clang -O3`) | **82.37** | 81.27 | 83.49 | `1.00×` |
-| Rust (`rustc -O`) | **83.00** | 82.45 | 83.38 | `1.01×` |
-| **VELO v0.5 (LLVM Nativo `--target native`)** | **84.16** | 81.92 | 85.79 | **`1.02×`** |
-| **VELO v0.5 (WASM/WASI + Wasmtime)** | **104.03** | 102.85 | 104.67 | **`1.26×`** |
-| Bun 1.4.4 (JSC JIT) | 687.55 | 676.46 | 690.90 | `8.35×` |
-| Python 3.12 (CPython) | 1621.14 | 1608.17 | 1655.48 | `19.68×` |
-| Node.js v24 (V8 JIT) | 3036.74 | 2998.26 | 3151.33 | `36.87×` |
+| `benchmarks/int_loop/bench.velo` | `10,616 B` (`~10.4 KB`) | `153.51 ms` | `1,928,936 B` | `93.89 ms` |
+| `benchmarks/decimal_ledger/bench.velo` | `10,646 B` (`~10.4 KB`) | `9.66 ms` | `1,928,952 B` | `85.86 ms` |
+| `benchmarks/decimal_rounding/bench.velo` | `10,657 B` (`~10.4 KB`) | `7.54 ms` | `1,928,976 B` | `79.79 ms` |
+| `benchmarks/pqc_suite/bench.velo` | `162,097 B` (`~158.3 KB`) | `29.39 ms` | `2,021,224 B` | `475.09 ms` |
+| `veloc/src/main.velo` (`veloc` Stage 1) | `260,724 B` (`~254.6 KB`) | `93.7 ms` | `2,091,024 B` | `892.0 ms` |
 
----
+## Benchmark 1 — Bucle Entero `Int64` (20,000,000 iteraciones, esperado: `33648008`)
 
-## Benchmark 2 — Contabilidad Decimal Financiera Exacta (50,000 tx, salida exacta: `14755605.0000`)
-
-*Cero `Float64`. C, Bun y Node usan escala fija manual (`10^4`) sin detección automática de overflow; Python y VELO ejecutan aritmética decimal general exacta (38 dígitos en VELO).*
-
-| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo |
+| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo al más rápido |
 |---|---:|---:|---:|---:|
-| C (`-O3`, `__int128` escala fija manual) | **5.61** | 4.24 | 8.21 | `1.00×` |
-| **VELO v0.5 (WASM/WASI, `Decimal` nativo 128b)** | **9.33** | 7.78 | 10.10 | **`1.66×`** |
-| **VELO v0.5 (LLVM Nativo `--target native`)** | **12.07** | 9.43 | 15.91 | **`2.15×`** |
-| Bun 1.4.4 (`BigInt` escala fija manual) | 12.86 | 12.05 | 32.83 | `2.29×` |
-| Python 3.12 (`decimal.Decimal` C `libmpdec`) | 30.15 | 29.65 | 31.33 | `5.38×` |
-| Node.js v24 (`BigInt` escala fija manual) | 92.07 | 91.53 | 148.71 | `16.43×` |
+| **VELO v0.6 (LLVM Nativo `--target native`)** | **82.11** | 81.78 | 83.03 | **1.00x** |
+| C (`Apple clang -O3`) | 82.46 | 81.48 | 83.68 | 1.00x |
+| Rust (`rustc -O`) | 82.82 | 81.99 | 101.92 | 1.01x |
+| **VELO v0.6 (WASM/WASI + Wasmtime)** | **102.77** | 102.39 | 103.41 | 1.25x |
+| Bun 1.4.4 (JSC JIT) | 691.33 | 687.12 | 948.50 | 8.42x |
+| Python 3.12 (CPython) | 1640.62 | 1596.68 | 1714.10 | 19.98x |
+| Node.js v24 (V8 JIT) | 3024.80 | 2976.80 | 3233.90 | 36.84x |
 
----
+## Benchmark 2 — Contabilidad Decimal Financiera Exacta (50,000 tx, esperado: `14755605.0000`)
 
-## Benchmark 3 — División Exacta `/ 3` con Redondeo Bancario `HALF_EVEN` (20,000 cuotas, salida exacta: `4733100.00`)
-
-| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo |
+| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo al más rápido |
 |---|---:|---:|---:|---:|
-| **VELO v0.5 (LLVM Nativo `--target native`)** | **8.21** | 6.45 | 9.72 | **`1.00×`** |
-| **VELO v0.5 (WASM/WASI, `div_round HALF_EVEN`)** | **8.97** | 8.43 | 15.61 | **`1.09×`** |
-| Bun 1.4.4 (`BigInt` `HALF_EVEN` manual) | 10.84 | 10.39 | 11.25 | `1.32×` |
-| Python 3.12 (`decimal.Decimal` `ROUND_HALF_EVEN`) | 29.69 | 28.09 | 34.43 | `3.62×` |
-| Node.js v24 (`BigInt` `HALF_EVEN` manual) | 94.86 | 91.79 | 97.20 | `11.55×` |
+| C (`-O3`, `__int128` escala fija manual) | 3.97 | 3.64 | 5.37 | 1.00x |
+| **VELO v0.6 (WASM/WASI, `Decimal` nativo 128b)** | **9.28** | 8.88 | 9.95 | 2.34x |
+| Bun 1.4.4 (`BigInt` escala fija manual) | 12.69 | 12.21 | 13.90 | 3.19x |
+| **VELO v0.6 (LLVM Nativo `--target native`)** | **24.16** | 21.42 | 31.44 | 6.08x |
+| Python 3.12 (`decimal.Decimal` C `libmpdec`) | 30.73 | 30.51 | 31.69 | 7.74x |
+| Node.js v24 (`BigInt` escala fija manual) | 110.06 | 88.15 | 133.62 | 27.71x |
 
----
+## Benchmark 3 — División Exacta `/ 3` con Redondeo Bancario `HALF_EVEN` (20,000 cuotas, esperado: `4733100.00`)
 
-## Benchmark 4 — Suite Poscuántica en VELO Puro (`ML-KEM-768` + `ChaCha20-Poly1305` 1 KB + `ML-DSA-65`)
-
-*Ejecución completa extremo a extremo de NIST FIPS 203 `ML-KEM-768` (KeyGen + sobre `VPQ\x01` Seal + Open con 1 KB RFC 8439 `ChaCha20-Poly1305`) + NIST FIPS 204 `ML-DSA-65` (KeyGen + Sign + Verify) + huella `SHA3-256` (`09294e7988c783a4b429867b7a1e47312b4167da8f7b452b2fc0acde465ba485`), escrito 100% en VELO puro portable sin ensamblador ni dependencias C.*
-
-| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo |
+| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo al más rápido |
 |---|---:|---:|---:|---:|
-| **VELO v0.5 Puro (LLVM Nativo `--target native`)** | **14.15** | 10.69 | 17.86 | **`1.00×`** |
-| **VELO v0.5 Puro (WASM/WASI + Wasmtime)** | **29.48** | 28.99 | 30.57 | **`2.08×`** |
+| **VELO v0.6 (WASM/WASI, `div_round HALF_EVEN`)** | **7.68** | 7.31 | 11.38 | **1.00x** |
+| Bun 1.4.4 (`BigInt HALF_EVEN` manual) | 11.84 | 11.40 | 12.14 | 1.54x |
+| **VELO v0.6 (LLVM Nativo `--target native`)** | **13.74** | 12.28 | 17.48 | 1.79x |
+| Python 3.12 (`decimal.Decimal ROUND_HALF_EVEN`) | 30.91 | 29.04 | 31.53 | 4.03x |
+| Node.js v24 (`BigInt HALF_EVEN` manual) | 95.28 | 94.08 | 98.47 | 12.41x |
 
----
+## Benchmark 4 — Suite Poscuántica en VELO Puro (`ML-KEM-768 + AEAD 1KB + ML-DSA-65`)
 
-## Evolución Acumulada (`v0.1` → `v0.4.0` → `v0.5.0`)
+Checksum SHA3-256 determinista esperado: `09294e7988c783a4b429867b7a1e47312b4167da8f7b452b2fc0acde465ba485`.
+100% VELO puro (`std::sha3`, `std::crypto::pqc`, `std::crypto::pqc_dsa`, `std::crypto::aead`) con cero dependencias FFI en C.
 
-| Benchmark | VELO WASM Inicial (`v0.1`) | VELO `v0.5.0` WASM | VELO `v0.5.0` LLVM Nativo |
-|---|---:|---:|---:|
-| Bucle `i64` (20M) | `93.88 ms` | `104.03 ms` (`1.26×`) | **`84.16 ms`** (`1.02×`, a la par de C y Rust) |
-| Contabilidad decimal (50k tx) | `237.44 ms` | **`9.33 ms`** (`1.66×` frente a C manual) | **`12.07 ms`** (`2.15×`, 2.5× más rápido que Python `libmpdec`) |
-| División `/ 3` `HALF_EVEN` (20k) | `103.39 ms` | **`8.97 ms`** (`1.09×`, #2) | **`8.21 ms`** (`1.00×`, #1 absoluto) |
-| Suite PQC completa (KEM + AEAD + DSA) | *N/A* | **`29.48 ms`** (~158 KB `.wasm`) | **`14.15 ms`** (100% VELO puro, 0 deps C) |
+| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo al más rápido |
+|---|---:|---:|---:|---:|
+| **VELO v0.6 Puro (LLVM Nativo `--target native`)** | **26.28** | 25.15 | 42.45 | **1.00x** |
+| **VELO v0.6 Puro (WASM/WASI + Wasmtime)** | **29.24** | 28.73 | 29.87 | 1.11x |
+
+## Benchmark 5 — Compilador Self-Hosting `veloc` Stage 1 (`veloc v0.6` en VELO puro)
+
+Análisis completo de extremo a extremo (lexer, parser, AST, inferencia de tipos, validación decimal exacta, mutabilidad y análisis de efectos Default-Deny) ejecutado por el compilador `veloc` (`veloc/src/main.velo`). Ambos backends emiten JSON RFC 8259 idéntico bit a bit.
+
+### 5a — `veloc check benchmarks/veloc_self_parse/bench_sample.velo` (210 exprs, 20 decimales exactos)
+
+| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo al más rápido |
+|---|---:|---:|---:|---:|
+| **veloc v0.6 (LLVM Nativo `--target native`)** | **8.80** | 7.19 | 9.94 | **1.00x** |
+| **veloc v0.6 (WASM/WASI + Wasmtime)** | **10.03** | 9.50 | 11.12 | 1.14x |
+
+### 5b — Auto-verificación sobre sí mismo (`veloc check veloc/src/checker.velo` — 52 funciones, 7,295 exprs, 0 errores)
+
+| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo al más rápido |
+|---|---:|---:|---:|---:|
+| **veloc v0.6 (WASM/WASI + Wasmtime)** | **42.99** | 42.41 | 43.36 | **1.00x** |
+| **veloc v0.6 (LLVM Nativo `--target native`)** | **43.38** | 43.15 | 44.05 | 1.01x |

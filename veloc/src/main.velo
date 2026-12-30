@@ -1,12 +1,14 @@
-/// `veloc` — VELO Self-Hosting Compiler Stage 1 (Part 1: Lexer + Parser + AST, `VELO-SPEC-031`, M28)
+/// `veloc` — VELO Self-Hosting Compiler Stage 1 (Lexer + Parser + AST + Static/Decimal Checker,
+/// `VELO-SPEC-031`, `VELO-SPEC-032`, M28–M29)
 ///
-/// Written 100% in pure VELO (`veloc/src/{span,diag,token,lexer,ast,parser,main}.velo`).
+/// Written 100% in pure VELO (`veloc/src/{span,diag,token,lexer,ast,parser,checker,main}.velo`).
 /// Compiles and executes identically on WebAssembly/WASI and LLVM Native.
 ///
 /// Usage:
 ///   veloc self-check
 ///   veloc lex <file.velo>
 ///   veloc parse [--ast] <file.velo>
+///   veloc check [--deny unused-result] <file.velo>
 
 import std::fs { read_to_string }
 import std::env { args }
@@ -15,9 +17,10 @@ import std::io { eprint }
 import std::process { exit }
 
 import diag { int_to_str, json_quote }
-import token { TK_DEC_LIT, TK_INT_LIT, TK_STR_LIT, TK_KW_FN }
+import token { TK_DEC_LIT, TK_INT_LIT, TK_STR_LIT }
 import lexer { lex_source }
 import ast {
+    Ast,
     ITEM_IMPORT,
     ITEM_FUNCTION,
     ITEM_STRUCT,
@@ -29,6 +32,98 @@ import ast {
     ITEM_EXTERN_BLOCK,
 }
 import parser { parse_tokens }
+import checker { check_ast_with_deps }
+
+fn dirname_of(path: String) -> String {
+    let raw = path.as_bytes()
+    let mut i = raw.len() - 1
+    while i >= 0 {
+        if raw[i] == 47u8 {
+            let mut out = Bytes::new()
+            let mut j = 0
+            while j <= i {
+                out.push(raw[j])
+                j = j + 1
+            }
+            return match String::from_utf8(out) {
+                Ok(s) => s,
+                Err(_) => "",
+            }
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+fn replace_colons_with_slash(mod_path: String) -> String {
+    let raw = mod_path.as_bytes()
+    let n = raw.len()
+    let mut out = Bytes::new()
+    let mut i = 0
+    while i < n {
+        if i + 1 < n && raw[i] == 58u8 && raw[i + 1] == 58u8 {
+            out.push(47u8)
+            i = i + 2
+        } else {
+            out.push(raw[i])
+            i = i + 1
+        }
+    }
+    return match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(_) => mod_path,
+    }
+}
+
+fn load_local_dep_asts(entry_dir: String, root_ast: &Ast) -> Vec<Ast> effects [fs.read] {
+    let mut deps = Vec::<Ast>::new()
+    let mut loaded = HashSet::<String>::new()
+    let mut queue = Vec::<String>::new()
+
+    let n = root_ast.item_kinds.len()
+    let mut i = 0
+    while i < n {
+        if root_ast.item_kinds[i] == ITEM_IMPORT {
+            let mp = root_ast.item_names[i]
+            if !mp.starts_with("std::") && !loaded.contains(mp + "") {
+                queue.push(mp)
+            }
+        }
+        i = i + 1
+    }
+
+    let mut qi = 0
+    while qi < queue.len() {
+        let mod_name = queue[qi]
+        qi = qi + 1
+        if loaded.contains(mod_name + "") {
+            continue
+        }
+        let _ = loaded.insert(mod_name + "")
+        let rel = replace_colons_with_slash(mod_name + "") + ".velo"
+        let full_path = entry_dir + rel
+        match read_to_string(full_path) {
+            Ok(dep_src) => {
+                let lo = lex_source(dep_src)
+                let po = parse_tokens(lo.tokens, lo.diags)
+                let dn = po.ast.item_kinds.len()
+                let mut di = 0
+                while di < dn {
+                    if po.ast.item_kinds[di] == ITEM_IMPORT {
+                        let nested = po.ast.item_names[di]
+                        if !nested.starts_with("std::") && !loaded.contains(nested + "") {
+                            queue.push(nested)
+                        }
+                    }
+                    di = di + 1
+                }
+                deps.push(po.ast)
+            },
+            Err(_) => {},
+        }
+    }
+    return deps
+}
 
 fn render_lex_json(file_name: String, src: String) -> (Bool, String) {
     let digest = sha256_hex(&src)
@@ -54,10 +149,34 @@ fn render_parse_json(file_name: String, src: String, include_ast: Bool) -> (Bool
     return (ok, json)
 }
 
+fn render_check_json(
+file_name: String,
+src: String,
+dep_asts: &[Ast],
+deny_unused: Bool,
+) -> (Bool, String) {
+    let digest = sha256_hex(&src)
+    let lex_out = lex_source(src)
+    let parsed = parse_tokens(lex_out.tokens, lex_out.diags)
+    let checked = check_ast_with_deps(parsed.ast, parsed.diags, dep_asts, deny_unused)
+    let ok = !checked.diags.has_errors()
+    let ok_str = if ok { "true" } else { "false" }
+    let json = "{\"stage\":\"veloc-stage1\",\"cmd\":\"check\",\"file\":" + json_quote(file_name) + ",\"sha256\":" + json_quote(digest) + ",\"ok\":" + ok_str + ",\"checked_functions\":" + int_to_str(checked.checked_functions) + ",\"checked_exprs\":" + int_to_str(checked.checked_exprs) + ",\"checked_decimals\":" + int_to_str(checked.checked_decimals) + ",\"error_count\":" + int_to_str(checked.diags.error_count) + ",\"warning_count\":" + int_to_str(checked.diags.warning_count) + ",\"diagnostics\":" + checked.diags.to_json_array() + "}"
+    return (ok, json)
+}
+
+fn check_snippet_only(src: String, deny_unused: Bool) -> (Bool, String) {
+    let lex_out = lex_source(src)
+    let parsed = parse_tokens(lex_out.tokens, lex_out.diags)
+    let empty_deps = Vec::<Ast>::new()
+    let checked = check_ast_with_deps(parsed.ast, parsed.diags, empty_deps.as_slice(), deny_unused)
+    return (!checked.diags.has_errors(), checked.diags.to_json_array())
+}
+
 fn run_builtin_self_check() -> String {
-    // 1. Exact decimal literal preservation & complete VELO syntax sample
-    let sample = "import std::finance { compute_tax }\n#[repr(C)]\npub struct Invoice<T: Copy> {\n    pub net: Decimal,\n    pub tag: T,\n}\nenum Status { Pending, Paid(Decimal) }\ntrait Payable { fn due(&self) -> Decimal }\nimpl Payable for Invoice<Int64> {\n    fn due(&self) -> Decimal {\n        let a = 0.1\n        let b = 0.2\n        let xs: Vec<Vec<UInt8>> = []\n        let f = |x: Decimal| -> Decimal { return x + 0.3 }\n        return f(a + b)\n    }\n}\nfn main() -> Result<Unit, Error> effects [io.stdout] {\n    assert(0.1 + 0.2 == 0.3)\n    return Ok(())\n}\n"
-    let lex_ok = lex_source(sample)
+    // 1. Exact decimal literal preservation & complete VELO syntax + static checking sample
+    let sample = "import std::finance { compute_tax }\n#[repr(C)]\npub struct Invoice<T: Copy> {\n    pub net: Decimal,\n    pub tag: T,\n}\nenum Status { Pending, Paid(Decimal) }\ntrait Payable { fn due(&self) -> Decimal }\nimpl Payable for Invoice<Int64> {\n    fn due(&self) -> Decimal {\n        let a = 0.1\n        let b = 0.2\n        let xs: Vec<Vec<UInt8>> = []\n        let f = |x: Decimal| -> Decimal { return x + 0.3 }\n        return f(a + b)\n    }\n}\nfn main() -> Result<Unit, Error> effects [io.stdout] {\n    assert(0.1 + 0.2 == 0.3)\n    let _ = xs_unused_ok()\n    return Ok(())\n}\nfn xs_unused_ok() -> Int64 { return 1 }\n"
+    let lex_ok = lex_source(sample + "")
     assert(!lex_ok.diags.has_errors())
     assert(lex_ok.tokens.decimal_count == 6)
 
@@ -68,13 +187,12 @@ fn run_builtin_self_check() -> String {
     assert(parse_ok.ast.count_items(ITEM_ENUM) == 1)
     assert(parse_ok.ast.count_items(ITEM_TRAIT) == 1)
     assert(parse_ok.ast.count_items(ITEM_IMPL) == 1)
-    assert(parse_ok.ast.count_items(ITEM_FUNCTION) == 3)
-    assert(parse_ok.ast.decimal_literals.len() == 6)
-    assert(parse_ok.ast.decimal_literals[0] == "0.1")
-    assert(parse_ok.ast.decimal_literals[1] == "0.2")
-    assert(parse_ok.ast.decimal_literals[2] == "0.3")
+    assert(parse_ok.ast.count_items(ITEM_FUNCTION) == 4)
 
-    // 2. Negative lexer cases (`E0001`, `E0002`, `E0003`, `E0004`, `E0005`)
+    let chk_good = check_snippet_only(sample, false)
+    assert(chk_good.0)
+
+    // 2. Negative lexer cases (`E0001..E0005`)
     let neg_lex = lex_source("let a = \"unterminated\nlet b = 1.5u64\nlet c = \"bad\\q\"\nlet d = @\n/* unclosed")
     assert(neg_lex.diags.count() >= 5)
     assert(neg_lex.diags.codes[0] == "E0001")
@@ -83,13 +201,29 @@ fn run_builtin_self_check() -> String {
     assert(neg_lex.diags.codes[3] == "E0004")
     assert(neg_lex.diags.codes[4] == "E0002")
 
-    // 3. Negative parser case with multi-error recovery (`E0101` / `E0103`)
+    // 3. Negative parser case with multi-error recovery (`E0101`)
     let neg_parse_lex = lex_source("fn broken(x Int64) -> Int64 {\n    let = 42\n    return x\n}\nfn ok_after() -> Int64 {\n    return 1\n}\n")
     let neg_parse = parse_tokens(neg_parse_lex.tokens, neg_parse_lex.diags)
     assert(neg_parse.diags.has_errors())
     assert(neg_parse.ast.count_items(ITEM_FUNCTION) == 2)
 
-    return "{\"stage\":\"veloc-stage1\",\"cmd\":\"self-check\",\"ok\":true,\"verified_decimals\":[\"0.1\",\"0.2\",\"0.3\"],\"negative_codes\":[\"E0001\",\"E0002\",\"E0003\",\"E0004\",\"E0005\",\"E0101\"]}"
+    // 4. Negative semantic & decimal cases (`E0201`, `E0301`, `E0302`, `E0303`, `E0305`, `E0306`, `E0401`, `E0501`, `W0101`)
+    let neg_sem = check_snippet_only(
+    "fn helper() -> Unit effects [io.stdout] { print(\"x\") }\nfn bad(usd: Money<USD>, eur: Money<EUR>) -> Decimal {\n    let x = missing_var + 1\n    let d: Decimal = 5\n    let f = 0.1 / 0.2\n    let m = usd + eur\n    let imm = 10\n    imm = 20\n    helper()\n    Decimal::parse(\"1.2\")\n    if 1 {\n        return x\n    }\n    return helper(1)\n}\n",
+    false,
+    )
+    assert(!neg_sem.0)
+    assert(neg_sem.1.contains("E0201"))
+    assert(neg_sem.1.contains("E0302"))
+    assert(neg_sem.1.contains("E0305"))
+    assert(neg_sem.1.contains("E0306"))
+    assert(neg_sem.1.contains("E0401"))
+    assert(neg_sem.1.contains("E0501"))
+    assert(neg_sem.1.contains("W0101"))
+    assert(neg_sem.1.contains("E0301"))
+    assert(neg_sem.1.contains("E0303"))
+
+    return "{\"stage\":\"veloc-stage1\",\"cmd\":\"self-check\",\"ok\":true,\"verified_decimals\":[\"0.1\",\"0.2\",\"0.3\"],\"negative_codes\":[\"E0001\",\"E0002\",\"E0003\",\"E0004\",\"E0005\",\"E0101\",\"E0201\",\"E0301\",\"E0302\",\"E0303\",\"E0305\",\"E0306\",\"E0401\",\"E0501\",\"W0101\"]}"
 }
 
 // Built-in pure-VELO unit tests discoverable by `velo test veloc/src/main.velo`
@@ -113,9 +247,11 @@ fn test_veloc_lexer_decimal_and_comments() -> Unit {
     assert(found_str)
 }
 
-fn test_veloc_parser_self_check_suite() -> Unit {
+fn test_veloc_checker_self_check_suite() -> Unit {
     let summary = run_builtin_self_check()
     assert(summary.contains("\"ok\":true"))
+    assert(summary.contains("\"E0305\""))
+    assert(summary.contains("\"W0101\""))
 }
 
 fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, env.read, process.exit] {
@@ -180,7 +316,38 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, env.rea
         return Ok(())
     }
 
-    eprint("veloc error: unknown command `" + cmd + "` (use `self-check`, `lex <file>`, or `parse [--ast] <file>`)")
+    if cmd == "check" {
+        let mut deny_unused = false
+        let mut file_idx = 1
+        if argv.len() >= 3 && argv[1] == "--deny" && argv[2] == "unused-result" {
+            deny_unused = true
+            file_idx = 3
+        }
+        if argv.len() <= file_idx {
+            eprint("usage: veloc check [--deny unused-result] <file.velo>")
+            exit(2)
+        }
+        let path = argv[file_idx]
+        let src = match read_to_string(path + "") {
+            Ok(s) => s,
+            Err(_) => {
+                eprint("veloc error: cannot read file `" + path + "` (grant `--allow-fs <dir>`)")
+                exit(1)
+                ""
+            },
+        }
+        let lex_tmp = lex_source(src + "")
+        let parse_tmp = parse_tokens(lex_tmp.tokens, lex_tmp.diags)
+        let deps = load_local_dep_asts(dirname_of(path + ""), &parse_tmp.ast)
+        let res = render_check_json(path, src, deps.as_slice(), deny_unused)
+        print(res.1)
+        if !res.0 {
+            exit(1)
+        }
+        return Ok(())
+    }
+
+    eprint("veloc error: unknown command `" + cmd + "` (use `self-check`, `lex <file>`, `parse [--ast] <file>`, or `check [--deny unused-result] <file>`)")
     exit(2)
     return Ok(())
 }

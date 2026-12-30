@@ -116,7 +116,7 @@ fn at_32b_live_openssl_3_6_wire_interop_and_v0_5_0_cli_metadata() {
     assert!(ver.status.success());
     let ver_s = String::from_utf8_lossy(&ver.stdout);
     assert!(
-        ver_s.contains("velo 0.5.0") && ver_s.contains("ABI v0.4.0") && ver_s.contains("0x00000400"),
+        ver_s.contains(&format!("velo {}", env!("CARGO_PKG_VERSION"))) && ver_s.contains("ABI v0.4.0") && ver_s.contains("0x00000400"),
         "unexpected --version output: {ver_s}"
     );
 
@@ -127,7 +127,7 @@ fn at_32b_live_openssl_3_6_wire_interop_and_v0_5_0_cli_metadata() {
     assert!(doc_out.status.success());
     let doc_s = String::from_utf8_lossy(&doc_out.stdout);
     assert!(
-        doc_s.contains("velo 0.5.0") && doc_s.contains("v0.4.0 (0x00000400)"),
+        doc_s.contains(&format!("velo {}", env!("CARGO_PKG_VERSION"))) && doc_s.contains("v0.4.0 (0x00000400)"),
         "unexpected doctor output: {doc_s}"
     );
 

@@ -1,8 +1,9 @@
-/// `veloc` Stage 1 — Arena-Indexed Typed Abstract Syntax Tree (`VELO-SPEC-002`, `VELO-SPEC-031`, M28)
+/// `veloc` Stage 1 — Arena-Indexed Typed Abstract Syntax Tree (`VELO-SPEC-002`, `VELO-SPEC-031`, `VELO-SPEC-032`, M28–M29)
 ///
 /// Flat Structure-of-Arrays arena AST preserving every top-level item, parameter,
-/// effect clause, type node, statement, expression, and exact base-10 decimal literal
-/// with zero `Float64` conversion — ready for Stage 1 Part 2 type & decimal checking (M29).
+/// struct field / enum variant, effect clause, type node, block statement list,
+/// expression node, closure parameters, match bindings, and exact base-10 decimal literal
+/// with zero `Float64` conversion.
 
 import diag { int_to_str, json_quote }
 
@@ -71,6 +72,7 @@ pub const EXPR_CLOSURE: Int64 = 22
 pub const EXPR_UNSAFE: Int64 = 23
 pub const EXPR_BLOCK: Int64 = 24
 pub const EXPR_RANGE: Int64 = 25
+pub const EXPR_CAST: Int64 = 26
 pub const EXPR_ERROR: Int64 = 99
 
 /// Returns the canonical lowercase kind name for an item tag.
@@ -106,12 +108,17 @@ pub struct Ast {
     pub param_names: Vec<String>,
     pub param_types: Vec<String>,
 
+    // Struct fields & enum variants linked to item index
+    pub field_item_ids: Vec<Int64>,
+    pub field_names: Vec<String>,
+    pub field_types: Vec<String>,
+
     // Type arena
     pub type_kinds: Vec<Int64>,
     pub type_texts: Vec<String>,
     pub type_lines: Vec<Int64>,
 
-    // Statement arena
+    // Statement arena & contiguous block statement IDs
     pub stmt_kinds: Vec<Int64>,
     pub stmt_names: Vec<String>,
     pub stmt_type_ann: Vec<String>,
@@ -120,15 +127,27 @@ pub struct Ast {
     pub stmt_extra: Vec<Int64>,
     pub stmt_lines: Vec<Int64>,
     pub stmt_cols: Vec<Int64>,
+    pub block_stmts: Vec<Int64>,
 
-    // Expression arena
+    // Expression arena & contiguous child argument/arm IDs
     pub expr_kinds: Vec<Int64>,
     pub expr_texts: Vec<String>,
     pub expr_ops: Vec<String>,
     pub expr_lhs: Vec<Int64>,
     pub expr_rhs: Vec<Int64>,
+    pub expr_extra: Vec<Int64>,
     pub expr_lines: Vec<Int64>,
     pub expr_cols: Vec<Int64>,
+    pub arg_exprs: Vec<Int64>,
+
+    // Closure parameter arena
+    pub closure_param_names: Vec<String>,
+    pub closure_param_types: Vec<String>,
+
+    // Match arm pattern bindings linked to arm slot in `arg_exprs`
+    pub arm_bind_arms: Vec<Int64>,
+    pub arm_bind_names: Vec<String>,
+    pub arm_bind_ctors: Vec<String>,
 
     // Exact base-10 decimal literals captured verbatim (zero Float64)
     pub decimal_literals: Vec<String>,
@@ -151,6 +170,9 @@ impl Ast {
             param_item_ids: Vec::<Int64>::new(),
             param_names: Vec::<String>::new(),
             param_types: Vec::<String>::new(),
+            field_item_ids: Vec::<Int64>::new(),
+            field_names: Vec::<String>::new(),
+            field_types: Vec::<String>::new(),
             type_kinds: Vec::<Int64>::new(),
             type_texts: Vec::<String>::new(),
             type_lines: Vec::<Int64>::new(),
@@ -162,13 +184,21 @@ impl Ast {
             stmt_extra: Vec::<Int64>::new(),
             stmt_lines: Vec::<Int64>::new(),
             stmt_cols: Vec::<Int64>::new(),
+            block_stmts: Vec::<Int64>::new(),
             expr_kinds: Vec::<Int64>::new(),
             expr_texts: Vec::<String>::new(),
             expr_ops: Vec::<String>::new(),
             expr_lhs: Vec::<Int64>::new(),
             expr_rhs: Vec::<Int64>::new(),
+            expr_extra: Vec::<Int64>::new(),
             expr_lines: Vec::<Int64>::new(),
             expr_cols: Vec::<Int64>::new(),
+            arg_exprs: Vec::<Int64>::new(),
+            closure_param_names: Vec::<String>::new(),
+            closure_param_types: Vec::<String>::new(),
+            arm_bind_arms: Vec::<Int64>::new(),
+            arm_bind_names: Vec::<String>::new(),
+            arm_bind_ctors: Vec::<String>::new(),
             decimal_literals: Vec::<String>::new(),
         }
     }
@@ -208,6 +238,13 @@ impl Ast {
         self.param_types.push(ty_text)
     }
 
+    /// Attaches a struct field or enum variant entry to `item_id`.
+    pub fn add_field(&mut self, item_id: Int64, name: String, ty_text: String) -> Unit {
+        self.field_item_ids.push(item_id)
+        self.field_names.push(name)
+        self.field_types.push(ty_text)
+    }
+
     /// Registers a type node and returns its type ID.
     pub fn add_type(&mut self, kind: Int64, text: String, line: Int64) -> Int64 {
         let id = self.type_kinds.len()
@@ -241,7 +278,46 @@ impl Ast {
         return id
     }
 
-    /// Registers an expression node and returns its expression ID.
+    /// Appends a contiguous block statement ID slice and returns its start offset.
+    pub fn push_block_stmts(&mut self, ids: &[Int64]) -> Int64 {
+        let start = self.block_stmts.len()
+        let mut i = 0
+        let n = ids.len()
+        while i < n {
+            self.block_stmts.push(ids[i])
+            i = i + 1
+        }
+        return start
+    }
+
+    /// Appends a contiguous argument/element ID slice and returns its start offset.
+    pub fn push_arg_exprs(&mut self, ids: &[Int64]) -> Int64 {
+        let start = self.arg_exprs.len()
+        let mut i = 0
+        let n = ids.len()
+        while i < n {
+            self.arg_exprs.push(ids[i])
+            i = i + 1
+        }
+        return start
+    }
+
+    /// Appends closure parameter metadata and returns its index.
+    pub fn push_closure_param(&mut self, name: String, ty_text: String) -> Int64 {
+        let id = self.closure_param_names.len()
+        self.closure_param_names.push(name)
+        self.closure_param_types.push(ty_text)
+        return id
+    }
+
+    /// Records a pattern variable binding belonging to `arm_slot` in `arg_exprs`.
+    pub fn add_arm_binding(&mut self, arm_slot: Int64, name: String, ctor: String) -> Unit {
+        self.arm_bind_arms.push(arm_slot)
+        self.arm_bind_names.push(name)
+        self.arm_bind_ctors.push(ctor)
+    }
+
+    /// Registers an expression node with default `extra = -1`.
     pub fn add_expr(
     &mut self,
     kind: Int64,
@@ -252,6 +328,21 @@ impl Ast {
     line: Int64,
     col: Int64,
     ) -> Int64 {
+        return self.add_expr_ext(kind, text, op, lhs, rhs, -1, line, col)
+    }
+
+    /// Registers an expression node with explicit `extra` link and returns its expression ID.
+    pub fn add_expr_ext(
+    &mut self,
+    kind: Int64,
+    text: String,
+    op: String,
+    lhs: Int64,
+    rhs: Int64,
+    extra: Int64,
+    line: Int64,
+    col: Int64,
+    ) -> Int64 {
         let id = self.expr_kinds.len()
         let dec_copy = if kind == EXPR_DEC { text + "" } else { "" }
         self.expr_kinds.push(kind)
@@ -259,6 +350,7 @@ impl Ast {
         self.expr_ops.push(op)
         self.expr_lhs.push(lhs)
         self.expr_rhs.push(rhs)
+        self.expr_extra.push(extra)
         self.expr_lines.push(line)
         self.expr_cols.push(col)
         if kind == EXPR_DEC {

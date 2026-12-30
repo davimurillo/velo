@@ -31,7 +31,7 @@ The following are treated as security bugs:
 
 ---
 
-## 3. Verified Guarantees (`v0.5.0` → `v0.6.0-dev`)
+## 3. Verified Guarantees (`v0.6.0`)
 
 - **Compiler & core runtime integrity:** Zero third-party Rust crates across all 25 workspace crates; `#![forbid(unsafe_code)]` enforced across compiler crates and `#![no_std]` core runtime crates (`velo-rt-abi`, `velo-rt-core`, `velo-rt-decimal`, `velo-rt-memory`, `velo-rt-task`, `velo-rt-io`).
 - **Safe subset memory safety:** Static CFG/NLL ownership and borrowing verification (`E0401`–`E0404`), mandatory bounds checks on `Vec`, `&[T]`, and `&mut [T]`, deterministic `Arena` lifetime provenance, and explicit opt-in `unsafe { ... }` restricted strictly to `--profile systems` + `effects [sys.unsafe]` (`E0501`–`E0503`).
