@@ -2,13 +2,20 @@
   <img src="docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="280" />
 </p>
 
-# VELO — Lenguaje de Programación Universal
+# VELO — Lenguaje Versátil de Ingeniería y Operaciones (*Versatile Engineering Language & Operations*)
 
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
-> **Estado:** `v0.5.0` Publicado · `v0.6.0-dev` Activo (Hitos `M0–M26` `VERIFIED`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Estado:** `v0.5.0` Publicado · `v0.6.0-dev` Activo (Hitos `M0–M28` `VERIFIED`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
-**VELO** es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_4`).
+**VELO** (*Versatile Engineering Language & Operations* — **Lenguaje Versátil de Ingeniería y Operaciones**) es un lenguaje de programación independiente, multipropósito, seguro en memoria y determinista con un **motor decimal financiero nativo de 128 bits en base 10** integrado directamente desde el compilador, su Representación Intermedia (`VELO IR`) y su runtime modular (`VELO_ABI_V0_4`).
+
+### Significado y Propósito de VELO
+
+- **V — Versatile (*Versátil*):** adaptable a múltiples plataformas, industrias y aplicaciones (verificado hoy mediante doble backend oficial **WebAssembly/WASI** y **LLVM Nativo**, perfiles progresivos `easy`/`pro`/`systems` e interoperabilidad con C/TypeScript/WASM; diseñado para escalar hacia entornos móviles, embebidos y *bare-metal*).
+- **E — Engineering (*Ingeniería*):** precisión, rendimiento nativo, rigor arquitectónico y control explícito (`Decimal` exacto de 128 bits en base 10, cero conversiones implícitas, *ownership* y *borrowing* CFG+NLL sin GC obligatorio, efectos *Default Deny*, perfil `VELO SYSTEMS` con `unsafe`/punteros crudos/`Arena`, cero dependencias Rust de terceros en el compilador y especificaciones formales auditadas).
+- **L — Language (*Lenguaje*):** un lenguaje de programación independiente, con sintaxis, gramática formal, compilador multipaso, `VELO IR`, runtime modular con ABI versionada (`VELO_ABI_V0_4`), biblioteca estándar en VELO puro (`14` módulos `std::*`), toolchain completo (`velo`, `velo lsp`, `velo test` v2, VPM) y compilador *self-hosting* en marcha (`veloc/` Etapa 1 escrito 100% en VELO).
+- **O — Operations (*Operaciones*):** diseñado para operaciones críticas, automatización, sistemas empresariales, financieros, industriales y distribuidos (base verificada hoy: contabilidad y tipos monetarios exactos, concurrencia estructurada `fail_fast` con limpieza obligatoria, sandbox *Default Deny* por capacidades, criptografía poscuántica en VELO puro interoperable con OpenSSL 3.6.2 y pruebas reproducibles con mocks deterministas; los motores especializados de red, bases de datos, sistemas distribuidos y automatización industrial se construirán sobre este núcleo).
 
 ---
 
@@ -23,7 +30,7 @@
 - **Módulos Multi-Archivo, Biblioteca Estándar y VPM Reproducible (`M9`):**
   - Sintaxis explícita `import` (selectiva `import std::math { abs_dec }`, calificada `import billing::tax` y con alias `import std::finance as fin`).
   - Detección estática de módulos faltantes (`E0204`), ciclos de importación (`E0205`) y visibilidad estricta `pub` (`E0206`).
-  - `standard_library/core` escrito en VELO puro: [`std::math`](standard_library/core/math.velo), [`std::finance`](standard_library/core/finance.velo), [`std::text`](standard_library/core/text.velo), [`std::hash`](standard_library/core/hash.velo) (SHA-256 FIPS 180-4), [`std::sha3`](standard_library/core/sha3.velo) (SHA-3 y SHAKE FIPS 202), [`std::fs`](standard_library/core/fs.velo), [`std::io`](standard_library/core/io.velo), [`std::env`](standard_library/core/env.velo), [`std::process`](standard_library/core/process.velo), [`std::crypto`](standard_library/core/crypto.velo), [`std::crypto::aead`](standard_library/core/aead.velo) (ChaCha20-Poly1305 RFC 8439), [`std::crypto::pqc`](standard_library/core/pqc.velo) (`ML-KEM-768` FIPS 203 + sobres sellados `VPQ\x01`) y [`std::crypto::pqc_dsa`](standard_library/core/pqc_dsa.velo) (firmas `ML-DSA-65` FIPS 204).
+  - `standard_library/core` escrito en VELO puro (`14` módulos): [`std::math`](standard_library/core/math.velo), [`std::finance`](standard_library/core/finance.velo), [`std::text`](standard_library/core/text.velo), [`std::hash`](standard_library/core/hash.velo) (SHA-256 FIPS 180-4), [`std::sha3`](standard_library/core/sha3.velo) (SHA-3 y SHAKE FIPS 202), [`std::testing`](standard_library/core/testing.velo) (*property-based testing* con `Rng` SplitMix64 determinista y *shrinking* automático), [`std::fs`](standard_library/core/fs.velo), [`std::io`](standard_library/core/io.velo), [`std::env`](standard_library/core/env.velo), [`std::process`](standard_library/core/process.velo), [`std::crypto`](standard_library/core/crypto.velo), [`std::crypto::aead`](standard_library/core/aead.velo) (ChaCha20-Poly1305 RFC 8439), [`std::crypto::pqc`](standard_library/core/pqc.velo) (`ML-KEM-768` FIPS 203 + sobres sellados `VPQ\x01`) y [`std::crypto::pqc_dsa`](standard_library/core/pqc_dsa.velo) (firmas `ML-DSA-65` FIPS 204).
   - Manifiesto `velo.toml` con SemVer + dependencias locales por ruta (`path`) y lockfile determinista `velo.lock` verificado con SHA-256 FIPS 180-4 (`velo lock [--check]`).
 - **Colecciones Seguras, Bucles `for`, `String` Dinámico y Núcleo de Memoria (`M10`):**
   - `Vec<T>` dinámico (`[a, b, c]`, `Vec::<T>::new()`, `.push()`, `.pop()`, `.get()`, `.len()`, `.is_empty()`) con indexación verificada `v[i]` / `v[i] = x` que detiene determinísticamente con `AbiStatus::IndexOutOfBounds (9)`, semántica Move (`E0402`), mutabilidad estricta (`E0401`) y prevención de invalidación de iteradores (`E0403`).

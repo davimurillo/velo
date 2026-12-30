@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Guía de Inicio Rápido — VELO (`v0.5.0`)
+# Guía de Inicio Rápido — VELO (*Lenguaje Versátil de Ingeniería y Operaciones*, `v0.5.0`)
 
 > 🌐 **Idioma / Language:** [English (`GETTING_STARTED.md`)](GETTING_STARTED.md) | **Español**
 

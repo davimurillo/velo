@@ -61,7 +61,7 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     println!(
-        "VELO Universal Programming Language Toolchain (v{})\n\
+        "VELO — Versatile Engineering Language & Operations Toolchain (v{})\n\
          \n\
          USAGE:\n\
          \tvelo <COMMAND> [OPTIONS]\n\

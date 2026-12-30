@@ -2,7 +2,7 @@
   <img src="docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="180" />
 </p>
 
-# Política de Seguridad — VELO Universal Programming Language
+# Política de Seguridad — VELO (*Lenguaje Versátil de Ingeniería y Operaciones*)
 
 > 🌐 **Idioma / Language:** [English (`SECURITY.md`)](SECURITY.md) | **Español**
 
