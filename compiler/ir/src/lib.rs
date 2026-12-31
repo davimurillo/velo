@@ -923,6 +923,176 @@ pub enum InstKind {
     },
 }
 
+impl InstKind {
+    /// Calls `f` once per SSA operand, in evaluation order. The match is exhaustive on purpose:
+    /// a new instruction does not compile until its operands are listed here.
+    pub fn for_each_operand(&self, mut f: impl FnMut(ValueId)) {
+        match self {
+            Self::ConstUnit
+            | Self::ConstBool(..)
+            | Self::ConstInt(..)
+            | Self::ConstDecimal(..)
+            | Self::ConstFloat64(..)
+            | Self::ConstString(..)
+            | Self::ConstRoundingMode(..)
+            | Self::ConstError(..)
+            | Self::ParamGet(..)
+            | Self::LocalGet(..)
+            | Self::Borrow { .. }
+            | Self::BorrowField { .. }
+            | Self::MapNew
+            | Self::CancelTokenNew
+            | Self::TaskEffectBarrier
+            | Self::MakeNone
+            | Self::IoReadLineBytes
+            | Self::EnvArgs
+            | Self::UnsafeEffectBarrier
+            | Self::PtrNull => {}
+            Self::LocalSet(_, a)
+            | Self::Deref(a)
+            | Self::IntNeg(a)
+            | Self::IntBitNot(a)
+            | Self::DecNeg(a)
+            | Self::DecFromI64(a)
+            | Self::FloatNeg(a)
+            | Self::BoolNot(a)
+            | Self::StrLen(a)
+            | Self::StrTrim(a)
+            | Self::StrToUpper(a)
+            | Self::StrToLower(a)
+            | Self::StrAsBytes(a)
+            | Self::StrFromUtf8(a)
+            | Self::DecParse(a)
+            | Self::Int64Parse(a)
+            | Self::VecLen(a)
+            | Self::VecPop(a)
+            | Self::BoxNew(a)
+            | Self::BoxGet(a)
+            | Self::BoxAsRef(a)
+            | Self::MapLen(a)
+            | Self::MapKeys(a)
+            | Self::MapValues(a)
+            | Self::CancelTokenCancel(a)
+            | Self::CancelTokenIsCancelled(a)
+            | Self::ErrorFromCode(a)
+            | Self::ErrorCode(a)
+            | Self::SliceLen(a)
+            | Self::SliceAsImmut(a)
+            | Self::DynamicMoneyCurrency(a)
+            | Self::DynamicMoneyAmount(a)
+            | Self::MakeOk(a)
+            | Self::MakeErr(a)
+            | Self::ResultIsOk(a)
+            | Self::ResultIsErr(a)
+            | Self::ResultUnwrap(a)
+            | Self::ResultUnwrapErr(a)
+            | Self::MakeSome(a)
+            | Self::OptionIsSome(a)
+            | Self::OptionUnwrap(a)
+            | Self::EnumTag(a)
+            | Self::MoneyAmount(a)
+            | Self::PrintStr(a)
+            | Self::PrintInt(a)
+            | Self::PrintDec(a)
+            | Self::PrintBool(a)
+            | Self::FsReadBytes(a)
+            | Self::FsExists(a)
+            | Self::IoEprintStr(a)
+            | Self::EnvVar(a)
+            | Self::ProcessExit(a)
+            | Self::CryptoRandomBytes(a)
+            | Self::PtrOf(a)
+            | Self::PtrIsNull(a)
+            | Self::PtrCastConst(a)
+            | Self::PtrRead(a)
+            | Self::ArenaNew(a)
+            | Self::ArenaCap(a)
+            | Self::ArenaUsed(a)
+            | Self::CryptoZeroize(a) => f(*a),
+            Self::IntAdd(a, b)
+            | Self::IntSub(a, b)
+            | Self::IntMul(a, b)
+            | Self::IntDiv(a, b)
+            | Self::IntRem(a, b)
+            | Self::IntCmp(_, a, b)
+            | Self::IntBitAnd(a, b)
+            | Self::IntBitOr(a, b)
+            | Self::IntBitXor(a, b)
+            | Self::IntShl(a, b)
+            | Self::IntShr(a, b)
+            | Self::IntWrapAdd(a, b)
+            | Self::IntWrapSub(a, b)
+            | Self::IntWrapMul(a, b)
+            | Self::IntRotL(a, b)
+            | Self::IntRotR(a, b)
+            | Self::DecAdd(a, b)
+            | Self::DecSub(a, b)
+            | Self::DecMul(a, b)
+            | Self::DecDivExact(a, b)
+            | Self::DecCmp(_, a, b)
+            | Self::FloatAdd(a, b)
+            | Self::FloatSub(a, b)
+            | Self::FloatMul(a, b)
+            | Self::FloatDiv(a, b)
+            | Self::FloatCmp(_, a, b)
+            | Self::BoolEq(a, b)
+            | Self::BoolNe(a, b)
+            | Self::StrEq(a, b)
+            | Self::StrConcat(a, b)
+            | Self::StrContains(a, b)
+            | Self::StrStartsWith(a, b)
+            | Self::StrEndsWith(a, b) => { f(*a); f(*b); }
+            Self::StructNew { fields, .. } => { fields.iter().for_each(|v| f(*v)); }
+            Self::TupleNew(vs) => vs.iter().for_each(|v| f(*v)),
+            Self::FieldGet { base, .. } => { f(*base); }
+            Self::FieldSet { value, .. } => { f(*value); }
+            Self::IntCast { src, .. } => { f(*src); }
+            Self::IntTryCast { src, .. } => { f(*src); }
+            Self::DecDivRound { lhs, rhs, scale, mode } => { f(*lhs); f(*rhs); f(*scale); f(*mode); }
+            Self::DecRound { val, scale, mode } => { f(*val); f(*scale); f(*mode); }
+            Self::StrSplit { str_val, sep } => { f(*str_val); f(*sep); }
+            Self::StrByteAt { str_val, index } => { f(*str_val); f(*index); }
+            Self::VecNew(vs) => vs.iter().for_each(|v| f(*v)),
+            Self::VecPush { vec, value } => { f(*vec); f(*value); }
+            Self::VecGet { vec, index } => { f(*vec); f(*index); }
+            Self::VecSet { vec, index, value } => { f(*vec); f(*index); f(*value); }
+            Self::VecSwap { vec, i, j } => { f(*vec); f(*i); f(*j); }
+            Self::BoxSet { boxed, value } => { f(*boxed); f(*value); }
+            Self::MapInsert { map, key, value } => { f(*map); f(*key); f(*value); }
+            Self::MapGet { map, key } => { f(*map); f(*key); }
+            Self::MapContainsKey { map, key } => { f(*map); f(*key); }
+            Self::MapRemove { map, key } => { f(*map); f(*key); }
+            Self::SliceFromVec { vec, start, end } => { f(*vec); f(*start); f(*end); }
+            Self::SliceSub { slice, start, end } => { f(*slice); f(*start); f(*end); }
+            Self::SliceGet { slice, index } => { f(*slice); f(*index); }
+            Self::SliceSet { slice, index, value } => { f(*slice); f(*index); f(*value); }
+            Self::SliceSwap { slice, i, j } => { f(*slice); f(*i); f(*j); }
+            Self::ClosureEnvNew { fields, .. } => { fields.iter().for_each(|v| f(*v)); }
+            Self::ClosureEnvGet { env, .. } => { f(*env); }
+            Self::MakeClosure { env, .. } => { env.iter().for_each(|v| f(*v)); }
+            Self::CallIndirect { callee, args } => { f(*callee); args.iter().for_each(|v| f(*v)); }
+            Self::MakeDynamicMoney { currency, amount } => { f(*currency); f(*amount); }
+            Self::EnumNew { fields, .. } => { fields.iter().for_each(|v| f(*v)); }
+            Self::EnumField { base, .. } => { f(*base); }
+            Self::MakeMoney { amount, .. } => { f(*amount); }
+            Self::MakeRate { factor, .. } => { f(*factor); }
+            Self::MoneyConvert { money, rate, scale, mode } => { f(*money); f(*rate); f(*scale); f(*mode); }
+            Self::Call { args, .. } => { args.iter().for_each(|v| f(*v)); }
+            Self::ExternCall { args, .. } => { args.iter().for_each(|v| f(*v)); }
+            Self::FsWriteBytes { path, data } => { f(*path); f(*data); }
+            Self::PtrOffset { ptr, delta } => { f(*ptr); f(*delta); }
+            Self::PtrWrite { ptr, value } => { f(*ptr); f(*value); }
+            Self::ArenaReset { arena, .. } => { f(*arena); }
+            Self::ArenaAllocBytes { arena, size, align } => { f(*arena); f(*size); f(*align); }
+            Self::ArenaAllocRaw { arena, size, align } => { f(*arena); f(*size); f(*align); }
+            Self::CryptoCtEq { a, b } => { f(*a); f(*b); }
+            Self::CryptoCtSelect { choice, a, b } => { f(*choice); f(*a); f(*b); }
+            Self::Assert { cond, .. } => { f(*cond); }
+        }
+    }
+}
+
+
 #[derive(Debug, Clone)]
 pub enum Terminator {
     Return(ValueId),

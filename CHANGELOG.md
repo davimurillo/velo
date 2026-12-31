@@ -8,6 +8,15 @@
 
 ---
 
+## `v0.9.0` (in development)
+
+### Unboxed `Decimal` in WASM (`VELO-SPEC-041`)
+- Intermediate `Decimal`s in WASM live in registers instead of memory: the 5-million ledger goes from `195 ms` to `23 ms`, and from `489 MB` to `9 MB`. Results never change: anything out of the fast range is re-executed by the exact engine.
+- `Decimal` constants are static data and no longer allocate.
+
+### Fixed
+- Long `Decimal` loops in WASM could exhaust memory and abort (for example, a 30-million-iteration ledger). They now run in constant memory while intermediates fit in `±(2^62 − 1)` units of their scale.
+
 ## `v0.8.0`
 
 ### One-Command Installer & Binary Releases (`VELO-SPEC-040`)

@@ -8,6 +8,15 @@
 
 ---
 
+## `v0.9.0` (en desarrollo)
+
+### `Decimal` Desempaquetado en WASM (`VELO-SPEC-041`)
+- Los `Decimal` intermedios en WASM viven en registros y no en memoria: la contabilidad de 5 millones pasa de `195 ms` a `23 ms`, y de `489 MB` a `9 MB`. Los resultados nunca cambian: lo que sale del rango rápido lo vuelve a ejecutar el motor exacto.
+- Las constantes `Decimal` son datos estáticos y ya no reservan memoria.
+
+### Corregido
+- Los bucles `Decimal` largos en WASM podían agotar la memoria y abortar (por ejemplo, una contabilidad de 30 millones de iteraciones). Ahora usan memoria constante mientras los intermedios quepan en `±(2^62 − 1)` unidades de su escala.
+
 ## `v0.8.0`
 
 ### Instalador de un Comando y Releases Binarias (`VELO-SPEC-040`)

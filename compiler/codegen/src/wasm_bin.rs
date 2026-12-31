@@ -329,6 +329,7 @@ impl FuncBody {
     pub fn i32_rotr(&mut self) { self.code.push(0x78); }
 
     // i64 arithmetic
+    pub fn i64_clz(&mut self) { self.code.push(0x79); }
     pub fn i64_add(&mut self) { self.code.push(0x7C); }
     pub fn i64_sub(&mut self) { self.code.push(0x7D); }
     pub fn i64_mul(&mut self) { self.code.push(0x7E); }
