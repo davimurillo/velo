@@ -11,6 +11,7 @@ mod wasm_m17_runtime;
 mod wasm_m19_runtime;
 mod wasm_m20_runtime;
 mod wasm_runtime;
+mod wasm_unbox;
 
 pub use bindings::{emit_c_header, emit_web_bindings};
 pub use llvm::LlvmIrBackend;
@@ -55,6 +56,23 @@ impl CodegenBackend for WasmWasiBackend {
         let mut ir_strings: Vec<(i32, i32)> = Vec::with_capacity(ir.strings.len());
         for s in &ir.strings {
             ir_strings.push(static_data.intern(&mut wasm, s.as_bytes()));
+        }
+
+        // `Decimal` constants are immutable static records (VELO-SPEC-041): no allocation at run time
+        let mut dec_consts: HashMap<(bool, u128, u8), i32> = HashMap::new();
+        static_data.next_offset = (static_data.next_offset + 7) & !7;
+        for inst in ir.functions.iter().flat_map(|f| &f.blocks).flat_map(|bb| &bb.instructions) {
+            if let InstKind::ConstDecimal(d) = &inst.kind {
+                let key = d.into_sign_magnitude();
+                dec_consts.entry(key).or_insert_with(|| {
+                    let (neg, mag, scale) = key;
+                    let mut rec = Vec::with_capacity(24);
+                    rec.extend_from_slice(&mag.to_le_bytes());
+                    rec.extend_from_slice(&(scale as u32).to_le_bytes());
+                    rec.extend_from_slice(&(neg as u32).to_le_bytes());
+                    static_data.intern(&mut wasm, &rec).0
+                });
+            }
         }
 
         let heap_start = ((static_data.next_offset + 15) & !15).max(0x1000) as i32;
@@ -140,6 +158,7 @@ impl CodegenBackend for WasmWasiBackend {
                 &fn_table_slots,
                 &indirect_types,
                 &ir_strings,
+                &dec_consts,
             )?;
             wasm.set_func_body(widx, body);
         }
@@ -420,6 +439,7 @@ fn compile_function(
     fn_table_slots: &HashMap<FuncId, u32>,
     indirect_types: &HashMap<(Vec<ValType>, Vec<ValType>), u32>,
     strings: &[(i32, i32)],
+    dec_consts: &HashMap<(bool, u128, u8), i32>,
 ) -> Result<FuncBody, Diagnostic> {
     let mut b = FuncBody::new();
     let param_count = func.params.len() as u32;
@@ -434,10 +454,14 @@ fn compile_function(
     // Allocate WASM locals for all SSA ValueIds across all blocks and track proven non-zero ints
     let mut val_slots: HashMap<ValueId, (u32, IrType)> = HashMap::new();
     let mut nonzero_ints: HashSet<ValueId> = HashSet::new();
+    let mut const_ptrs: HashMap<ValueId, i32> = HashMap::new();
     for bb in &func.blocks {
         for inst in &bb.instructions {
             let slot = param_count + b.add_local(ir_to_valtype(&inst.ty));
             val_slots.insert(inst.result, (slot, inst.ty.clone()));
+            if let InstKind::ConstDecimal(d) = &inst.kind {
+                const_ptrs.insert(inst.result, dec_consts[&d.into_sign_magnitude()]);
+            }
             if let InstKind::ConstInt(v) = inst.kind
                 && v != 0
             {
@@ -465,11 +489,18 @@ fn compile_function(
         local_slots: &local_slots,
         val_slots: &val_slots,
         nonzero_ints: &nonzero_ints,
+        const_ptrs: &const_ptrs,
         tmp_ptr,
         tmp_ptr2,
         tmp_i64,
         tmp_i64_2,
     };
+
+    if let Some(plan) = wasm_unbox::Plan::build(func, &mut b, param_count) {
+        let pc = param_count + b.add_local(ValType::I32);
+        wasm_unbox::emit_function(&mut b, &plan, &ctx, pc, is_void_extern)?;
+        return Ok(b);
+    }
 
     if func.blocks.len() == 1 {
         let bb = &func.blocks[0];
@@ -523,41 +554,9 @@ fn compile_function(
         // Depth to jump back to outer dispatch loop from handler idx:
         // There are (n - 1 - idx) outer blocks still open, plus the loop itself -> depth = (n - 1 - idx)
         let loop_depth = (n - 1 - idx) as u32;
-        match &bb.terminator {
-            Some(Terminator::Return(v)) => {
-                if !is_void_extern {
-                    let (slot, _) = &val_slots[v];
-                    b.local_get(*slot);
-                }
-                b.return_();
-            }
-            Some(Terminator::Jump(target)) => {
-                b.i32_const(target.0 as i32);
-                b.local_set(pc);
-                b.br(loop_depth);
-            }
-            Some(Terminator::Branch {
-                cond,
-                then_bb,
-                else_bb,
-            }) => {
-                let (c_slot, _) = &val_slots[cond];
-                b.i32_const(then_bb.0 as i32);
-                b.i32_const(else_bb.0 as i32);
-                b.local_get(*c_slot);
-                b.select();
-                b.local_set(pc);
-                b.br(loop_depth);
-            }
-            Some(Terminator::Trap(status)) => {
-                b.i32_const(*status as i32);
-                b.call(rt.trap);
-                b.unreachable();
-            }
-            None => {
-                b.unreachable();
-            }
-        }
+        wasm_unbox::emit_terminator(&mut b, &bb.terminator, &ctx, pc, is_void_extern, loop_depth, |t| {
+            t as i32
+        });
     }
     b.end(); // close dispatch loop
     b.unreachable();
@@ -576,6 +575,8 @@ struct EmitCtx<'a> {
     local_slots: &'a [u32],
     val_slots: &'a HashMap<ValueId, (u32, IrType)>,
     nonzero_ints: &'a HashSet<ValueId>,
+    /// Static record of each `ConstDecimal`.
+    const_ptrs: &'a HashMap<ValueId, i32>,
     tmp_ptr: u32,
     tmp_ptr2: u32,
     tmp_i64: u32,
@@ -922,6 +923,12 @@ fn emit_wasm_int_checked_bin(
     }
 }
 
+impl EmitCtx<'_> {
+    fn const_ptr(&self, v: ValueId) -> i32 {
+        self.const_ptrs[&v]
+    }
+}
+
 fn emit_inst(
     b: &mut FuncBody,
     inst: &velo_ir::Instruction,
@@ -949,13 +956,8 @@ fn emit_inst(
             b.i64_const(canon_const_int(*v, &inst.ty));
             b.local_set(dst);
         }
-        InstKind::ConstDecimal(d) => {
-            let (neg, mag, scale) = d.into_sign_magnitude();
-            b.i64_const(mag as u64 as i64);
-            b.i64_const((mag >> 64) as u64 as i64);
-            b.i32_const(scale as i32);
-            b.i32_const(if neg { 1 } else { 0 });
-            b.call(rt.dec_new);
+        InstKind::ConstDecimal(_) => {
+            b.i32_const(ctx.const_ptr(inst.result));
             b.local_set(dst);
         }
         InstKind::ConstFloat64(bits) => {

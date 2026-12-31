@@ -27,6 +27,17 @@ python3 benchmarks/run_benchmarks.py
 - **Cost of M35 (`VELO-SPEC-038`):** `veloc check` now also lowers to IR and runs the ownership checker. With `v0.7.0`, Benchmark 5b measured `24.81 ms` and the native bootstrap (Benchmark 6) `360.17 ms`; after M35 they rose to `56.29 ms` and `440.79 ms`, and inline element access brought them to `43.11 ms` and `347.57 ms`.
 - **History:** from `v0.6` to `v0.7.0`, native Benchmark 2 went from `22.72 ms` to `8.34 ms` and Benchmark 3 from `14.90 ms` to `6.50 ms`; `veloc` grew from Stages 1–2 Part 1 (`460,684 B`) to the full language (`1,030,502 B` in `v0.7.0`).
 
+## `v0.9.0-dev` update — unboxed `Decimal` in WASM (`VELO-SPEC-041`)
+
+| Benchmark (WASM/WASI) | Operations | `v0.8.0` | `v0.9.0-dev` | Peak memory |
+|---|---:|---:|---:|---:|
+| 2b | 5,000,000 tx | 195.20 ms | **22.82 ms** | 489 MB → 9 MB |
+| 3b | 2,000,000 | 82.29 ms | **12.64 ms** | 185 MB → 9 MB |
+| 2 | 50,000 tx | 8.45 ms | **6.58 ms** | — |
+| 3 | 20,000 | 7.11 ms | **5.91 ms** | — |
+
+Medians of 11 interleaved runs on the same host, including Wasmtime start-up (`7.09 ms` in the `v0.8.0` run, `5.72 ms` in this one), which dominates the 50k/20k rows. Peak memory is the whole `wasmtime` process. A 30,000,000-iteration ledger, which used to exhaust the module's memory and abort, now finishes in `~0.11 s`. In the same run native VELO measured `7.78 ms` (2b) and `7.32 ms` (3b). The tables below are the published `v0.8.0` run.
+
 ## Binary Sizes & Compile Times
 
 | Program | WASM Size | WASM Compile Time | LLVM Native Size | LLVM Native Compile Time |

@@ -109,6 +109,8 @@ pub struct RuntimeFuncs {
     pub dec_div_exact: u32,
     pub dec_div_round: u32,
     pub dec_round: u32,
+    pub dec_box: u32,
+    pub dec_align: u32,
 
     // Result<T, E> helpers (16-byte struct: tag:i32, err:i32, payload:i64)
     pub res_ok: u32,
@@ -300,6 +302,9 @@ pub fn emit_runtime(
             vec![ValType::I32],
         ),
 
+        dec_box: module.reserve_func(vec![ValType::I64, ValType::I32], vec![ValType::I32]),
+        dec_align: module.reserve_func(vec![ValType::I64, ValType::I32], vec![ValType::I64]),
+
         res_ok: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
         res_err: module.reserve_func(vec![ValType::I32], vec![ValType::I32]),
         res_unwrap: module.reserve_func(vec![ValType::I32], vec![ValType::I64]),
@@ -347,6 +352,7 @@ pub fn emit_runtime(
     build_dec_div_exact(module, &rt);
     build_dec_div_round(module, &rt);
     build_dec_round(module, &rt);
+    build_dec_unboxed_helpers(module, &rt);
 
     build_res_helpers(module, &rt);
     crate::wasm_m14_runtime::emit_m14_runtime(module, &rt);
@@ -1983,6 +1989,60 @@ fn build_dec_neg(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_xor();
     b.call(rt.dec_new);
     m.set_func_body(rt.dec_neg, b);
+}
+
+/// Unboxed helpers (VELO-SPEC-041).
+fn build_dec_unboxed_helpers(m: &mut WasmModule, rt: &RuntimeFuncs) {
+    // dec_box(mantissa: i64, scale: i32) -> dec_ptr
+    {
+        let mut b = FuncBody::new();
+        let neg = 2 + b.add_local(ValType::I32);
+        b.i64_const(0);
+        b.local_get(0);
+        b.i64_sub();
+        b.local_get(0);
+        b.local_get(0);
+        b.i64_const(0);
+        b.i64_lt_s();
+        b.local_tee(neg);
+        b.select();
+        b.i64_const(0);
+        b.local_get(1);
+        b.local_get(neg);
+        b.call(rt.dec_new);
+        m.set_func_body(rt.dec_box, b);
+    }
+    // dec_align(mantissa: i64, d: i32) -> mantissa * 10^d, or i64::MIN when it may not fit
+    {
+        let mut b = FuncBody::new();
+        let p = 2 + b.add_local(ValType::I64);
+        b.local_get(1);
+        b.i32_const(18);
+        b.i32_le_u();
+        b.if_(BlockType::Empty);
+        emit_pow10_u64(&mut b, 1);
+        b.local_set(p);
+        b.local_get(0);
+        b.local_get(0);
+        b.i64_const(63);
+        b.i64_shr_s();
+        b.i64_xor();
+        b.i64_clz();
+        b.local_get(p);
+        b.i64_clz();
+        b.i64_add();
+        b.i64_const(crate::wasm_unbox::MIN_MUL_CLZ);
+        b.i64_ge_u();
+        b.if_(BlockType::Empty);
+        b.local_get(0);
+        b.local_get(p);
+        b.i64_mul();
+        b.return_();
+        b.end();
+        b.end();
+        b.i64_const(i64::MIN);
+        m.set_func_body(rt.dec_align, b);
+    }
 }
 
 fn emit_scale_up(b: &mut FuncBody, rt: &RuntimeFuncs, reg: i32, count_local: u32) {

@@ -763,7 +763,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
 /// Static `Decimal` scale hints per SSA value (VELO-SPEC-039). A hint is speculative: every
 /// specialized operation re-checks the runtime scales and falls back to the generic path, so a
 /// wrong hint only costs speed, never exactness.
-fn dec_scale_hints(func: &IrFunction) -> HashMap<u32, u8> {
+pub(crate) fn dec_scale_hints(func: &IrFunction) -> HashMap<u32, u8> {
     #[derive(Clone, Copy, PartialEq)]
     enum L {
         Known(u8),
@@ -856,7 +856,7 @@ fn dec_scale_hints(func: &IrFunction) -> HashMap<u32, u8> {
 }
 
 /// `ConstInt` values of a function (target scales and rounding modes of `div_round`).
-fn const_ints(func: &IrFunction) -> HashMap<u32, i64> {
+pub(crate) fn const_ints(func: &IrFunction) -> HashMap<u32, i64> {
     let mut ints = HashMap::new();
     for bb in &func.blocks {
         for inst in &bb.instructions {
