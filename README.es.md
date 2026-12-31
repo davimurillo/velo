@@ -91,7 +91,7 @@ velo test
 - Se instala en `~/.velo`, sin `sudo`, y verifica el SHA-256 de la descarga. Incluye todo lo que necesitan `velo run` y `velo test`.
 - Pon la línea `export PATH` en tu `~/.zshrc` o `~/.bashrc` para conservarla.
 - **Actualizar:** ejecuta el instalador otra vez. **Versión concreta:** `curl ... | VELO_VERSION=0.8.0 sh`. **Desinstalar:** borra `~/.velo`.
-- Solo `velo build --target native` necesita un compilador de C: `xcode-select --install` en macOS, `clang` en Linux.
+- Solo `velo build --target native` necesita un compilador de C: `xcode-select --install` en macOS, `clang` 15 o posterior en Linux.
 
 <details>
 <summary><strong>Compilar desde la fuente</strong></summary>

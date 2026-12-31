@@ -463,18 +463,37 @@ pub fn find_wasmtime() -> Option<String> {
         })
 }
 
-/// Locates the `clang` LLVM compiler driver on the system.
-pub fn find_clang() -> Option<String> {
-    for candidate in ["clang", "/usr/bin/clang", "/opt/homebrew/opt/llvm/bin/clang"] {
-        if Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return Some(candidate.to_string());
-        }
+/// Oldest LLVM `clang` that reads the opaque pointers (`ptr`) of the emitted LLVM IR.
+pub const MIN_CLANG_MAJOR: u32 = 15;
+
+/// Whether `clang --version` output belongs to a usable compiler. Apple numbers its releases
+/// differently, so only upstream versions are compared.
+fn clang_is_supported(version: &str) -> bool {
+    let first = version.lines().next().unwrap_or_default();
+    if first.contains("Apple") {
+        return true;
     }
-    None
+    first
+        .split_once("clang version ")
+        .and_then(|(_, v)| v.split('.').next()?.parse::<u32>().ok())
+        .is_none_or(|major| major >= MIN_CLANG_MAJOR)
+}
+
+/// Locates a supported `clang` LLVM compiler driver. Distributions whose default `clang` is too
+/// old ship newer ones as `clang-<major>`.
+pub fn find_clang() -> Option<String> {
+    ["clang", "/usr/bin/clang", "/opt/homebrew/opt/llvm/bin/clang"]
+        .into_iter()
+        .map(String::from)
+        .chain((MIN_CLANG_MAJOR..=30).rev().map(|v| format!("clang-{v}")))
+        .find(|candidate| {
+            Command::new(candidate)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| {
+                    o.status.success() && clang_is_supported(&String::from_utf8_lossy(&o.stdout))
+                })
+        })
 }
 
 /// Locates the compiled `libvelo_rt_ffi.a` native static library for LLVM linking.
@@ -541,7 +560,7 @@ pub fn link_llvm_ir_to_native_with_links(
     extra_links: &[PathBuf],
 ) -> Result<(), String> {
     let clang = find_clang()
-        .ok_or_else(|| "clang (LLVM backend) not found on PATH or /usr/bin/clang".to_string())?;
+        .ok_or_else(|| format!("clang {MIN_CLANG_MAJOR} or newer (LLVM backend) not found"))?;
 
     let tmp_ll = env::temp_dir().join(format!(
         "velo_llvm_{}_{}.ll",
@@ -581,6 +600,10 @@ pub fn link_llvm_ir_to_native_with_links(
             cmd.arg("-lSystem").arg("-Wl,-no_warn_duplicate_libraries");
         }
         cmd.arg(&rt_lib).arg("-o").arg(out_path);
+        // System libraries the Rust standard library needs; separate from libc before glibc 2.34.
+        if cfg!(target_os = "linux") {
+            cmd.args(["-lpthread", "-ldl", "-lm"]);
+        }
         // Drop unreferenced runtime sections (VELO-SPEC-039): ~1.57 MB -> ~0.47 MB for hello world.
         if cfg!(target_os = "macos") {
             cmd.arg("-Wl,-dead_strip");
@@ -1153,5 +1176,18 @@ fn run_velo_tests_internal(
         seed: active_seed,
         compile_error: None,
         cases,
+    }
+}
+
+#[cfg(test)]
+mod clang_version_tests {
+    use super::clang_is_supported;
+
+    #[test]
+    fn rejects_only_upstream_clang_without_opaque_pointers() {
+        assert!(!clang_is_supported("Ubuntu clang version 14.0.0-1ubuntu1.1\n"));
+        assert!(clang_is_supported("Ubuntu clang version 15.0.7\n"));
+        assert!(clang_is_supported("Debian clang version 19.1.7 (3)\n"));
+        assert!(clang_is_supported("Apple clang version 14.0.0 (clang-1400.0.29.202)\n"));
     }
 }

@@ -91,7 +91,7 @@ velo test
 - It installs into `~/.velo`, without `sudo`, and verifies the SHA-256 of the download. Everything `velo run` and `velo test` need is included.
 - Put the `export PATH` line in your `~/.zshrc` or `~/.bashrc` to keep it.
 - **Upgrade:** run the installer again. **Specific version:** `curl ... | VELO_VERSION=0.8.0 sh`. **Uninstall:** delete `~/.velo`.
-- Only `velo build --target native` needs a C compiler: `xcode-select --install` on macOS, `clang` on Linux.
+- Only `velo build --target native` needs a C compiler: `xcode-select --install` on macOS, `clang` 15 or newer on Linux.
 
 <details>
 <summary><strong>Build from source instead</strong></summary>
