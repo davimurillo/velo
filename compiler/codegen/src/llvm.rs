@@ -653,7 +653,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         })
         .collect();
 
-    let mut dec_specs: BTreeSet<(u8, u8, u8)> = BTreeSet::new();
+    let mut dec_specs: BTreeSet<(u8, u8, u8, u8)> = BTreeSet::new();
     for func in &module.functions {
         emit_function(module, func, &fn_names, &mut dec_specs, &mut out);
         writeln!(out).unwrap();
@@ -720,6 +720,7 @@ fn dec_scale_hints(func: &IrFunction) -> HashMap<u32, u8> {
             }
         }
     }
+    let ints = const_ints(func);
     for _ in 0..16 {
         let mut changed = false;
         for bb in &func.blocks {
@@ -727,6 +728,15 @@ fn dec_scale_hints(func: &IrFunction) -> HashMap<u32, u8> {
                 let dst = inst.result.0;
                 let h = match &inst.kind {
                     InstKind::ConstDecimal(d) => Some(d.into_sign_magnitude().2),
+                    // `div_round` / `round` to a constant target scale yield that scale (`Ok`
+                    // payload); `unwrap` forwards it. Like every hint, it is re-checked at run time.
+                    InstKind::DecDivRound { scale, .. } | InstKind::DecRound { scale, .. } => {
+                        match ints.get(&scale.0) {
+                            Some(&ts) if (0..=38).contains(&ts) => Some(ts as u8),
+                            _ => None,
+                        }
+                    }
+                    InstKind::ResultUnwrap(v) => vals.get(&v.0).copied(),
                     InstKind::DecAdd(l, r) | InstKind::DecSub(l, r) => {
                         match (vals.get(&l.0), vals.get(&r.0)) {
                             (Some(a), Some(b)) if a.abs_diff(*b) <= 18 => Some(*a.max(b)),
@@ -783,16 +793,123 @@ fn dec_scale_hints(func: &IrFunction) -> HashMap<u32, u8> {
     HashMap::new()
 }
 
+/// `ConstInt` values of a function (target scales and rounding modes of `div_round`).
+fn const_ints(func: &IrFunction) -> HashMap<u32, i64> {
+    let mut ints = HashMap::new();
+    for bb in &func.blocks {
+        for inst in &bb.instructions {
+            if let InstKind::ConstInt(v) = inst.kind {
+                ints.insert(inst.result.0, v);
+            }
+        }
+    }
+    ints
+}
+
+/// Spec-set tag for `div_round` specializations (`(tag, scale_a, scale_b, target_scale)`).
+const DEC_SPEC_DIV_ROUND: u8 = 3;
+
+/// Picks `@velo_dec_div_round_k{SA}_{SB}_{TS}` when both operand scales are hinted, the target
+/// scale is a constant and the scale shift is at most 18 digits (constant factors).
+fn dec_div_round_spec_callee(
+    l: u32,
+    r: u32,
+    ts: Option<i64>,
+    hints: &HashMap<u32, u8>,
+    specs: &mut BTreeSet<(u8, u8, u8, u8)>,
+) -> Option<String> {
+    let (sa, sb) = (*hints.get(&l)?, *hints.get(&r)?);
+    let ts = ts.filter(|t| (0..=38).contains(t))? as u8;
+    let shift = ts as i32 + sb as i32 - sa as i32;
+    if shift.abs() > 18 {
+        return None;
+    }
+    specs.insert((DEC_SPEC_DIV_ROUND, sa, sb, ts));
+    Some(format!("velo_dec_div_round_k{sa}_{sb}_{ts}"))
+}
+
+/// `div_round` with constant scale factors: guards on `hi == 0`, a non-zero divisor and the
+/// exact runtime scales, then shares the rounding tail of `@velo_dec_div_round_fast` (a constant
+/// divisor lets LLVM replace the division with multiplications). Other inputs take the general
+/// path, so results are unchanged.
+fn emit_div_round_specialization(sa: u8, sb: u8, ts: u8, out: &mut String) {
+    let shift = ts as i32 + sb as i32 - sa as i32;
+    let (na, nb) = if shift >= 0 {
+        (10u64.pow(shift as u32), 1u64)
+    } else {
+        (1u64, 10u64.pow((-shift) as u32))
+    };
+    let start = DEC_FAST_PATHS_LL
+        .find("  %nden = or i128 %num, %den
+")
+        .expect("div_round fast-path tail");
+    let end = DEC_FAST_PATHS_LL[start..]
+        .find("slow:
+")
+        .map(|e| start + e)
+        .expect("div_round slow label");
+    let tail = &DEC_FAST_PATHS_LL[start..end];
+    writeln!(out, "define internal void @velo_dec_div_round_k{sa}_{sb}_{ts}(ptr %a, ptr %b, i32 %mode, ptr %o) alwaysinline {{").unwrap();
+    out.push_str("entry:
+");
+    out.push_str("  %alo = load i64, ptr %a
+  %ahip = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 1
+  %ahi = load i64, ptr %ahip
+");
+    out.push_str("  %ascp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 2
+  %asc = load i32, ptr %ascp
+");
+    out.push_str("  %angp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 3
+  %ang = load i32, ptr %angp
+");
+    out.push_str("  %blo = load i64, ptr %b
+  %bhip = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 1
+  %bhi = load i64, ptr %bhip
+");
+    out.push_str("  %bscp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 2
+  %bsc = load i32, ptr %bscp
+");
+    out.push_str("  %bngp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 3
+  %bng = load i32, ptr %bngp
+");
+    out.push_str("  %hor = or i64 %ahi, %bhi
+  %hz = icmp eq i64 %hor, 0
+  %bnz = icmp ne i64 %blo, 0
+");
+    writeln!(out, "  %sae = icmp eq i32 %asc, {sa}
+  %sbe = icmp eq i32 %bsc, {sb}").unwrap();
+    out.push_str("  %c0 = and i1 %hz, %bnz
+  %c1 = and i1 %c0, %sae
+  %c = and i1 %c1, %sbe
+");
+    out.push_str("  br i1 %c, label %fast, label %gen
+gen:
+");
+    writeln!(out, "  call void @velo_dec_div_round_fast(ptr %a, ptr %b, i32 {ts}, i32 %mode, ptr %o)
+  ret void").unwrap();
+    out.push_str("fast:
+");
+    writeln!(out, "  %ts = add i32 0, {ts}").unwrap();
+    out.push_str("  %a128 = zext i64 %alo to i128
+  %b128 = zext i64 %blo to i128
+");
+    writeln!(out, "  %num = mul nuw i128 %a128, {na}
+  %den = mul nuw i128 %b128, {nb}").unwrap();
+    out.push_str(tail);
+    out.push_str("}
+");
+}
+
 /// Picks the scale-specialized helper for a `Decimal` binary op (0 add, 1 sub, 2 mul).
 fn dec_spec_callee(
     op: u8,
     l: u32,
     r: u32,
     hints: &HashMap<u32, u8>,
-    specs: &mut BTreeSet<(u8, u8, u8)>,
+    specs: &mut BTreeSet<(u8, u8, u8, u8)>,
 ) -> Option<String> {
     let (sa, sb) = (*hints.get(&l)?, *hints.get(&r)?);
-    specs.insert((op, sa, sb));
+    specs.insert((op, sa, sb, 0));
     let name = ["add", "sub", "mul"][op as usize];
     Some(format!("velo_dec_{name}_k{sa}_{sb}"))
 }
@@ -800,9 +917,13 @@ fn dec_spec_callee(
 /// Emits the scale-specialized helpers requested by [`dec_spec_callee`]. Each guards on
 /// `hi == 0`, non-negative operands and the exact runtime scales, computing with constant
 /// scale factors; any other input goes to the generic (still exact) path.
-fn emit_dec_specializations(specs: &BTreeSet<(u8, u8, u8)>, out: &mut String) {
+fn emit_dec_specializations(specs: &BTreeSet<(u8, u8, u8, u8)>, out: &mut String) {
     let mut generic_needed = [false; 3];
-    for &(op, sa, sb) in specs {
+    for &(op, sa, sb, ts) in specs {
+        if op == DEC_SPEC_DIV_ROUND {
+            emit_div_round_specialization(sa, sb, ts, out);
+            continue;
+        }
         generic_needed[op as usize] = true;
         let name = ["add", "sub", "mul"][op as usize];
         let rs: u32 = if op == 2 { sa as u32 + sb as u32 } else { sa.max(sb) as u32 };
@@ -1044,10 +1165,11 @@ fn emit_function(
     module: &IrModule,
     func: &IrFunction,
     fn_names: &HashMap<FuncId, String>,
-    dec_specs: &mut BTreeSet<(u8, u8, u8)>,
+    dec_specs: &mut BTreeSet<(u8, u8, u8, u8)>,
     out: &mut String,
 ) {
     let scale_hints = dec_scale_hints(func);
+    let div_ints = const_ints(func);
     let is_extern = func.extern_abi.is_some();
     let is_indirect_extern_ret = is_extern && is_c_abi_indirect(&func.return_type);
     let is_void_extern = is_extern && (func.return_type == IrType::Unit || is_indirect_extern_ret);
@@ -1659,6 +1781,21 @@ fn emit_function(
                     writeln!(out, "  %t{ts} = load i64, ptr %val_{}", scale.0).unwrap();
                     writeln!(out, "  %t{ts32} = trunc i64 %t{ts} to i32").unwrap();
                     writeln!(out, "  %t{tm} = load i32, ptr %val_{}", mode.0).unwrap();
+                    if let Some(callee) = dec_div_round_spec_callee(
+                        lhs.0,
+                        rhs.0,
+                        div_ints.get(&scale.0).copied(),
+                        &scale_hints,
+                        dec_specs,
+                    ) {
+                        writeln!(
+                            out,
+                            "  call void @{callee}(ptr %val_{}, ptr %val_{}, i32 %t{tm}, ptr %val_{dst})",
+                            lhs.0, rhs.0
+                        )
+                        .unwrap();
+                        continue;
+                    }
                     writeln!(
                         out,
                         "  call void @velo_dec_div_round_fast(ptr %val_{}, ptr %val_{}, i32 %t{ts32}, i32 %t{tm}, ptr %val_{dst})",
