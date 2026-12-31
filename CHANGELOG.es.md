@@ -8,6 +8,26 @@
 
 ---
 
+## `v0.8.0`
+
+### Instalador de un Comando y Releases Binarias (`VELO-SPEC-040`)
+- [`install.sh`](install.sh) instala VELO en `~/.velo` sin `sudo` y verifica el SHA-256 de la descarga. Después, `velo new`, `velo run` y `velo test` funcionan sin Rust ni un `wasmtime` aparte.
+- Paquetes listos para macOS (Apple Silicon, Intel) y Linux con glibc (x86_64, ARM64), que el workflow [`release`](.github/workflows/release.yml) compila, prueba y publica. Incluyen el ejecutor WASI y el runtime nativo, que `velo` encuentra junto a su propia instalación.
+- `velo doctor` explica cómo resolver cada componente que falte.
+
+### Paridad de Seguridad Diagnóstica Stage 0 ↔ `veloc` (M35, `VELO-SPEC-038`)
+- Comprobador de ownership y borrowing en VELO puro ([`veloc/src/ownership.velo`](veloc/src/ownership.velo)): `E0402`, `E0403` y `E0404`.
+- Cero divergencias entre Stage 0 y `veloc` en un corpus diferencial de 305 programas, vigilado por una prueba con trinquete.
+
+### Motor `Decimal` Nativo en Línea (`VELO-SPEC-039`)
+- Caminos rápidos en línea para `+`, `-`, `*`, comparaciones y `div_round`, especializados por escala, con vuelta al motor exacto sin cambiar nunca el resultado. Acceso a `Vec` y slices en línea.
+- Runtime nativo sin pánicos: un `hello world` nativo ocupa `~33 KB` y arranca tan rápido como C. Mediciones en [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md).
+
+### Corregido
+- La suma y la resta nativas de `Decimal` podían perder ceros finales de la escala al alinear operandos por encima de 38 dígitos (`...001` en lugar de `...001.00`). El valor numérico era correcto; ahora coincide con WASM.
+
+La ABI `VELO_ABI_V0_4` (`0x0000_0400`) no cambia.
+
 ## `v0.7.0` (Verificado — Hitos M30–M34)
 
 ### M34 — Lanzamiento `VELO v0.7.0`: Compilador *Self-Hosting* `veloc` Completo y Benchmark de Bootstrap (`VELO-SPEC-037`)

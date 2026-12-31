@@ -1,7 +1,7 @@
 # VELO-SPEC-038: Paridad de Seguridad Diagnóstica entre Stage 0 y `veloc` (Arnés Diferencial y Ownership/Borrowing en VELO Puro)
 
 - **ID:** `VELO-SPEC-038`
-- **Versión:** `0.8.0-dev`
+- **Versión:** `0.8.0`
 - **Estado:** `VERIFIED` (`AT-42a..d` cumplidos: el corpus diferencial de 305 programas no tiene ninguna divergencia entre Stage 0 y `veloc`)
 - **Dependencias:** `VELO-SPEC-008` (ownership/borrowing), `VELO-SPEC-011` (`match` exhaustivo), `VELO-SPEC-012` (módulos), `VELO-SPEC-032`, `VELO-SPEC-037`
 

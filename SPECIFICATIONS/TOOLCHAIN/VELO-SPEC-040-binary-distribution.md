@@ -1,7 +1,7 @@
 # VELO-SPEC-040: Distribución Binaria e Instalador (`install.sh`)
 
 - **ID:** `VELO-SPEC-040`
-- **Versión:** `0.8.0-dev`
+- **Versión:** `0.8.0`
 - **Estado:** `IMPLEMENTED`
 - **Dependencias:** `VELO-SPEC-007`, `VELO-SPEC-009`
 
