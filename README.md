@@ -77,6 +77,25 @@ Where VELO does not win yet: on the large-scale ledger (5 million operations), C
 
 ## How to Install VELO (Step-by-Step)
 
+On **macOS** (Apple Silicon or Intel) or **Linux** (x86_64 or ARM64, glibc-based), run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/davimurillo/velo/main/install.sh | sh
+export PATH="$HOME/.velo/bin:$PATH"
+
+velo new hello && cd hello
+velo run
+velo test
+```
+
+- It installs into `~/.velo`, without `sudo`, and verifies the SHA-256 of the download. Everything `velo run` and `velo test` need is included.
+- Put the `export PATH` line in your `~/.zshrc` or `~/.bashrc` to keep it.
+- **Upgrade:** run the installer again. **Specific version:** `curl ... | VELO_VERSION=0.8.0 sh`. **Uninstall:** delete `~/.velo`.
+- Only `velo build --target native` needs a C compiler: `xcode-select --install` on macOS, `clang` on Linux.
+
+<details>
+<summary><strong>Build from source instead</strong></summary>
+
 You only need three standard tools on **macOS** or **Linux**:
 1. **Git** (to download the code).
 2. **Rust toolchain** (builds the `velo` CLI tool cleanly from source — install in one command from [rustup.rs](https://rustup.rs/) if you don't have it: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`).
@@ -97,6 +116,10 @@ cargo build --release --bin velo && cargo build --release -p velo-rt-ffi
 
 > **Tip:** To run `velo` from any folder without typing `./target/release/`, add this folder's `target/release` directory to your `PATH` (for example in `~/.zshrc`: `export PATH="$PWD/target/release:$PATH"`).
 
+Source builds also need [`wasmtime`](https://wasmtime.dev/) on your `PATH` for `velo run` and `velo test`.
+
+</details>
+
 ---
 
 ## How to Use VELO in 3 Minutes
@@ -104,11 +127,11 @@ cargo build --release --bin velo && cargo build --release -p velo-rt-ffi
 ### 1. Run your first programs
 
 ```zsh
-# Hello World (runs in a locked-down sandbox)
-./target/release/velo run examples/hello.velo
+# From this repository folder: Hello World (runs in a locked-down sandbox)
+velo run examples/hello.velo
 
 # Exact financial decimals (0.1 + 0.2 == 0.3 and rounding modes)
-./target/release/velo run examples/decimal_exact.velo
+velo run examples/decimal_exact.velo
 ```
 
 ### 2. Try the interactive Web Demo in your browser
@@ -123,10 +146,10 @@ python3 -m http.server 8080 --directory examples/web
 ### 3. Create your own project
 
 ```zsh
-./target/release/velo new my_store
+velo new my_store
 cd my_store
-../target/release/velo run
-../target/release/velo test
+velo run
+velo test
 ```
 
 ### Everyday Commands Cheat Sheet

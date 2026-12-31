@@ -131,7 +131,7 @@ fn cmd_doctor() -> ExitCode {
             println!("  wasi runner:     OK ({bin} -> {ver})");
         }
         None => {
-            println!("  wasi runner:     MISSING (install `wasmtime`)");
+            println!("  wasi runner:     MISSING (needed by `velo run` and `velo test`: reinstall VELO or install `wasmtime`)");
             ok = false;
         }
     }
@@ -141,10 +141,15 @@ fn cmd_doctor() -> ExitCode {
             println!("  llvm native:     OK ({clang} + {})", rt.display());
         }
         (Some(clang), None) => {
-            println!("  llvm native:     PARTIAL ({clang} found; run `cargo build -p velo-rt-ffi`)");
+            println!("  llvm native:     PARTIAL ({clang} found, runtime library missing: reinstall VELO or run `cargo build -p velo-rt-ffi`)");
         }
         _ => {
-            println!("  llvm native:     MISSING (`clang` not found)");
+            let hint = if cfg!(target_os = "macos") {
+                "run `xcode-select --install`"
+            } else {
+                "install `clang` with your package manager"
+            };
+            println!("  llvm native:     MISSING (only needed by `--target native`: {hint})");
         }
     }
 

@@ -9,6 +9,15 @@ use velo_driver::{
     link_llvm_ir_to_native, run_native_with_caps, run_wasm_with_caps,
 };
 
+/// Public address of the installer (VELO-SPEC-040): the only place where the documentation may
+/// contain the repository owner's username.
+const INSTALL_URL: &str = "https://raw.githubusercontent.com/davimurillo/velo/main/install.sh";
+
+/// Removes the exact installer URL from `text` so that username hygiene checks cover the rest.
+pub fn without_install_url(text: &str) -> String {
+    text.replace(INSTALL_URL, "")
+}
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Compiles `source` to WASM and executes it inside Wasmtime's Default-Deny sandbox.

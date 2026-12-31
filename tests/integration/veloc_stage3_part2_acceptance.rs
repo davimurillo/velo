@@ -349,6 +349,7 @@ fn at_40d_fixed_point_self_hosting_and_docs_hygiene() {
         "docs/LANGUAGE_TOUR.es.md",
     ] {
         let content = fs::read_to_string(root.join(doc_rel)).unwrap();
+        let content = velo_acceptance_tests::without_install_url(&content);
         assert!(
             !content.contains("/Users/") && !content.contains("davimurillo"),
             "{doc_rel} must not contain personal username paths"
