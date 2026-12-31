@@ -4,6 +4,8 @@
 
 # VELO — Lenguaje Versátil de Ingeniería y Operaciones (*Versatile Engineering Language & Operations*)
 
+**El lenguaje donde el dinero es exacto por defecto y ningún programa toca tus archivos sin tu permiso.**
+
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
 > **Versión Publicada:** `v0.8.0` — instalador de un comando, decimales exactos nativos a la velocidad de C y Rust, y compilador *self-hosting* [`veloc`](veloc/velo.toml) con paridad diagnóstica completa (`VELO-SPEC-038`–`VELO-SPEC-040`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
@@ -90,7 +92,8 @@ velo test
 
 - Se instala en `~/.velo`, sin `sudo`, y verifica el SHA-256 de la descarga. Incluye todo lo que necesitan `velo run` y `velo test`.
 - Pon la línea `export PATH` en tu `~/.zshrc` o `~/.bashrc` para conservarla.
-- **Actualizar:** ejecuta el instalador otra vez. **Versión concreta:** `curl ... | VELO_VERSION=0.8.0 sh`. **Desinstalar:** borra `~/.velo`.
+- **Actualizar:** ejecuta el instalador otra vez. **Versión concreta:** `curl ... | VELO_VERSION=0.8.0 sh`.
+- **Desinstalar:** `(cd ~/.velo && rm bin/velo lib/libvelo_rt_ffi.a libexec/wasmtime share/licenses/VELO share/licenses/wasmtime)`. Quita solo lo que añadió el instalador; otras herramientas también pueden usar `~/.velo`.
 - Solo `velo build --target native` necesita un compilador de C: `xcode-select --install` en macOS, `clang` 15 o posterior en Linux.
 
 <details>

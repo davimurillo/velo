@@ -38,6 +38,14 @@ fn installer_and_package_script_agree_on_the_package_contents() {
     for file in files.split(' ') {
         let dir = file.rsplit_once('/').unwrap().0;
         assert!(package.contains(&format!("$root/{dir}")), "{file}");
+        for readme in ["README.md", "README.es.md"] {
+            let uninstall = read(readme);
+            let uninstall = uninstall
+                .lines()
+                .find(|l| l.contains("(cd ~/.velo && rm "))
+                .expect("uninstall command");
+            assert!(uninstall.contains(file), "{readme} does not remove {file}");
+        }
     }
 
     for target in [

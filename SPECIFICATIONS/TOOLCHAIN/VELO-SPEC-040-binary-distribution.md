@@ -32,7 +32,7 @@ Targets: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-g
 
 ### 2.3 Publicación (`.github/workflows/release.yml`)
 
-- Un tag `vX.Y.Z` igual a la versión de `Cargo.toml` compila los cuatro targets, los prueba y publica la release con `SHA256SUMS`. Si falla un target, no se publica nada.
+- Un tag `vX.Y.Z` igual a la versión de `Cargo.toml` compila los cuatro targets, los prueba y publica la release con `SHA256SUMS`; si la release ya existe, le añade los archivos. Si falla un target, no se publica nada.
 - Un PR que toque estos componentes compila y prueba los paquetes sin publicar.
 
 ## 3. Pruebas

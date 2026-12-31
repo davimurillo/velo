@@ -4,6 +4,8 @@
 
 # VELO — Versatile Engineering Language & Operations
 
+**The language where money is exact by default and no program touches your files without your permission.**
+
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
 > **Published Release:** `v0.8.0` — one-command installer, native exact decimals at C/Rust speed, and a self-hosting compiler [`veloc`](veloc/velo.toml) with full diagnostic parity (`VELO-SPEC-038`–`VELO-SPEC-040`) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
@@ -90,7 +92,8 @@ velo test
 
 - It installs into `~/.velo`, without `sudo`, and verifies the SHA-256 of the download. Everything `velo run` and `velo test` need is included.
 - Put the `export PATH` line in your `~/.zshrc` or `~/.bashrc` to keep it.
-- **Upgrade:** run the installer again. **Specific version:** `curl ... | VELO_VERSION=0.8.0 sh`. **Uninstall:** delete `~/.velo`.
+- **Upgrade:** run the installer again. **Specific version:** `curl ... | VELO_VERSION=0.8.0 sh`.
+- **Uninstall:** `(cd ~/.velo && rm bin/velo lib/libvelo_rt_ffi.a libexec/wasmtime share/licenses/VELO share/licenses/wasmtime)`. It removes only what the installer added; other tools may also use `~/.velo`.
 - Only `velo build --target native` needs a C compiler: `xcode-select --install` on macOS, `clang` 15 or newer on Linux.
 
 <details>
