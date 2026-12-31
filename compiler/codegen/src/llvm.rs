@@ -9,7 +9,9 @@ use crate::{CodegenBackend, Target};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use velo_diagnostics::Diagnostic;
-use velo_ir::{CmpOp, FuncId, InstKind, IrFunction, IrModule, IrType, Terminator, ValueId};
+use velo_ir::{
+    CmpOp, FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, Terminator, ValueId,
+};
 use velo_rt_abi::AbiStatus;
 
 /// Official LLVM IR backend producing native target executables via `clang`/LLVM.
@@ -1171,6 +1173,7 @@ fn emit_function(
     let scale_hints = dec_scale_hints(func);
     let div_ints = const_ints(func);
     let is_extern = func.extern_abi.is_some();
+    let plan = if is_extern { None } else { unbox_plan(func, &scale_hints) };
     let is_indirect_extern_ret = is_extern && is_c_abi_indirect(&func.return_type);
     let is_void_extern = is_extern && (func.return_type == IrType::Unit || is_indirect_extern_ret);
     let val_ret_ty = llvm_type(&func.return_type);
@@ -1218,6 +1221,16 @@ fn emit_function(
         }
     }
 
+    if let Some(pl) = &plan {
+        for v in &pl.vals {
+            writeln!(out, "  %uv_{} = alloca i128", v).unwrap();
+        }
+        for l in pl.locals.keys() {
+            writeln!(out, "  %ul_{} = alloca i128", l).unwrap();
+        }
+        writeln!(out, "  %deopt_at = alloca i32").unwrap();
+    }
+
     writeln!(out, "  br label %bb0").unwrap();
 
     let mut tmp_counter: u32 = 0;
@@ -1227,11 +1240,27 @@ fn emit_function(
         id
     };
 
+    // With an unboxing plan the body is emitted twice: the specialized copy (`bb*`, entered
+    // first) keeps hinted `Decimal` values as scaled `i128`, and the generic copy (`gbb*`) is
+    // the usual code, entered only through `deopt` (VELO-SPEC-039 §2.5).
+    let passes: &[bool] = if plan.is_some() { &[true, false] } else { &[false] };
+    for &spec in passes {
+    let pfx = if plan.is_some() && !spec { "gbb" } else { "bb" };
     for bb in &func.blocks {
-        writeln!(out, "bb{}:", bb.id.0).unwrap();
+        writeln!(out, "{pfx}{}:", bb.id.0).unwrap();
         for inst in &bb.instructions {
             let dst = inst.result.0;
             let dst_ty = llvm_type(&inst.ty);
+            if let Some(pl) = &plan {
+                if spec {
+                    if emit_unboxed_inst(pl, &scale_hints, inst, out, &mut next_tmp) {
+                        continue;
+                    }
+                } else if pl.sites.contains(&dst) {
+                    writeln!(out, "  br label %g_r{dst}\ng_r{dst}:").unwrap();
+                }
+            }
+            let inst_start = out.len();
             match &inst.kind {
                 InstKind::ConstUnit => {
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
@@ -1794,14 +1823,14 @@ fn emit_function(
                             lhs.0, rhs.0
                         )
                         .unwrap();
-                        continue;
+                    } else {
+                        writeln!(
+                            out,
+                            "  call void @velo_dec_div_round_fast(ptr %val_{}, ptr %val_{}, i32 %t{ts32}, i32 %t{tm}, ptr %val_{dst})",
+                            lhs.0, rhs.0
+                        )
+                        .unwrap();
                     }
-                    writeln!(
-                        out,
-                        "  call void @velo_dec_div_round_fast(ptr %val_{}, ptr %val_{}, i32 %t{ts32}, i32 %t{tm}, ptr %val_{dst})",
-                        lhs.0, rhs.0
-                    )
-                    .unwrap();
                 }
                 InstKind::DecRound { val, scale, mode } => {
                     let ts = next_tmp();
@@ -3659,8 +3688,18 @@ fn emit_function(
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
             }
+            if spec && let Some(pl) = &plan {
+                let text = out.split_off(inst_start);
+                emit_box_refs(pl, &scale_hints, &text, out, &mut next_tmp);
+                out.push_str(&text);
+            }
         }
 
+        if let (Some(pl), true, Some(Terminator::Return(v))) = (&plan, spec, &bb.terminator)
+            && pl.vals.contains(&v.0)
+        {
+            emit_box(pl, &scale_hints, true, v.0, out, &mut next_tmp);
+        }
         match &bb.terminator {
             Some(Terminator::Return(v)) => {
                 if is_indirect_extern_ret {
@@ -3677,7 +3716,7 @@ fn emit_function(
                 }
             }
             Some(Terminator::Jump(target)) => {
-                writeln!(out, "  br label %bb{}", target.0).unwrap();
+                writeln!(out, "  br label %{pfx}{}", target.0).unwrap();
             }
             Some(Terminator::Branch {
                 cond,
@@ -3688,7 +3727,7 @@ fn emit_function(
                 let t2 = next_tmp();
                 writeln!(out, "  %t{t1} = load i32, ptr %val_{}", cond.0).unwrap();
                 writeln!(out, "  %t{t2} = icmp ne i32 %t{t1}, 0").unwrap();
-                writeln!(out, "  br i1 %t{t2}, label %bb{}, label %bb{}", then_bb.0, else_bb.0).unwrap();
+                writeln!(out, "  br i1 %t{t2}, label %{pfx}{}, label %{pfx}{}", then_bb.0, else_bb.0).unwrap();
             }
             Some(Terminator::Trap(status)) => {
                 writeln!(out, "  call void @velo_abi_v0_1_trap(i32 {})", *status as i32).unwrap();
@@ -3699,8 +3738,351 @@ fn emit_function(
             }
         }
     }
+    if spec && let Some(pl) = &plan {
+        emit_deopt_block(pl, &scale_hints, out, &mut next_tmp);
+    }
+    }
 
     writeln!(out, "}}").unwrap();
+}
+
+/// Largest `Decimal` mantissa magnitude (`10^38 - 1`).
+const DEC_MAX_MANTISSA: u128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
+
+/// Unboxing plan of one function (VELO-SPEC-039 §2.5): hinted `Decimal` values and locals that
+/// the specialized copy keeps as signed `i128` mantissas at their static scale.
+struct UnboxPlan {
+    /// Unboxed SSA values (`%uv_N`).
+    vals: HashSet<u32>,
+    /// Unboxed locals (`%ul_N`) and their static scale.
+    locals: HashMap<u32, u8>,
+    /// `+` / `-` / `*` results whose range check may deoptimize (resume points `g_rN`).
+    sites: BTreeSet<u32>,
+}
+
+/// Decides which `Decimal` values stay unboxed: constants, `+`, `-`, `*`, negation and reads of
+/// unboxed locals, all with a static scale hint; a local qualifies when it is never borrowed or
+/// field-assigned and every assignment stores an unboxed value. Requires at least one
+/// arithmetic site (otherwise the generic code is already optimal).
+fn unbox_plan(func: &IrFunction, hints: &HashMap<u32, u8>) -> Option<UnboxPlan> {
+    let mut vals: HashSet<u32> = HashSet::new();
+    let mut local_ok: HashMap<u32, bool> = HashMap::new();
+    for loc in &func.locals {
+        if loc.ty == IrType::Decimal {
+            local_ok.insert(loc.id.0, true);
+        }
+    }
+    let mut n_insts = 0usize;
+    for bb in &func.blocks {
+        for inst in &bb.instructions {
+            n_insts += 1;
+            match &inst.kind {
+                InstKind::Borrow { local, .. }
+                | InstKind::BorrowField { local, .. }
+                | InstKind::FieldSet { local, .. } => {
+                    local_ok.insert(local.0, false);
+                }
+                _ => {}
+            }
+            if inst.ty == IrType::Decimal
+                && hints.contains_key(&inst.result.0)
+                && matches!(
+                    inst.kind,
+                    InstKind::ConstDecimal(_)
+                        | InstKind::DecAdd(..)
+                        | InstKind::DecSub(..)
+                        | InstKind::DecMul(..)
+                        | InstKind::DecNeg(_)
+                        | InstKind::LocalGet(_)
+                )
+            {
+                vals.insert(inst.result.0);
+            }
+        }
+    }
+    if n_insts > 4000 {
+        return None;
+    }
+    // A local keeps one static scale: every assignment must store a hinted value of that scale.
+    let mut local_scale: HashMap<u32, u8> = HashMap::new();
+    for bb in &func.blocks {
+        for inst in &bb.instructions {
+            if let InstKind::LocalSet(l, v) = &inst.kind
+                && local_ok.get(&l.0) == Some(&true)
+            {
+                match (hints.get(&v.0), local_scale.get(&l.0)) {
+                    (Some(&sc), None) => {
+                        local_scale.insert(l.0, sc);
+                    }
+                    (Some(&sc), Some(&prev)) if sc == prev => {}
+                    _ => {
+                        local_ok.insert(l.0, false);
+                    }
+                }
+            }
+        }
+    }
+    loop {
+        let mut changed = false;
+        for bb in &func.blocks {
+            for inst in &bb.instructions {
+                let d = inst.result.0;
+                let keep = match &inst.kind {
+                    InstKind::DecAdd(l, r) | InstKind::DecSub(l, r) | InstKind::DecMul(l, r) => {
+                        vals.contains(&l.0) && vals.contains(&r.0)
+                    }
+                    InstKind::DecNeg(v) => vals.contains(&v.0),
+                    InstKind::LocalGet(l) => local_ok.get(&l.0) == Some(&true),
+                    InstKind::LocalSet(l, v) => {
+                        if local_ok.get(&l.0) == Some(&true) && !vals.contains(&v.0) {
+                            local_ok.insert(l.0, false);
+                            changed = true;
+                        }
+                        true
+                    }
+                    _ => true,
+                };
+                if !keep && vals.remove(&d) {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut locals: HashMap<u32, u8> = HashMap::new();
+    let mut sites: BTreeSet<u32> = BTreeSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.instructions {
+            match &inst.kind {
+                InstKind::LocalSet(l, _) if local_ok.get(&l.0) == Some(&true) => {
+                    if let Some(&sc) = local_scale.get(&l.0) {
+                        locals.insert(l.0, sc);
+                    }
+                }
+                InstKind::DecAdd(..) | InstKind::DecSub(..) | InstKind::DecMul(..)
+                    if vals.contains(&inst.result.0) =>
+                {
+                    sites.insert(inst.result.0);
+                }
+                _ => {}
+            }
+        }
+    }
+    // A read of a local that is never assigned (or assigned only outside the plan) stays boxed.
+    for bb in &func.blocks {
+        for inst in &bb.instructions {
+            if let InstKind::LocalGet(l) = &inst.kind
+                && !locals.contains_key(&l.0)
+            {
+                vals.remove(&inst.result.0);
+            }
+        }
+    }
+    if sites.is_empty() {
+        return None;
+    }
+    Some(UnboxPlan { vals, locals, sites })
+}
+
+/// `|x| <= m` for a signed `i128` as one unsigned comparison.
+fn emit_abs_le(x: &str, m: u128, out: &mut String, next_tmp: &mut impl FnMut() -> u32) -> String {
+    let t1 = next_tmp();
+    let t2 = next_tmp();
+    writeln!(out, "  %t{t1} = add i128 {x}, {m}").unwrap();
+    writeln!(out, "  %t{t2} = icmp ule i128 %t{t1}, {}", 2 * m).unwrap();
+    format!("%t{t2}")
+}
+
+/// Specialized-copy code for an unboxed instruction; `false` when the generic code applies.
+fn emit_unboxed_inst(
+    pl: &UnboxPlan,
+    hints: &HashMap<u32, u8>,
+    inst: &Instruction,
+    out: &mut String,
+    next_tmp: &mut impl FnMut() -> u32,
+) -> bool {
+    let dst = inst.result.0;
+    match &inst.kind {
+        InstKind::LocalSet(l, v) if pl.locals.contains_key(&l.0) => {
+            let t = next_tmp();
+            writeln!(out, "  %t{t} = load i128, ptr %uv_{}", v.0).unwrap();
+            writeln!(out, "  store i128 %t{t}, ptr %ul_{}", l.0).unwrap();
+            writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+            return true;
+        }
+        _ => {}
+    }
+    if !pl.vals.contains(&dst) {
+        return false;
+    }
+    match &inst.kind {
+        InstKind::ConstDecimal(d) => {
+            let (neg, mag, _) = d.into_sign_magnitude();
+            let m = if neg { -(mag as i128) } else { mag as i128 };
+            writeln!(out, "  store i128 {m}, ptr %uv_{dst}").unwrap();
+        }
+        InstKind::LocalGet(l) => {
+            let t = next_tmp();
+            writeln!(out, "  %t{t} = load i128, ptr %ul_{}", l.0).unwrap();
+            writeln!(out, "  store i128 %t{t}, ptr %uv_{dst}").unwrap();
+        }
+        InstKind::DecNeg(v) => {
+            let t = next_tmp();
+            let r = next_tmp();
+            writeln!(out, "  %t{t} = load i128, ptr %uv_{}", v.0).unwrap();
+            writeln!(out, "  %t{r} = sub nsw i128 0, %t{t}").unwrap();
+            writeln!(out, "  store i128 %t{r}, ptr %uv_{dst}").unwrap();
+        }
+        InstKind::DecAdd(l, r) | InstKind::DecSub(l, r) | InstKind::DecMul(l, r) => {
+            let (sa, sb) = (hints[&l.0], hints[&r.0]);
+            let ta = next_tmp();
+            let tb = next_tmp();
+            writeln!(out, "  %t{ta} = load i128, ptr %uv_{}", l.0).unwrap();
+            writeln!(out, "  %t{tb} = load i128, ptr %uv_{}", r.0).unwrap();
+            let mut conds: Vec<String> = Vec::new();
+            let res = next_tmp();
+            if let InstKind::DecMul(..) = inst.kind {
+                // Exact in `i128` when both magnitudes are below `2^63`; larger ones deoptimize.
+                for t in [ta, tb] {
+                    let a = next_tmp();
+                    let c = next_tmp();
+                    writeln!(out, "  %t{a} = add i128 %t{t}, 9223372036854775808").unwrap();
+                    writeln!(out, "  %t{c} = icmp ult i128 %t{a}, 18446744073709551616").unwrap();
+                    conds.push(format!("%t{c}"));
+                }
+                writeln!(out, "  %t{res} = mul i128 %t{ta}, %t{tb}").unwrap();
+            } else {
+                // Align to the larger scale like the engine: an aligned operand above the
+                // maximum mantissa would make the engine normalize, so it deoptimizes.
+                let rs = sa.max(sb);
+                let mut ops = Vec::new();
+                for (t, sc) in [(ta, sa), (tb, sb)] {
+                    let d = (rs - sc) as u32;
+                    if d == 0 {
+                        ops.push(format!("%t{t}"));
+                    } else {
+                        let f = 10u128.pow(d);
+                        conds.push(emit_abs_le(&format!("%t{t}"), DEC_MAX_MANTISSA / f, out, next_tmp));
+                        let m = next_tmp();
+                        writeln!(out, "  %t{m} = mul nsw i128 %t{t}, {f}").unwrap();
+                        ops.push(format!("%t{m}"));
+                    }
+                }
+                let op = if let InstKind::DecAdd(..) = inst.kind { "add" } else { "sub" };
+                writeln!(out, "  %t{res} = {op} nsw i128 {}, {}", ops[0], ops[1]).unwrap();
+            }
+            conds.push(emit_abs_le(&format!("%t{res}"), DEC_MAX_MANTISSA, out, next_tmp));
+            let mut acc = conds[0].clone();
+            for c in &conds[1..] {
+                let t = next_tmp();
+                writeln!(out, "  %t{t} = and i1 {acc}, {c}").unwrap();
+                acc = format!("%t{t}");
+            }
+            writeln!(out, "  br i1 {acc}, label %u_ok{dst}, label %u_dx{dst}").unwrap();
+            writeln!(out, "u_dx{dst}:\n  store i32 {dst}, ptr %deopt_at\n  br label %deopt").unwrap();
+            writeln!(out, "u_ok{dst}:").unwrap();
+            writeln!(out, "  store i128 %t{res}, ptr %uv_{dst}").unwrap();
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Writes the boxed `%VeloDec` of an unboxed value (`is_val`) or local into its usual slot.
+fn emit_box(
+    pl: &UnboxPlan,
+    hints: &HashMap<u32, u8>,
+    is_val: bool,
+    id: u32,
+    out: &mut String,
+    next_tmp: &mut impl FnMut() -> u32,
+) {
+    let (src, dstp, scale) = if is_val {
+        (format!("%uv_{id}"), format!("%val_{id}"), hints[&id])
+    } else {
+        (format!("%ul_{id}"), format!("%loc_{id}"), pl.locals[&id])
+    };
+    let x = next_tmp();
+    let ng = next_tmp();
+    let nx = next_tmp();
+    let ax = next_tmp();
+    let lo = next_tmp();
+    let sh = next_tmp();
+    let hi = next_tmp();
+    let n32 = next_tmp();
+    let v0 = next_tmp();
+    let v1 = next_tmp();
+    let v2 = next_tmp();
+    let v3 = next_tmp();
+    writeln!(out, "  %t{x} = load i128, ptr {src}").unwrap();
+    writeln!(out, "  %t{ng} = icmp slt i128 %t{x}, 0").unwrap();
+    writeln!(out, "  %t{nx} = sub i128 0, %t{x}").unwrap();
+    writeln!(out, "  %t{ax} = select i1 %t{ng}, i128 %t{nx}, i128 %t{x}").unwrap();
+    writeln!(out, "  %t{lo} = trunc i128 %t{ax} to i64").unwrap();
+    writeln!(out, "  %t{sh} = lshr i128 %t{ax}, 64").unwrap();
+    writeln!(out, "  %t{hi} = trunc i128 %t{sh} to i64").unwrap();
+    writeln!(out, "  %t{n32} = zext i1 %t{ng} to i32").unwrap();
+    writeln!(out, "  %t{v0} = insertvalue %VeloDec undef, i64 %t{lo}, 0").unwrap();
+    writeln!(out, "  %t{v1} = insertvalue %VeloDec %t{v0}, i64 %t{hi}, 1").unwrap();
+    writeln!(out, "  %t{v2} = insertvalue %VeloDec %t{v1}, i32 {scale}, 2").unwrap();
+    writeln!(out, "  %t{v3} = insertvalue %VeloDec %t{v2}, i32 %t{n32}, 3").unwrap();
+    writeln!(out, "  store %VeloDec %t{v3}, ptr {dstp}").unwrap();
+}
+
+/// Boxes every unboxed value / local the generic instruction text mentions.
+fn emit_box_refs(
+    pl: &UnboxPlan,
+    hints: &HashMap<u32, u8>,
+    text: &str,
+    out: &mut String,
+    next_tmp: &mut impl FnMut() -> u32,
+) {
+    let mut seen: BTreeSet<(bool, u32)> = BTreeSet::new();
+    for (pat, is_val) in [("%val_", true), ("%loc_", false)] {
+        let mut rest = text;
+        while let Some(i) = rest.find(pat) {
+            let tail = &rest[i + pat.len()..];
+            let n: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+            rest = &tail[n.len()..];
+            if let Ok(id) = n.parse::<u32>() {
+                let hit = if is_val { pl.vals.contains(&id) } else { pl.locals.contains_key(&id) };
+                if hit {
+                    seen.insert((is_val, id));
+                }
+            }
+        }
+    }
+    for (is_val, id) in seen {
+        emit_box(pl, hints, is_val, id, out, next_tmp);
+    }
+}
+
+/// Shared deoptimization block: boxes every unboxed value and local into its usual slot and
+/// resumes the generic copy at the failing instruction, which then re-executes exactly.
+fn emit_deopt_block(
+    pl: &UnboxPlan,
+    hints: &HashMap<u32, u8>,
+    out: &mut String,
+    next_tmp: &mut impl FnMut() -> u32,
+) {
+    out.push_str("deopt:\n");
+    let vals: BTreeSet<u32> = pl.vals.iter().copied().collect();
+    for v in vals {
+        emit_box(pl, hints, true, v, out, next_tmp);
+    }
+    let locals: BTreeSet<u32> = pl.locals.keys().copied().collect();
+    for l in locals {
+        emit_box(pl, hints, false, l, out, next_tmp);
+    }
+    let t = next_tmp();
+    writeln!(out, "  %t{t} = load i32, ptr %deopt_at").unwrap();
+    write!(out, "  switch i32 %t{t}, label %deopt_bad [").unwrap();
+    for site in &pl.sites {
+        write!(out, " i32 {site}, label %g_r{site}").unwrap();
+    }
+    out.push_str(" ]\ndeopt_bad:\n  unreachable\n");
 }
 
 fn emit_bin_int(
