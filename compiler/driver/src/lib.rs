@@ -439,18 +439,28 @@ pub fn compile_source_to_wasm(
     compile_source(file_name, source, options)
 }
 
-/// Locates the `wasmtime` runner binary on the system.
+/// Path of a file shipped in the binary distribution (`<prefix>/bin/velo`, `<prefix>/lib`,
+/// `<prefix>/libexec`), or `None` when `velo` runs from a source build (VELO-SPEC-040).
+fn find_bundled(rel: &str) -> Option<PathBuf> {
+    // Canonicalized so that a symlink to `velo` still finds its own distribution.
+    let exe = env::current_exe().ok()?.canonicalize().ok()?;
+    let path = exe.parent()?.parent()?.join(rel);
+    path.is_file().then_some(path)
+}
+
+/// Locates the `wasmtime` runner: the one bundled with the installed toolchain, else the system's.
 pub fn find_wasmtime() -> Option<String> {
-    for candidate in ["wasmtime", "/opt/homebrew/bin/wasmtime", "/usr/local/bin/wasmtime"] {
-        if Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return Some(candidate.to_string());
-        }
-    }
-    None
+    let bundled = find_bundled("libexec/wasmtime").map(|p| p.to_string_lossy().into_owned());
+    let system = ["wasmtime", "/opt/homebrew/bin/wasmtime", "/usr/local/bin/wasmtime"];
+    bundled
+        .into_iter()
+        .chain(system.map(String::from))
+        .find(|candidate| {
+            Command::new(candidate)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
 }
 
 /// Locates the `clang` LLVM compiler driver on the system.
@@ -474,6 +484,10 @@ pub fn find_native_runtime_lib() -> Option<PathBuf> {
         if p.exists() {
             return Some(p);
         }
+    }
+    // An installed toolchain always links the runtime it was shipped with.
+    if let Some(bundled) = find_bundled("lib/libvelo_rt_ffi.a") {
+        return Some(bundled);
     }
     let mut candidates = Vec::new();
     if let Ok(exe) = env::current_exe()

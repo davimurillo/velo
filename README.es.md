@@ -77,6 +77,25 @@ Donde VELO aún no gana: en la contabilidad a gran escala (5 millones de operaci
 
 ## Cómo Instalar VELO (Paso a Paso)
 
+En **macOS** (Apple Silicon o Intel) o **Linux** (x86_64 o ARM64, con glibc), ejecuta:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/davimurillo/velo/main/install.sh | sh
+export PATH="$HOME/.velo/bin:$PATH"
+
+velo new hola && cd hola
+velo run
+velo test
+```
+
+- Se instala en `~/.velo`, sin `sudo`, y verifica el SHA-256 de la descarga. Incluye todo lo que necesitan `velo run` y `velo test`.
+- Pon la línea `export PATH` en tu `~/.zshrc` o `~/.bashrc` para conservarla.
+- **Actualizar:** ejecuta el instalador otra vez. **Versión concreta:** `curl ... | VELO_VERSION=0.8.0 sh`. **Desinstalar:** borra `~/.velo`.
+- Solo `velo build --target native` necesita un compilador de C: `xcode-select --install` en macOS, `clang` en Linux.
+
+<details>
+<summary><strong>Compilar desde la fuente</strong></summary>
+
 Solo necesitas tres herramientas estándar en **macOS** o **Linux**:
 1. **Git** (para descargar el repositorio).
 2. **Rust** (necesario para compilar la herramienta `velo` desde la fuente — se instala con un comando oficial desde [rustup.rs](https://rustup.rs/): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`).
@@ -97,6 +116,10 @@ cargo build --release --bin velo && cargo build --release -p velo-rt-ffi
 
 > **Consejo:** Si quieres usar `velo` desde cualquier carpeta sin escribir `./target/release/`, agrega la carpeta `target/release` a tu `PATH` (por ejemplo en `~/.zshrc`: `export PATH="$PWD/target/release:$PATH"`).
 
+Al compilar desde la fuente también necesitas [`wasmtime`](https://wasmtime.dev/) en tu `PATH` para `velo run` y `velo test`.
+
+</details>
+
 ---
 
 ## Cómo Usar VELO en 3 Minutos
@@ -104,11 +127,11 @@ cargo build --release --bin velo && cargo build --release -p velo-rt-ffi
 ### 1. Ejecuta tus primeros ejemplos
 
 ```zsh
-# Tu primer Hola Mundo (en sandbox seguro por defecto)
-./target/release/velo run examples/hello.velo
+# Desde la carpeta de este repositorio: Hola Mundo (en sandbox seguro por defecto)
+velo run examples/hello.velo
 
 # Prueba de decimales financieros exactos (0.1 + 0.2 == 0.3 y redondeos bancarios)
-./target/release/velo run examples/decimal_exact.velo
+velo run examples/decimal_exact.velo
 ```
 
 ### 2. Prueba la demo interactiva en tu navegador web
@@ -123,10 +146,10 @@ python3 -m http.server 8080 --directory examples/web
 ### 3. Crea tu propio proyecto desde cero
 
 ```zsh
-./target/release/velo new mi_tienda
+velo new mi_tienda
 cd mi_tienda
-../target/release/velo run
-../target/release/velo test
+velo run
+velo test
 ```
 
 ### Resumen de Comandos Principales

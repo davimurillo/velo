@@ -8,7 +8,17 @@
 
 ---
 
-## 1. Requisitos del entorno
+## 1. Instalación
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/davimurillo/velo/main/install.sh | sh
+export PATH="$HOME/.velo/bin:$PATH"
+velo doctor
+```
+
+El instalador incluye el ejecutor WebAssembly/WASI y el runtime nativo. En los ejemplos siguientes, usa `velo` donde diga `./target/debug/velo` o `../target/debug/velo`.
+
+### Compilar desde la fuente
 
 - **Compilar el toolchain desde fuente:** Rust estable (`rustc` / `cargo`, fijado en [`rust-toolchain.toml`](../rust-toolchain.toml)).
 - **Backend de ejecución por defecto (sandbox WebAssembly/WASI):** `wasmtime`.

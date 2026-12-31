@@ -315,6 +315,7 @@ fn at_41d_v0_7_benchmarks_docs_spec_and_registry() {
     ];
     for rel in scan_paths {
         let text = fs::read_to_string(root.join(rel)).unwrap().to_lowercase();
+        let text = velo_acceptance_tests::without_install_url(&text);
         assert!(
             !text.contains(&forbidden_lower),
             "privacy violation in {rel}"
