@@ -22,3 +22,11 @@
 # Temporary outputs
 /tmp/
 *.log
+
+# Native executables written next to their sources by `velo build --target native`
+# (extension-less files; sources, docs and subfolders stay tracked)
+/examples/*
+!/examples/*.*
+!/examples/*/
+/examples/.DS_Store
+/benchmarks/*/bench

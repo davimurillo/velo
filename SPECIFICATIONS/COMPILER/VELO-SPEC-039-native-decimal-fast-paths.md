@@ -54,15 +54,48 @@ Un programa VELO nativo con `main` vacío ya arrancaba como C, pero cualquier `p
 
 Resultado: `hello world`, el bucle entero y los benchmarks `Decimal` pasan de `~470 KB` a `~34–35 KB`, como C (`33,432 B`). Su arranque queda dentro del ruido de C.
 
-## 3. Resultados (`benchmarks/RESULTS.md`, 11 ejecuciones, `arm64 / macOS`)
+### 2.5 `Decimal` desempaquetado con desoptimización
+
+Aun especializadas, las operaciones sobre `%VeloDec` llevan en cada paso comprobaciones de `hi`, signo y escala. Además, su camino lento puede devolver otra escala. Eso impide a LLVM tratar el bucle como aritmética entera (variables de inducción, *strength reduction*, desenrollado). Por eso el backend versiona la función:
+
+- **Plan (`unbox_plan`).** Se desempaquetan:
+  - los valores `Decimal` con escala inferida producidos por constantes, `+`, `-`, `*`, negación o lecturas de locales desempaquetadas;
+  - las locales `Decimal` nunca prestadas ni asignadas por campo, cuyas asignaciones guardan siempre valores desempaquetados **de una misma escala**.
+
+  El plan exige al menos una operación aritmética, y no se aplica a funciones `extern` ni a funciones con más de 4,000 instrucciones.
+- **Copia especializada (`bb*`, la que se ejecuta primero).** Esos valores viven como mantisas `i128` con signo en su escala estática:
+  - `+` y `-` alinean con factores constantes;
+  - `*` exige magnitudes `< 2^63`;
+  - el resultado y cada operando alineado deben cumplir `|m| ≤ 10^38 − 1`. Esos son justo los casos en que el motor no normaliza ni falla, así que el resultado coincide con el del motor.
+
+  Cualquier otra instrucción consume valores empaquetados: antes de ella se empaqueta `%VeloDec` a partir de la mantisa, solo para los valores que menciona. Lo mismo vale para `return`.
+- **Desoptimización.** Si una comprobación falla, se guarda el punto de fallo y se salta al bloque compartido `deopt`. Este empaqueta todos los valores y locales desempaquetados en sus ranuras habituales y continúa en la **copia genérica** (`gbb*`, el código de siempre) justo antes de la operación que falló. Esa operación se vuelve a ejecutar con el motor exacto: normaliza, desborda y hace *trap* igual que antes. La ejecución ya no vuelve a la copia especializada.
+
+**Paridad del motor nativo con WASM (suma y resta).** Se detectó al verificar el desempaquetado: si alinear un operando a la escala mayor superaba los 38 dígitos, `checked_add` de `runtime/decimal` normalizaba **ambos** operandos antes de sumar. El resultado podía perder escala sin necesidad (`10^35` en escala 2 más `1.000` daba `…001` en nativo y `…001.00` en WASM). Ahora se alinea en `i128` sin normalizar y, si no cabe, la ruta exacta en 512 bits suma y solo recorta ceros finales **del resultado**, igual que `dec_add_sub` del runtime WASM. La comprobación con 203 programas aleatorios da salida idéntica en nativo y WASM, y hay un test de regresión en `velo-rt-decimal`.
+
+Verificación:
+- 600 programas aleatorios mezclan escalas, negativos, magnitudes hasta `10^37` y por encima de `2^63`, bucles, comparaciones e impresiones. En 360 se desempaqueta alguna función y 189 terminan en *trap*.
+- Esos 600, los 21 ejemplos y los programas de casos límite producen salida y código de salida idénticos al compilador anterior.
+
+### 2.6 Acceso a `Vec` y slices en línea
+
+El perfil de la suite poscuántica (Benchmark 4) mostró que la mayor parte del tiempo no estaba en Keccak ni en la NTT, sino en llamadas al runtime por **cada acceso a un elemento**: `velo_abi_v0_3_slice_elem_ptr`, `velo_abi_v0_2_vec_elem_ptr`, `velo_abi_v0_2_vec_push` y `velo_abi_v0_2_vec_len`. Ahora el backend emite en cada módulo versiones `internal alwaysinline` (`VEC_INLINE_LL`) con la misma semántica:
+
+- **Límites:** comparación sin signo `idx < len`, que rechaza también índices negativos, y `velo_abi_v0_1_trap(9)` (`IndexOutOfBounds`) si falla, el mismo estado que antes.
+- **`push`:** el camino con capacidad libre copia el elemento con `llvm.memcpy` y sube `len`; solo el crecimiento llama al runtime.
+- `velo_abi_v0_4_crypto_ct_select_u64` **no** se pone en línea: depende de `black_box` para seguir siendo de tiempo constante.
+
+Al quedar en línea, LLVM elimina comprobaciones redundantes dentro de los bucles y vectoriza. La suite poscuántica nativa pasa de `8.91 ms` a `5.60 ms` (OpenSSL `5.38 ms`, medición intercalada de 31 ejecuciones), con el mismo checksum.
+
+## 3. Resultados (`benchmarks/RESULTS.md`, 11 ejecuciones intercaladas por rondas, `arm64 / macOS`)
 
 | Medición | `v0.7.0` | `v0.8.0-dev` | C | Rust |
 |---|---:|---:|---:|---:|
-| Benchmark 2b, 5M tx (nativo) | `187 ms` | `15.76 ms` | `3.38 ms`¹ | `7.92 ms` |
-| Benchmark 3b, 2M cuotas (nativo) | `62.8 ms`² | `9.68 ms`⁶ | `8.48 ms` | `11.13 ms` |
-| Benchmark 2, 50k tx (nativo)³ | `8.34 ms` | `3.74 ms` | `4.39 ms` | `4.23 ms` |
-| Benchmark 3, 20k cuotas (nativo)³ | `6.50 ms` | `4.04 ms` | `4.08 ms` | `4.35 ms` |
-| Benchmark 4, suite poscuántica (nativo) | — | `9.24 ms` | `7.48 ms`⁵ | — |
+| Benchmark 2b, 5M tx (nativo) | `187 ms` | `7.71 ms`⁷ | `3.50 ms`¹ | `6.06 ms` |
+| Benchmark 3b, 2M cuotas (nativo) | `62.8 ms`² | `7.75 ms`⁶ | `8.62 ms` | `10.75 ms` |
+| Benchmark 2, 50k tx (nativo)³ | `8.34 ms` | `2.90 ms` | `3.81 ms` | `3.22 ms` |
+| Benchmark 3, 20k cuotas (nativo)³ | `6.50 ms` | `2.96 ms` | `3.68 ms` | `3.46 ms` |
+| Benchmark 4, suite poscuántica (nativo) | — | `5.94 ms`⁸ | `6.28 ms`⁵ | — |
 | Binario nativo mínimo | `1,569,448 B` | `33,656 B`⁴ | `33,432 B` | — |
 | Binario nativo de los benchmarks `Decimal` | `~1.57 MB` | `34,808–35,024 B`⁴ | — | — |
 | Arranque de `hello world` nativo (mediana, 200 ejecuciones) | — | igual que C⁴ (antes `+~0.25 ms`) | `~2.2–2.5 ms` | — |
@@ -70,10 +103,12 @@ Resultado: `hello world`, el bucle entero y los benchmarks `Decimal` pasan de `~
 
 ¹ `clang -O3` reduce casi por completo el bucle de escala fija conocida en compilación; su tiempo es casi solo el arranque del proceso.
 ² Medido en este equipo con el compilador previo a este cambio, con el mismo método.
-³ Filas dentro del ruido del arranque del proceso (máximos de hasta ~15 ms en todas las implementaciones); la comparación fiable son las filas escaladas.
+³ En estas filas domina el arranque del proceso (~3 ms); la comparación fiable son las filas escaladas.
 ⁵ OpenSSL 3.6.2 (`libcrypto` estática, rutinas en ensamblador), mismo checksum que VELO; incluye la carga de *providers*.
 ⁴ Con el runtime sin pánicos (§2.4); con solo `-dead_strip` eran `469,080 B`.
-⁶ Con la especialización de `div_round` (§2.2); antes `14.93 ms`. Medición aislada (31 ejecuciones): `12.3 ms` → `8.9 ms`, Rust `10.2 ms`.
+⁷ Con el desempaquetado (§2.5); antes `15.76 ms`. Medición aislada (31 ejecuciones): `15.06 ms` → `7.1 ms`, Rust `5.7 ms`.
+⁸ Con el acceso en línea (§2.6); antes `9.00 ms`. Las dos filas están dentro del ruido entre sí: en la medición aislada VELO tarda `5.60 ms` y OpenSSL `5.38 ms`.
+⁶ Con la especialización de `div_round` (§2.2) y el desempaquetado de `total`/`amount` (§2.5); antes `14.93 ms`. Medición aislada (31 ejecuciones): `12.3 ms` → `8.9 ms`, Rust `10.2 ms`.
 
 ## 4. Pendiente
 
@@ -81,7 +116,7 @@ Resultado: `hello world`, el bucle entero y los benchmarks `Decimal` pasan de `~
 - **Referencia Rust para la suite poscuántica (Benchmark 4)** (la de C ya existe, con OpenSSL).
 - **Runtime sin pánicos en Linux:** `write(2)`, `exit` y `panic = "abort"` también aplican, pero las divisiones de 128 bits siguen viniendo de `compiler_builtins`; falta medirlo en un equipo Linux.
 
-## 5. Criterios de Aceptación (`AT-43a..e`)
+## 5. Criterios de Aceptación (`AT-43a..g`)
 
 - `AT-43a` (**Exactitud**): programas de casos límite producen salida idéntica en nativo y en WASM (que no usa estos caminos):
   - negativos y ceros con signo;
@@ -95,4 +130,6 @@ Resultado: `hello world`, el bucle entero y los benchmarks `Decimal` pasan de `~
 - `AT-43b` (**Sin regresión**): la suite completa del workspace pasa, y también el punto fijo `veloc2.wasm == veloc3.wasm == salida de veloc nativo`.
 - `AT-43d` (**Runtime sin pánicos**): en macOS, un binario nativo que imprime `Str`/`Int64`/`Decimal` y usa `+`, `*`, comparaciones y `div_round` no contiene símbolos `backtrace` y pesa `< 64 KB`. Un programa que desborda imprime en `stderr` el mismo `VELO runtime error: status N` y sale con el mismo código que en WASM, respetando el orden con `stdout` en una tubería. Los 21 ejemplos de `examples/` producen salida y código de salida idénticos en nativo y en WASM.
 - `AT-43e` (**Referencia poscuántica en C**): `benchmarks/pqc_suite/bench_openssl.c` ejecuta con OpenSSL `>= 3.5` (`libcrypto` estática) la misma suite que `bench.velo`. Hace `ML-KEM-768` con semilla `d||z` y encapsulado con `m` fijo, el sobre `VPQ\x01` (`SHAKE256` → clave y nonce de `ChaCha20-Poly1305`, AAD ligada) y `ML-DSA-65` determinista con contexto, y produce el mismo checksum SHA3-256 que VELO. `run_benchmarks.py` la omite con un aviso si no encuentra OpenSSL `>= 3.5`.
+- `AT-43f` (**Desempaquetado**): 600 programas aleatorios (mezcla de escalas, negativos, magnitudes que fuerzan la desoptimización, *traps*), los ejemplos y los programas de casos límite producen salida y código de salida idénticos con y sin desempaquetado.
+- `AT-43g` (**Acceso en línea**): índices fuera de rango y negativos en `Vec` y en slices terminan con `status 9` igual que en WASM. Los ejemplos, los benchmarks y 150 programas aleatorios producen salida y código de salida idénticos a los del compilador anterior.
 - `AT-43c` (**Benchmarks**): `run_benchmarks.py` verifica la salida exacta de cada fila, incluidas las nuevas referencias C/Rust y los Benchmarks 2b/3b.
