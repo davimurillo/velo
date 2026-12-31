@@ -1,0 +1,12 @@
+
+fn consume(s: String) -> Unit effects [io.stdout] {
+    print(s)
+}
+fn main() -> Unit effects [io.stdout] {
+    let token = "once"
+    let mut i = 0
+    while i < 3 {
+        consume(token)
+        i = i + 1
+    }
+}

@@ -1,0 +1,11 @@
+
+trait Printable { fn show(&self) -> Unit effects [io.stdout] }
+struct Note { text: String }
+impl Printable for Note {
+    fn show(&self) -> Unit effects [io.stdout] { print(self.text) }
+}
+fn emit<T: Printable>(x: &T) -> Unit effects [io.stdout] { x.show() }
+fn main() -> Unit {
+    let n = Note { text: "oops" }
+    emit(&n)
+}

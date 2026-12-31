@@ -1,0 +1,8 @@
+
+fn test_passes() -> Unit {
+    assert(0.1 + 0.2 == 0.3)
+}
+
+fn test_fails() -> Unit {
+    assert(1 == 2)
+}

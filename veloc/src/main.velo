@@ -37,6 +37,8 @@ import parser { parse_tokens }
 import checker { check_ast_with_deps, check_ast_with_profile, sub_str }
 import ir { lower_and_verify_ir, lower_and_verify_ir_with_deps, lower_and_verify_ir_with_profile }
 import codegen_wasm { compile_ir_to_wasm }
+import ownership { check_ownership }
+import diag { DiagBag }
 
 fn dirname_of(path: String) -> String {
     let raw = path.as_bytes()
@@ -236,17 +238,57 @@ fn render_check_json(
 file_name: String,
 src: String,
 dep_asts: &[Ast],
+lower_deps: &[Ast],
 deny_unused: Bool,
 lang_profile: String,
 ) -> (Bool, String) {
     let digest = sha256_hex(&src)
+    let lex_out = lex_source(src + "")
+    let parsed = parse_tokens(lex_out.tokens, lex_out.diags)
+    let checked = check_ast_with_profile(parsed.ast, parsed.diags, dep_asts, deny_unused, lang_profile + "")
+    let mut diags = checked.diags
+    // Ownership & borrowing (VELO-SPEC-038) runs on the verified IR once static checks pass,
+    // matching Stage 0 `velo check`.
+    if !diags.has_errors() {
+        let own = ownership_diags(src + "", lower_deps, lang_profile + "")
+        merge_diags(&mut diags, &own)
+    }
+    let ok = !diags.has_errors()
+    let ok_str = if ok { "true" } else { "false" }
+    let json = "{\"stage\":\"veloc-stage1\",\"cmd\":\"check\",\"file\":" + json_quote(file_name) + ",\"sha256\":" + json_quote(digest) + ",\"ok\":" + ok_str + ",\"checked_functions\":" + int_to_str(checked.checked_functions) + ",\"checked_exprs\":" + int_to_str(checked.checked_exprs) + ",\"checked_decimals\":" + int_to_str(checked.checked_decimals) + ",\"error_count\":" + int_to_str(diags.error_count) + ",\"warning_count\":" + int_to_str(diags.warning_count) + ",\"diagnostics\":" + diags.to_json_array() + "}"
+    return (ok, json)
+}
+
+/// Lowers `src` to verified IR and runs the ownership checker; returns only its diagnostics.
+fn ownership_diags(src: String, lower_deps: &[Ast], lang_profile: String) -> DiagBag {
     let lex_out = lex_source(src)
     let parsed = parse_tokens(lex_out.tokens, lex_out.diags)
-    let checked = check_ast_with_profile(parsed.ast, parsed.diags, dep_asts, deny_unused, lang_profile)
-    let ok = !checked.diags.has_errors()
-    let ok_str = if ok { "true" } else { "false" }
-    let json = "{\"stage\":\"veloc-stage1\",\"cmd\":\"check\",\"file\":" + json_quote(file_name) + ",\"sha256\":" + json_quote(digest) + ",\"ok\":" + ok_str + ",\"checked_functions\":" + int_to_str(checked.checked_functions) + ",\"checked_exprs\":" + int_to_str(checked.checked_exprs) + ",\"checked_decimals\":" + int_to_str(checked.checked_decimals) + ",\"error_count\":" + int_to_str(checked.diags.error_count) + ",\"warning_count\":" + int_to_str(checked.diags.warning_count) + ",\"diagnostics\":" + checked.diags.to_json_array() + "}"
-    return (ok, json)
+    let lowered = lower_and_verify_ir_with_profile(parsed.ast, lower_deps, DiagBag::new(), lang_profile)
+    let mut out = DiagBag::new()
+    // Static errors only lowering can see (VELO-SPEC-038); `E0701` "unsupported" stays internal.
+    let n = lowered.diags.codes.len()
+    let mut i = 0
+    while i < n {
+        if lowered.diags.codes[i] == "E0309" {
+            out.error("E0309", lowered.diags.messages[i] + "", lowered.diags.lines[i], lowered.diags.cols[i], 0, 0)
+        }
+        i = i + 1
+    }
+    if lowered.verified && !out.has_errors() {
+        check_ownership(&lowered.ir, &mut out)
+    }
+    return out
+}
+
+fn merge_diags(dst: &mut DiagBag, src: &DiagBag) -> Unit {
+    let n = src.codes.len()
+    let mut i = 0
+    while i < n {
+        if src.severities[i] == "error" {
+            dst.error(src.codes[i] + "", src.messages[i] + "", src.lines[i], src.cols[i], src.starts[i], src.ends[i])
+        }
+        i = i + 1
+    }
 }
 
 fn check_snippet_only(src: String, deny_unused: Bool) -> (Bool, String) {
@@ -466,7 +508,9 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         let lex_tmp = lex_source(src + "")
         let parse_tmp = parse_tokens(lex_tmp.tokens, lex_tmp.diags)
         let deps = load_local_dep_asts(dirname_of(path + ""), &parse_tmp.ast)
-        let res = render_check_json(path, src, deps.as_slice(), deny_unused, lang_profile)
+        let mut lower_deps = load_local_dep_asts(dirname_of(path + ""), &parse_tmp.ast)
+        append_std_modules_if_needed(dirname_of(path + ""), &parse_tmp.ast, &mut lower_deps)
+        let res = render_check_json(path, src, deps.as_slice(), lower_deps.as_slice(), deny_unused, lang_profile)
         print(res.1)
         if !res.0 {
             exit(1)
@@ -576,6 +620,13 @@ fn main() -> Result<Unit, Error> effects [io.stdout, io.stderr, fs.read, fs.writ
         let ir_res = lower_and_verify_ir_with_profile(parse3.ast, deps.as_slice(), chk.diags, lang_profile)
         if !ir_res.verified {
             let err_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"build\",\"file\":" + json_quote(in_path + "") + ",\"output\":" + json_quote(out_path + "") + ",\"ok\":false,\"ir_verified\":false,\"diagnostics\":" + ir_res.diags.to_json_array() + "}"
+            print(err_json)
+            exit(1)
+        }
+        let mut own = DiagBag::new()
+        check_ownership(&ir_res.ir, &mut own)
+        if own.has_errors() {
+            let err_json = "{\"stage\":\"veloc-stage2\",\"cmd\":\"build\",\"file\":" + json_quote(in_path + "") + ",\"output\":" + json_quote(out_path + "") + ",\"ok\":false,\"ir_verified\":true,\"diagnostics\":" + own.to_json_array() + "}"
             print(err_json)
             exit(1)
         }

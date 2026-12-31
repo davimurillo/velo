@@ -1,0 +1,4 @@
+
+fn main() -> Unit {
+    let _m: HashMap<Vec<Int64>, Int64> = HashMap::new()
+}

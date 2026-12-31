@@ -1,0 +1,5 @@
+
+fn unwrap_bad(o: Option<Int64>) -> Int64 {
+    return match o { Some(v) => v }
+}
+fn main() -> Unit {}

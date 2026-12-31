@@ -1,0 +1,17 @@
+
+enum Msg { Empty, Text(String) }
+fn main() -> Unit effects [io.stdout] {
+    let m = Msg::Text("shared")
+    let n = match &m {
+        Msg::Empty => 0,
+        Msg::Text(_) => 1,
+    }
+    let k = match &m {
+        Msg::Empty => 0,
+        Msg::Text(s) => {
+            print(s)
+            2
+        },
+    }
+    assert(n + k == 3)
+}

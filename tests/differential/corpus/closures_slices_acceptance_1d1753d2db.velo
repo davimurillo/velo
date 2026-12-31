@@ -1,0 +1,8 @@
+
+fn bad(x: &Int64) -> fn() -> Int64 {
+    return || *x
+}
+fn main() -> Unit {
+    let n = 5
+    let _f = bad(&n)
+}

@@ -1,0 +1,8 @@
+
+fn main() -> Unit effects [io.stdout] {
+    let f = |x: Int64| -> Int64 {
+        print(x)
+        return x
+    }
+    let _v = f(1)
+}

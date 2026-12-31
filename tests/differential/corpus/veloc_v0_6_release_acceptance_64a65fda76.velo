@@ -1,0 +1,4 @@
+fn pair(x: Int64) -> Int64 { return x }
+fn main() -> Int64 {
+    return pair(1, 2)
+}

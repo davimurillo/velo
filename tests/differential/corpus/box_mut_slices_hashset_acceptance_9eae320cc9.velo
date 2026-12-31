@@ -1,0 +1,4 @@
+
+fn main() -> Unit {
+    let _s = HashSet::<Float64>::new()
+}

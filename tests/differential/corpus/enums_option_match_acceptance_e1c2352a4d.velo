@@ -1,0 +1,2 @@
+enum Bad { Borrowed(&Int64) }
+fn main() -> Unit {}

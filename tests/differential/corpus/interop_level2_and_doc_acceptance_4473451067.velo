@@ -1,0 +1,17 @@
+
+struct Plain { a: Int64 }
+
+#[repr(C)]
+struct HasString { s: String }
+
+#[repr(C)]
+struct Empty {}
+
+#[repr(C)]
+struct HasPlain { p: Plain }
+
+pub extern "C" fn bad_param(p: Plain) -> Int64 {
+    return p.a
+}
+
+fn main() -> Unit {}

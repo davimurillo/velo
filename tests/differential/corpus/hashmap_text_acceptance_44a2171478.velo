@@ -1,0 +1,5 @@
+
+fn main() -> Result<Unit, Error> {
+    let _x = Decimal::parse("not_a_decimal")?
+    return Ok(())
+}

@@ -152,6 +152,10 @@ path = "integration/veloc_stage3_part2_acceptance.rs"
 name = "veloc_v0_7_release_acceptance"
 path = "integration/veloc_v0_7_release_acceptance.rs"
 
+[[test]]
+name = "differential_diagnostics"
+path = "integration/differential_diagnostics.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

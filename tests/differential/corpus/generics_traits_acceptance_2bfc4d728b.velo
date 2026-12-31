@@ -1,0 +1,89 @@
+
+trait Priced {
+    fn price(&self) -> Decimal
+}
+
+trait Named {
+    fn name(&self) -> String
+}
+
+trait Combinable {
+    fn add_same(&self, other: &Self) -> Self
+}
+
+struct Line {
+    title: String,
+    amount: Decimal,
+}
+
+impl Priced for Line {
+    fn price(&self) -> Decimal {
+        return self.amount
+    }
+}
+
+impl Named for Line {
+    fn name(&self) -> String {
+        return self.title
+    }
+}
+
+struct Points {
+    n: Int64,
+}
+
+impl Combinable for Points {
+    fn add_same(&self, other: &Self) -> Self {
+        return Self { n: self.n + other.n }
+    }
+}
+
+impl Priced for Decimal {
+    fn price(&self) -> Decimal {
+        return *self
+    }
+}
+
+struct Wrapper<T> {
+    inner: T,
+}
+
+impl<T: Priced> Priced for Wrapper<T> {
+    fn price(&self) -> Decimal {
+        return self.inner.price()
+    }
+}
+
+fn total_priced<A: Priced, B: Priced>(a: &A, b: &B) -> Decimal {
+    return a.price() + b.price()
+}
+
+fn describe_priced<T: Priced + Named>(x: &T) -> Decimal effects [io.stdout] {
+    print(x.name())
+    return x.price()
+}
+
+fn double_item<T: Combinable>(x: &T) -> T {
+    return x.add_same(x)
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let l1 = Line { title: "LIC-PRO", amount: 120.00 }
+    let p_l1 = describe_priced(&l1)
+    assert(p_l1 == 120.00)
+
+    // Conditional generic trait impl (`Wrapper<Line>: Priced` because `Line: Priced`)
+    let w = Wrapper::<Line> { inner: l1 }
+    let tax = 21.60
+    let total = total_priced(&w, &tax)
+    assert(total == 141.60)
+
+    // `Self` substitution inside trait signatures (`Combinable::add_same`)
+    let pts = Points { n: 21 }
+    let doubled = double_item(&pts)
+    assert(doubled.n == 42)
+
+    print(total)
+    print(doubled.n)
+    return Ok(())
+}

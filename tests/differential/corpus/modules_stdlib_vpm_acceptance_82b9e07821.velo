@@ -1,0 +1,9 @@
+
+fn helper() -> Decimal {
+    return 3.75
+}
+
+pub fn usd_to_pen(usd: Money<USD>) -> Result<Money<PEN>, DecimalError> {
+    let rate = Rate::<USD, PEN>::new(helper())
+    return usd.convert(rate, 2, RoundingMode::HALF_EVEN)
+}

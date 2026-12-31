@@ -1,0 +1,64 @@
+
+fn sort_slice(buf: &mut [Int64]) -> Unit {
+    let n = buf.len()
+    let mut i = 0
+    while i < n {
+        let mut j = i + 1
+        while j < n {
+            if buf[j] < buf[i] {
+                buf.swap(i, j)
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+fn sum_immut(s: &[Int64]) -> Int64 {
+    let mut acc = 0
+    for x in s {
+        acc = acc + x
+    }
+    return acc
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. `&mut [Int64]`: index write, sub-slice, swap, as_slice, for-loop, and NLL release
+    let mut v: Vec<Int64> = [50, 10, 40, 20, 30]
+    let mut mid = v.slice_mut(1, 4)
+    assert(mid.len() == 3)
+    assert(!mid.is_empty())
+    assert(mid.get(1).unwrap() == 40)
+    assert(mid.get(3).is_none())
+    mid[1] = 45
+    let mut sub = mid[0..2]
+    sub.swap(0, 1)
+    assert(sub[0] == 45)
+    assert(sub[1] == 10)
+
+    // After NLL release of `sub` and `mid`, `v` reflects in-place edits: [50, 45, 10, 20, 30]
+    assert(v[1] == 45)
+    assert(v[2] == 10)
+    v.swap(0, 4)
+    // Now [30, 45, 10, 20, 50]
+    let mut full = v.as_mut_slice()
+    let full_len = full.len()
+    sort_slice(full[0..full_len])
+    let mut loop_sum = 0
+    for item in full {
+        loop_sum = loop_sum + item
+    }
+    assert(loop_sum == 155)
+    assert(sum_immut(full.as_slice()) == 155)
+
+    // Verify backing Vec is sorted after NLL
+    assert(v[0] == 10)
+    assert(v[1] == 20)
+    assert(v[2] == 30)
+    assert(v[3] == 45)
+    assert(v[4] == 50)
+
+    // 2. Deterministic insertion-ordered `HashSet<String>` (contains does NOT move String)
+    let mut names = HashSet::<String>::new()
+    assert(names.is_empty())
+    assert(names.insert(

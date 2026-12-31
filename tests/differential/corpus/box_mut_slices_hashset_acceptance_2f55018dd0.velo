@@ -1,0 +1,6 @@
+
+fn bad_slice() -> &mut [Int64] {
+    let mut v: Vec<Int64> = [1, 2]
+    return v.as_mut_slice()
+}
+fn main() -> Unit {}

@@ -1,0 +1,26 @@
+
+struct Triple {
+    a: Int64,
+    b: Int64,
+    c: Int64,
+}
+
+fn step(n: Int64) -> Int64 effects [io.stdout] {
+    print(n)
+    return n * 10
+}
+
+fn main() -> Unit effects [io.stdout] {
+    // Source order is c, a, b -> side effects MUST happen 1, 2, 3 while fields map canonically
+    let t = Triple {
+        c: step(1),
+        a: step(2),
+        b: step(3),
+    }
+    assert(t.c == 10)
+    assert(t.a == 20)
+    assert(t.b == 30)
+    print(t.a)
+    print(t.b)
+    print(t.c)
+}

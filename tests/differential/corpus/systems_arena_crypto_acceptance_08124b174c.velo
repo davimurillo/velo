@@ -1,0 +1,71 @@
+
+fn main() -> Result<Unit, Error> effects [io.stdout, sys.unsafe] {
+    // Negative capacity rejected with InvalidFormat (5)
+    let neg_err = match Arena::new(-1) {
+        Ok(_) => 0,
+        Err(e) => e.code(),
+    }
+    assert(neg_err == 5)
+
+    let mut arena = Arena::new(64)?
+    assert(arena.capacity() == 64)
+    assert(arena.used() == 0)
+    assert(arena.remaining() == 64)
+
+    // Invalid non-power-of-two alignment -> InvalidFormat (5)
+    let bad_align = match arena.alloc_bytes(8, 3) {
+        Ok(_) => 0,
+        Err(e) => e.code(),
+    }
+    assert(bad_align == 5)
+
+    // Allocate 5 bytes (align 4) -> used = 5
+    let mut s1 = arena.alloc_bytes(5, 4)?
+    assert(s1.len() == 5)
+    assert(s1[0] == 0u8)
+    s1[0] = 0xAAu8
+    s1[4] = 0xBBu8
+    assert(s1[0] == 0xAAu8)
+    assert(arena.used() == 5)
+
+    // Allocate 16 bytes (align 8) -> aligned offset 5 -> 8, end = 24
+    let mut s2 = arena.alloc_bytes(16, 8)?
+    assert(s2.len() == 16)
+    s2[0] = 0xCCu8
+    s2[15] = 0xDDu8
+    assert(s2[15] == 0xDDu8)
+    assert(arena.used() == 24)
+    assert(arena.remaining() == 40)
+
+    // OutOfMemory (15) when exceeding remaining capacity
+    let oom = match arena.alloc_bytes(48, 8) {
+        Ok(_) => 0,
+        Err(e) => e.code(),
+    }
+    assert(oom == 15)
+
+    // O(1) reset reclaims full capacity
+    arena.reset()
+    assert(arena.used() == 0)
+    assert(arena.remaining() == 64)
+
+    // Verify `reset_zeroize()` actually wipes memory in-place using `alloc_raw()` + `unsafe`
+    let rp: *mut UInt8 = arena.alloc_raw(16, 16)?
+    unsafe {
+        rp.write(0x77u8)
+        rp.add(15).write(0x99u8)
+        assert(rp.read() == 0x77u8)
+        assert(rp.add(15).read() == 0x99u8)
+    }
+    arena.reset_zeroize()
+    assert(arena.used() == 0)
+    let after_wipe = unsafe {
+        rp.read() | rp.add(15).read()
+    }
+    assert(after_wipe == 0u8)
+
+    print(arena.capacity())
+    print(oom)
+    print(after_wipe)
+    return Ok(())
+}

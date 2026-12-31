@@ -1,0 +1,6 @@
+
+fn consume(s: String) -> Unit effects [io.stdout] {
+    print(s)
+}
+fn main() -> Unit effects [io.stdout] {
+    let token = 

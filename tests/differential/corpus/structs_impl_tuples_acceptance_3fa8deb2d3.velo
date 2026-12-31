@@ -1,0 +1,101 @@
+
+struct Point {
+    x: Int64,
+    y: Int64,
+}
+
+impl Point {
+    fn origin() -> Self {
+        return Self { x: 0, y: 0 }
+    }
+
+    fn sum(&self) -> Int64 {
+        return self.x + self.y
+    }
+
+    fn shift(&mut self, dx: Int64, dy: Int64) -> Unit {
+        self.x = self.x + dx
+        self.y = self.y + dy
+    }
+
+    fn into_product(self) -> Int64 {
+        return self.x * self.y
+    }
+}
+
+struct Boxed {
+    tag: Int64,
+    pt: Point,
+    balance: Money<USD>,
+}
+
+impl Boxed {
+    fn create(tag: Int64, x: Int64, y: Int64, usd: Decimal) -> Result<Self, Error> {
+        let pt = Point { x, y }
+        return Ok(Self {
+            tag,
+            pt,
+            balance: Money::<USD>::new(usd),
+        })
+    }
+
+    fn add_usd(&mut self, delta: Decimal) -> Unit {
+        self.balance = self.balance + Money::<USD>::new(delta)
+    }
+
+    fn report(&self) -> Unit effects [io.stdout] {
+        print(self.pt.sum())
+        print(self.balance)
+    }
+}
+
+fn build_and_check() -> Result<Boxed, Error> {
+    let b = Boxed::create(7, 3, 4, 10.50)?
+    return Ok(b)
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Copy struct value semantics: mutating `a` must NEVER alias copy `b`
+    let mut a = Point { x: 10, y: 20 }
+    let b = a
+    a.x = 99
+    assert(a.x == 99)
+    assert(b.x == 10)
+    a.shift(1, 5)
+    assert(a.sum() == 125)
+    assert(b.sum() == 30)
+
+    // 2. Temporary rvalue `&self` call and consuming `self` call
+    assert(Point::origin().sum() == 0)
+    assert(b.into_product() == 200)
+
+    // 3. Nested struct copy isolation, nested field mutation, nested `&mut self`, and `Result<Struct, Error>` with `?`
+    let mut box1 = build_and_check()?
+    let box2 = box1
+    box1.pt.x = 100
+    box1.pt.shift(5, 6)
+    box1.add_usd(4.25)
+    assert(box1.pt.x == 105)
+    assert(box1.pt.y == 10)
+    assert(box2.pt.x == 3)
+    assert(box2.pt.y == 4)
+    assert(box2.balance == Money::<USD>::new(10.50))
+    box1.report()
+    box2.report()
+
+    // 4. Tuples, nested tuple chained `.0.1` indexing, and tuple mutation
+    let mut pair: (Int64, Decimal) = (4, 0.1 + 0.2)
+    pair.0 = 42
+    assert(pair.0 == 42)
+    assert(pair.1 == 0.3)
+
+    let nested = ((11, 22), 3.75)
+    assert(nested.0.0 == 11)
+    assert(nested.0.1 == 22)
+    assert(nested.1 == 3.75)
+    print(pair.0)
+    print(pair.1)
+    print(nested.0.1)
+
+    return Ok(())
+}

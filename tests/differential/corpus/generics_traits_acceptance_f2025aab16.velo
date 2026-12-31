@@ -1,0 +1,5 @@
+
+struct Pair<A, B> { a: A, b: B }
+fn take_pair<A, B>(p: Pair<A, B>) -> B { return p.b }
+fn main() -> Unit {
+    let p = Pair::<String, Decimal> { a: 

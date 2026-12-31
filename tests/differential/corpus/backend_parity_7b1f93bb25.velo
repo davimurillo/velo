@@ -1,0 +1,8 @@
+
+fn add_dyn(a: Decimal, b: Decimal) -> Decimal {
+    return a + b
+}
+fn main() -> Unit {
+    let max_val = 99999999999999999999999999999999999999.0
+    let _boom = add_dyn(max_val, 1.0)
+}

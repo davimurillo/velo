@@ -1,0 +1,11 @@
+
+trait Valued { fn value(&self) -> Decimal }
+struct Wrapper<T> { inner: T }
+impl<T: Valued> Valued for Wrapper<T> {
+    fn value(&self) -> Decimal { return self.inner.value() }
+}
+fn read_val<T: Valued>(x: &T) -> Decimal { return x.value() }
+fn main() -> Unit {
+    let w = Wrapper::<String> { inner: "not-valued" }
+    let _v = read_val(&w)
+}

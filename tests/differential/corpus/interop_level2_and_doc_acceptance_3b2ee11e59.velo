@@ -1,0 +1,5 @@
+ fn bad_param(p: Plain) -> Int64 {
+    return p.a
+}
+
+fn main() -> Unit {}

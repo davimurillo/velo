@@ -1,0 +1,6 @@
+fn main() -> Unit {
+    let x = 10
+    let r = &x
+    let f = |y: Int64| -> Int64 { return *r + y }
+    let _ = f(1)
+}

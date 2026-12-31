@@ -1,0 +1,6 @@
+
+fn main() -> Unit {
+    let v = [10, 20, 30]
+    let s = v[0..2]
+    let _sub = s[1..5]
+}

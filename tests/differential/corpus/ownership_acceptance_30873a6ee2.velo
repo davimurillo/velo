@@ -1,0 +1,6 @@
+
+fn pair(a: &mut Int64, b: &mut Int64) -> Unit {}
+fn main() -> Unit {
+    let mut x = 1
+    pair(&mut x, &mut x)
+}

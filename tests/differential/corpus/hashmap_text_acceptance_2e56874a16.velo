@@ -1,0 +1,5 @@
+
+fn main() -> Result<Unit, Error> {
+    let _x = Int64::parse("9223372036854775808")?
+    return Ok(())
+}

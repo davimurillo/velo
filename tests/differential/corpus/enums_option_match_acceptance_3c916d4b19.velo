@@ -1,0 +1,9 @@
+
+enum Color { Red, Green, Blue }
+fn code(c: Color) -> Int64 {
+    return match c {
+        Color::Red => 1,
+        Color::Green => 2,
+    }
+}
+fn main() -> Unit {}

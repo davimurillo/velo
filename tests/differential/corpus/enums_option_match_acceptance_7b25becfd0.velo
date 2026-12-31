@@ -1,0 +1,5 @@
+
+fn ok_only(r: Result<Int64, Error>) -> Int64 {
+    return match r { Ok(v) => v }
+}
+fn main() -> Unit {}

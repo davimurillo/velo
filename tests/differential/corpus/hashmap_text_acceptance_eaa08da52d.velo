@@ -1,0 +1,11 @@
+
+fn main() -> Unit {
+    let mut m = HashMap::<String, Int64>::new()
+    m.insert("USD", 10)
+    let key = "USD"
+    assert(m.contains_key(key))
+    assert(m.get(key).unwrap() == 10)
+    let raw = "42"
+    let n = Int64::parse(raw).unwrap()
+    assert(n == 42 && raw == "42" && key == "USD")
+}

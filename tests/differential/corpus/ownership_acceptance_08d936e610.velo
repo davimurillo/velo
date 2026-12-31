@@ -1,0 +1,7 @@
+
+fn bad_ref() -> &Int64 {
+    let local_val = 99
+    let r = &local_val
+    return r
+}
+fn main() -> Unit {}

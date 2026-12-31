@@ -1,0 +1,5 @@
+
+fn main() -> Unit effects [concurrency.task] {
+    let g = TaskGroup::<Int64>::new()
+    g.spawn(|_t| Ok(1))
+}

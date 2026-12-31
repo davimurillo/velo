@@ -1,0 +1,2 @@
+enum List { Nil, Cons(Int64, List) }
+fn main() -> Unit {}

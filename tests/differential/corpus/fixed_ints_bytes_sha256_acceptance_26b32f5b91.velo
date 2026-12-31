@@ -1,0 +1,91 @@
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // All 8 fixed-width types + signed minimums & unsigned maximums
+    let i8_min: Int8 = -128
+    let i8_max: Int8 = 127
+    let i16_min: Int16 = -32768
+    let i32_min: Int32 = -2147483648
+    let u8_max: UInt8 = 0xFFu8
+    let u16_max: UInt16 = 0xFFFFu16
+    let u32_val: UInt32 = 0xDEAD_BEEFu32
+    let u64_max: UInt64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+    assert(i8_min < i8_max)
+    assert(i16_min < 0i16)
+    assert(i32_min < 0i32)
+    assert(u8_max > 0u8)
+    assert(u16_max == 65535u16)
+    assert(u64_max > 9223372036854775807u64)
+
+    // Bitwise ops & precedence: `&` binds tighter than `==`
+    let flags: UInt32 = 0b1010_0101u32
+    assert(flags & 0b0000_0100u32 != 0u32)
+    assert((flags | 0b0101_1010u32) == 0xFFu32)
+    assert((flags ^ 0xFFu32) == 0b0101_1010u32)
+    assert((~0x0Fu8) == 0xF0u8)
+
+    // Arithmetic vs logical right shift
+    let neg_i8: Int8 = -16
+    assert((neg_i8 >> 2) == -4i8)
+    let pos_u8: UInt8 = 0xF0u8
+    assert((pos_u8 >> 4) == 0x0Fu8)
+    assert((pos_u8 << 1) == 0xE0u8)
+
+    // Explicit wrapping arithmetic & rotations across widths
+    assert(250u8.wrapping_add(10u8) == 4u8)
+    assert(5u8.wrapping_sub(10u8) == 251u8)
+    assert(20u8.wrapping_mul(20u8) == 144u8)
+    assert(127i8.wrapping_add(1i8) == -128i8)
+    assert(0x81u8.rotate_left(1) == 0x03u8)
+    assert(0x81u8.rotate_right(1) == 0xC0u8)
+    assert(0x1234u16.rotate_left(4) == 0x2341u16)
+    assert(0x1234_5678u32.rotate_right(8) == 0x7812_3456u32)
+    assert(0x1234_5678u32.rotate_right(0) == 0x1234_5678u32)
+    assert(0x0123_4567_89AB_CDEFu64.rotate_left(8) == 0x2345_6789_ABCD_EF01u64)
+
+    // Safe explicit conversions: lossless `from_*`, checked `try_from_*`, explicit `wrapping_to_*`
+    let w1 = UInt32::from_u8(u8_max)
+    let w2 = Int64::from_u32(w1)
+    let w3 = Int64::from_i8(i8_min)
+    assert(w2 == 255)
+    assert(w3 == -128)
+
+    let ok_u8 = UInt8::try_from_i64(255)?
+    assert(ok_u8 == 255u8)
+    let err_u8_hi = UInt8::try_from_i64(256)
+    let err_u8_neg = UInt8::try_from_i64(-1)
+    let err_i64_max = Int64::try_from_u64(u64_max)
+    let ok_i8_min = Int8::try_from_i64(-128)?
+    assert(ok_i8_min == -128i8)
+    assert(err_u8_hi.is_err())
+    assert(err_u8_neg.is_err())
+    assert(err_i64_max.is_err())
+    let hi_code = match err_u8_hi {
+        Ok(_) => -1,
+        Err(e) => e.code(),
+    }
+    assert(hi_code == 1)
+
+    assert(u32_val.wrapping_to_u8() == 0xEFu8)
+    assert((-1i8).wrapping_to_u8() == 255u8)
+
+    // Nested generics `Vec<Vec<UInt8>>` + `HashMap<UInt32, UInt8>`
+    let mut grid: Vec<Vec<UInt8>> = Vec::<Vec<UInt8>>::new()
+    let row: Vec<UInt8> = [1u8, 2u8, 255u8]
+    grid.push(row)
+    assert(grid[0][2] == 255u8)
+
+    let mut lut = HashMap::<UInt32, UInt8>::new()
+    lut.insert(0x100u32, 42u8)
+    lut.insert(0x200u32, 200u8)
+    assert(lut.get(0x100u32).unwrap() == 42u8)
+    assert(lut.get(0x200u32).unwrap() == 200u8)
+    assert(lut.keys()[1] == 0x200u32)
+
+    // Print signed & unsigned extremes identically in WASM and LLVM
+    print(i8_min)
+    print(u8_max)
+    print(u32_val)
+    print(u64_max)
+    return Ok(())
+}

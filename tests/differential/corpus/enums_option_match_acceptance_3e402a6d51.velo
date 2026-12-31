@@ -1,0 +1,43 @@
+
+struct Receipt {
+    id: Int64,
+    amount: Money<USD>,
+}
+
+enum TxEvent {
+    Created,
+    Approved(Receipt),
+    Adjusted(Decimal, Decimal),
+    Rejected(String),
+}
+
+impl TxEvent {
+    fn net_amount(&self) -> Decimal {
+        return match self {
+            TxEvent::Created => 0.00,
+            TxEvent::Approved(r) => r.amount.amount(),
+            TxEvent::Adjusted(base, delta) => base + delta,
+            TxEvent::Rejected(_) => -1.00,
+        }
+    }
+}
+
+struct Envelope {
+    seq: Int64,
+    event: TxEvent,
+}
+
+fn early_return_match(e: &TxEvent) -> Int64 {
+    match e {
+        TxEvent::Created => { return 10 },
+        TxEvent::Approved(r) => { return r.id },
+        TxEvent::Adjusted(_, _) => { return 30 },
+        TxEvent::Rejected(_) => { return 40 },
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let r = Receipt { id: 77, amount: Money::<USD>::new(125.50) }
+    let env1 = Envelope { seq: 1, event: TxEvent::Approved(r) }
+    let env2 = Envelope { seq: 2, event: TxEvent::Adjusted(0.1, 0.2) }
+    let env3 = Envelope { seq: 3, event: TxEvent::Rejected(

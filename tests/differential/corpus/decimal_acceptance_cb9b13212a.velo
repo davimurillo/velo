@@ -1,0 +1,11 @@
+
+fn main() -> Result<Unit, Error> {
+    let r1 = 1.0.div_exact(3.0)
+    assert(r1.is_err())
+    let r2 = 1.0.div_exact(0.0)
+    assert(r2.is_err())
+    let r3 = 1.0.div_exact(8.0)
+    assert(r3.is_ok())
+    assert(r3.unwrap() == 0.125)
+    return Ok(())
+}

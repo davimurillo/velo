@@ -1,0 +1,10 @@
+
+fn consume(a: Arena) -> Int64 {
+    return a.capacity()
+}
+fn main() -> Result<Unit, Error> {
+    let a = Arena::new(32)?
+    let _c = consume(a)
+    let _u = a.used()
+    return Ok(())
+}

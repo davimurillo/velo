@@ -1,0 +1,7 @@
+
+fn bad() -> Unit {
+    unsafe {
+        let _p = Ptr::null::<Int64>()
+    }
+}
+fn main() -> Unit {}

@@ -1,4 +1,4 @@
-# VELO `v0.7.0` Reproducible Benchmarks (`M34`)
+# VELO `v0.8.0-dev` Reproducible Benchmarks (`feature/VELO-08` branch; baseline `v0.7.0`)
 
 *Idioma: English | [Español](./RESULTS.es.md)*
 
@@ -11,38 +11,40 @@ python3 benchmarks/run_benchmarks.py
 ```
 
 - **Host:** `arm64 / macOS` (Apple Silicon), `wasmtime 52.0.1`.
-- **Methodology:** 1 warmup run + 5 timed end-to-end process runs per row (minimum, median, and maximum wall-clock milliseconds). Every row verifies its exact expected output before it is timed.
-- **Wasmtime Startup Baseline:** `6.10 ms` median (`wasmtime run hello.wasm`, same method as previous releases). The `v0.6.0` report published `264.08 ms`; the cause of that difference (host state vs. toolchain) has not been investigated.
-- **Note on Exact Decimals:** Every VELO financial ledger and rounding calculation uses native 128-bit base-10 exact `Decimal` (`38` significant digits, zero `Float64`, `RoundingMode::HALF_EVEN` / `HALF_UP`, explicit currency domain separation).
-- **Note on Blood & Rattle:** `benchmarks/run_benchmarks.py` includes auto-detected reference harnesses for [**Blood**](https://github.com/anomalyco/blood) (`benchmarks/*/bench.blood`) and [**Rattle**](https://github.com/anthropics/rattle) (`benchmarks/*/bench.rt`). On this `arm64 / macOS` machine, external compilers were not installed locally so **no estimated or synthetic numbers are fabricated** — both appear below with their verified execution/platform status (`N/A` on host) and architectural comparison.
+- **Methodology:** 1 warmup run + **11** timed end-to-end process runs per row (minimum, median and maximum wall-clock milliseconds; `v0.7.0` used 5). Every row verifies its exact expected output before it is timed. Few-millisecond rows are dominated by process start-up (~3 ms for a minimal native binary) and have noisy maxima: the median is the reference figure.
+- **Wasmtime Startup Baseline:** `5.46 ms` median (`wasmtime run hello.wasm`).
+- **Note on Exact Decimals:** Every VELO financial calculation uses native 128-bit base-10 exact `Decimal` (`38` significant digits, zero `Float64`, `RoundingMode::HALF_EVEN` / `HALF_UP`). The C and Rust references use **manual fixed scale** (`__int128`/`i128` with the scale known at compile time), with no scale-overflow checks and no dynamic scale alignment.
+- **Note on Blood & Rattle:** `benchmarks/run_benchmarks.py` includes auto-detected reference harnesses for [**Blood**](https://github.com/anomalyco/blood) and [**Rattle**](https://github.com/anthropics/rattle). They are not installed on this host and **no synthetic numbers are fabricated** (`N/A`).
 
-### What changed since `v0.6.0`
+### What changed since `v0.7.0` (`VELO-SPEC-039`)
 
-- **New Benchmark 6:** self-hosting bootstrap of the complete `veloc` compiler, gated on the bit-for-bit fixed point `veloc2.wasm == veloc3.wasm == LLVM Native veloc output`.
-- **LLVM Native exact decimals:** Benchmark 2 moved from `22.72 ms` (`6.64x` vs C) in `v0.6` to `8.34 ms` (`2.09x`), and Benchmark 3 from `14.90 ms` to `6.50 ms`. LLVM Native binaries also shrank from `~1.93 MB` to `~1.57 MB`. Numbers are reported as measured; this run does not isolate which change caused the improvement.
-- **`veloc` grew from Stages 1–2 Part 1 to the full language** (16 modules), so its `.wasm` grew from `460,684 B` to `1,030,502 B` and its checker runs (Benchmark 5) are not directly comparable with `v0.6`.
+- **Inline native `Decimal` engine:** the LLVM backend emits inline fast paths for `+`, `-`, `*` and comparisons (operands that fit in 64 bits) plus **scale-specialized variants** when the compiler infers each operand's scale; every other case calls the same exact engine as before, so results do not change. Benchmark 2 (native) moves from `8.34 ms` to `4.53 ms` (C `3.62 ms`, Rust `3.72 ms`); Benchmark 3 from `6.50 ms` to `4.97 ms`; Benchmark 2b (5M operations) from `187 ms` (measured with `v0.7.0` on this host) to `15.46 ms` (`12x`).
+- **`~3.3x` smaller native binaries:** linking uses `-dead_strip` (macOS) / `--gc-sections` (Linux): `1,569,448 B` → `469,080 B` for the integer loop.
+- **New C and Rust references** in Benchmarks 2 and 3, plus **scaled Benchmarks 2b/3b** so start-up no longer hides the per-operation cost.
+- **Cost of M35 (`VELO-SPEC-038`):** `veloc check` now also lowers to IR and runs the ownership checker, so Benchmark 5b rises from `24.81 ms` to `45.42 ms`; the native bootstrap (Benchmark 6) rises from `360.17 ms` to `390.73 ms` because of the checker and its side tables. Reported as measured.
+- **History:** from `v0.6` to `v0.7.0`, native Benchmark 2 went from `22.72 ms` to `8.34 ms` and Benchmark 3 from `14.90 ms` to `6.50 ms`; `veloc` grew from Stages 1–2 Part 1 (`460,684 B`) to the full language (`1,030,502 B` in `v0.7.0`).
 
-## Binary Sizes & Compile Times (`velo 0.7.0 --release`)
+## Binary Sizes & Compile Times
 
 | Program | WASM Size | WASM Compile Time | LLVM Native Size | LLVM Native Compile Time |
 |---|---:|---:|---:|---:|
-| `benchmarks/int_loop/bench.velo` | `10,616 B` (`~10.4 KB`) | `147.63 ms` | `1,569,448 B` | `79.78 ms` |
-| `benchmarks/decimal_ledger/bench.velo` | `10,646 B` (`~10.4 KB`) | `6.30 ms` | `1,569,464 B` | `73.31 ms` |
-| `benchmarks/decimal_rounding/bench.velo` | `10,657 B` (`~10.4 KB`) | `6.00 ms` | `1,569,488 B` | `68.47 ms` |
-| `benchmarks/pqc_suite/bench.velo` | `162,097 B` (`~158.3 KB`) | `30.26 ms` | `1,661,720 B` | `437.85 ms` |
-| `veloc/src/main.velo` (complete `veloc`, 16 modules) | `1,030,502 B` (`~1.0 MB`) | `313.2 ms` | `2,339,040 B` | `3374.7 ms` |
+| `benchmarks/int_loop/bench.velo` | `10,616 B` | `147.93 ms` | `469,080 B` | `75.06 ms` |
+| `benchmarks/decimal_ledger/bench.velo` | `10,646 B` | `6.26 ms` | `491,496 B` | `77.16 ms` |
+| `benchmarks/decimal_rounding/bench.velo` | `10,657 B` | `6.20 ms` | `492,096 B` | `72.87 ms` |
+| `benchmarks/pqc_suite/bench.velo` | `162,097 B` | `29.17 ms` | `547,640 B` | `433.79 ms` |
+| `veloc/src/main.velo` (complete `veloc`, 17 modules) | `1,061,476 B` | `319.2 ms` | `1,257,088 B` | `3408.9 ms` |
 
 ## Benchmark 1 — `Int64` Loop (20,000,000 iterations, expected: `33648008`)
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative to Fastest |
 |---|---:|---:|---:|---:|
-| Rust (`rustc -O`) | 81.91 | 80.86 | 83.42 | 1.00x |
-| C (`Apple clang -O3`) | 82.24 | 80.66 | 82.75 | 1.00x |
-| **VELO v0.7 (LLVM Native `--target native`)** | **83.93** | 82.04 | 84.59 | 1.02x |
-| **VELO v0.7 (WASM/WASI + Wasmtime)** | **103.19** | 100.40 | 105.61 | 1.26x |
-| Bun 1.4.4 (JSC JIT) | 669.29 | 665.05 | 673.24 | 8.17x |
-| Python 3.12 (CPython) | 1598.03 | 1578.48 | 1603.68 | 19.51x |
-| Node.js v24 (V8 JIT) | 2976.95 | 2951.22 | 3233.34 | 36.35x |
+| Rust (`rustc -O`) | 79.18 | 78.49 | 80.81 | 1.00x |
+| C (`Apple clang -O3`) | 79.36 | 78.72 | 81.64 | 1.00x |
+| **VELO v0.8.0-dev (LLVM Native `--target native`)** | **80.84** | 78.42 | 82.73 | 1.02x |
+| **VELO v0.8.0-dev (WASM/WASI + Wasmtime)** | **98.91** | 97.73 | 100.65 | 1.25x |
+| Bun 1.4.4 (JSC JIT) | 654.71 | 651.59 | 672.19 | 8.27x |
+| Python 3.12 (CPython) | 1574.42 | 1566.84 | 1605.26 | 19.88x |
+| Node.js v24 (V8 JIT) | 2905.84 | 2894.92 | 2961.70 | 36.70x |
 | Blood ([`anomalyco/blood`](https://github.com/anomalyco/blood), `benchmarks/int_loop/bench.blood`) | N/A | N/A | N/A | *Not installed on host (macOS arm64 supported via optional install)* |
 | Rattle ([`anthropics/rattle`](https://github.com/anthropics/rattle), `benchmarks/int_loop/bench.rt`) | N/A | N/A | N/A | *Unsupported on macOS `arm64` (requires Linux `x86-64` AVX2)* |
 
@@ -50,63 +52,85 @@ python3 benchmarks/run_benchmarks.py
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative to Fastest |
 |---|---:|---:|---:|---:|
-| C (`-O3`, manual fixed-scale `__int128`) | 3.99 | 3.47 | 4.89 | 1.00x |
-| **VELO v0.7 (LLVM Native `--target native`)** | **8.34** | 7.49 | 16.52 | 2.09x |
-| Bun 1.4.4 (manual `BigInt` fixed scale) | 10.62 | 9.86 | 11.05 | 2.66x |
-| **VELO v0.7 (WASM/WASI, 128-bit Decimal)** | **10.66** | 9.99 | 11.61 | 2.67x |
-| Python 3.12 (`decimal.Decimal` C `libmpdec`) | 26.88 | 26.67 | 27.40 | 6.74x |
-| Node.js v24 (manual `BigInt` fixed scale) | 118.17 | 115.31 | 120.44 | 29.62x |
+| C (`-O3`, `__int128` manual fixed scale) | 3.62 | 2.90 | 14.71 | 1.00x |
+| Rust (`rustc -O`, `i128` manual fixed scale) | 3.72 | 3.44 | 14.32 | 1.03x |
+| **VELO v0.8.0-dev (LLVM Native `--target native`)** | **4.53** | 3.61 | 12.89 | 1.25x |
+| **VELO v0.8.0-dev (WASM/WASI, 128-bit Decimal)** | **8.85** | 7.16 | 10.52 | 2.45x |
+| Bun 1.4.4 (BigInt manual fixed scale) | 9.89 | 9.34 | 11.06 | 2.73x |
+| Python 3.12 (decimal.Decimal C libmpdec) | 26.18 | 25.98 | 26.71 | 7.24x |
+| Node.js v24 (BigInt manual fixed scale) | 115.23 | 112.27 | 157.26 | 31.84x |
 | Blood ([`anomalyco/blood`](https://github.com/anomalyco/blood), manual `i128` fixed scale `bench.blood`) | N/A | N/A | N/A | *Not installed on host; no built-in base-10 `Decimal` literals* |
 | Rattle ([`anthropics/rattle`](https://github.com/anthropics/rattle), manual `i128` fixed scale `bench.rt`) | N/A | N/A | N/A | *Requires Linux `x86-64` AVX2; decimal proofs in `AnTT mathlib`, no native financial literals* |
+
+## Benchmark 2b — Scaled Decimal Ledger (5,000,000 tx)
+
+Same program with `n = 5,000,000`. With the fixed scale known at compile time, `clang -O3` almost entirely folds the C loop (its time is essentially process start-up); VELO keeps a dynamic scale and verified exactness on every operation.
+
+| Implementation | Median (ms) | Min (ms) | Max (ms) | Relative to Fastest |
+|---|---:|---:|---:|---:|
+| C (`-O3`, `__int128` manual fixed scale) | 3.76 | 2.74 | 12.25 | 1.00x |
+| Rust (`rustc -O`, `i128` manual fixed scale) | 8.07 | 7.77 | 19.43 | 2.14x |
+| **VELO v0.8.0-dev (LLVM Native `--target native`)** | **15.46** | 15.20 | 25.28 | 4.11x |
+| **VELO v0.8.0-dev (WASM/WASI + Wasmtime)** | **195.96** | 193.68 | 207.44 | 52.10x |
 
 ## Benchmark 3 — Exact `/ 3` Division with `HALF_EVEN` Banker's Rounding (20,000 ops, expected: `4733100.00`)
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative to Fastest |
 |---|---:|---:|---:|---:|
-| **VELO v0.7 (LLVM Native `--target native`)** | **6.50** | 5.11 | 13.27 | **1.00x** |
-| **VELO v0.7 (WASM/WASI, `div_round HALF_EVEN`)** | **8.30** | 8.09 | 8.76 | 1.28x |
-| Bun 1.4.4 (manual `BigInt HALF_EVEN`) | 9.30 | 8.77 | 11.48 | 1.43x |
-| Python 3.12 (`decimal.Decimal ROUND_HALF_EVEN`) | 25.96 | 25.27 | 26.16 | 3.99x |
-| Node.js v24 (manual `BigInt HALF_EVEN`) | 85.81 | 84.51 | 127.64 | 13.19x |
+| C (`-O3`, `__int128` manual HALF_EVEN) | 3.25 | 3.01 | 4.62 | 1.00x |
+| Rust (`rustc -O`, `i128` manual HALF_EVEN) | 3.85 | 3.37 | 14.04 | 1.18x |
+| **VELO v0.8.0-dev (LLVM Native `--target native`)** | **4.97** | 3.96 | 11.29 | 1.53x |
+| **VELO v0.8.0-dev (WASM/WASI, div_round HALF_EVEN)** | **8.20** | 6.72 | 8.74 | 2.53x |
+| Bun 1.4.4 (BigInt manual HALF_EVEN) | 8.79 | 8.57 | 9.53 | 2.71x |
+| Python 3.12 (decimal.Decimal ROUND_HALF_EVEN) | 25.37 | 24.90 | 25.94 | 7.81x |
+| Node.js v24 (BigInt manual HALF_EVEN) | 82.38 | 79.77 | 84.51 | 25.38x |
 | Blood / Rattle (C/Rust-like primitives only) | N/A | N/A | N/A | *No built-in `RoundingMode::HALF_EVEN` financial decimal engine* |
+
+## Benchmark 3b — Scaled `HALF_EVEN` Rounding (2,000,000 installments)
+
+`div_round` is still a runtime call per installment (no inline fast path yet); it is the next planned optimization.
+
+| Implementation | Median (ms) | Min (ms) | Max (ms) | Relative to Fastest |
+|---|---:|---:|---:|---:|
+| C (`-O3`, `__int128` manual HALF_EVEN) | 8.24 | 7.32 | 11.32 | 1.00x |
+| Rust (`rustc -O`, `i128` manual HALF_EVEN) | 10.75 | 9.66 | 15.39 | 1.30x |
+| **VELO v0.8.0-dev (LLVM Native `--target native`)** | **32.67** | 32.02 | 38.36 | 3.96x |
+| **VELO v0.8.0-dev (WASM/WASI + Wasmtime)** | **81.40** | 80.91 | 81.69 | 9.87x |
 
 ## Benchmark 4 — Pure-VELO Post-Quantum Suite (`ML-KEM-768 + AEAD 1KB + ML-DSA-65`)
 
-Expected deterministic SHA3-256 checksum: `09294e7988c783a4b429867b7a1e47312b4167da8f7b452b2fc0acde465ba485`.
-100% pure VELO (`std::sha3`, `std::crypto::pqc`, `std::crypto::pqc_dsa`, `std::crypto::aead`) with zero C FFI dependencies.
+Expected deterministic SHA3-256 checksum: `09294e7988c783a4b429867b7a1e47312b4167da8f7b452b2fc0acde465ba485`. 100% pure VELO with zero C FFI dependencies. No C/Rust reference yet.
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative to Fastest |
 |---|---:|---:|---:|---:|
-| **VELO v0.7 Pure (LLVM Native `--target native`)** | **13.17** | 11.15 | 14.14 | **1.00x** |
-| **VELO v0.7 Pure (WASM/WASI + Wasmtime)** | **27.39** | 27.12 | 28.30 | 2.08x |
+| **VELO v0.8.0-dev Pure (LLVM Native `--target native`)** | **10.24** | 8.63 | 15.53 | 1.00x |
+| **VELO v0.8.0-dev Pure (WASM/WASI + Wasmtime)** | **27.61** | 26.78 | 28.62 | 2.70x |
 
-## Benchmark 5 — `veloc` Self-Hosting Compiler Checker (`veloc v0.7` in pure VELO)
+## Benchmark 5 — `veloc` Self-Hosting Compiler Checker
 
-Full end-to-end lexing, parsing, AST construction, type inference, exact decimal validation, mutability verification, and Default-Deny effect analysis executed by compiled `veloc` binaries (`veloc/src/main.velo`). Both backends emit bit-for-bit identical RFC 8259 JSON.
-
-### 5a — `veloc check benchmarks/veloc_self_parse/bench_sample.velo` (210 exprs, 20 exact decimals)
+### 5a — `veloc check benchmarks/veloc_self_parse/bench_sample.velo`
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative to Fastest |
 |---|---:|---:|---:|---:|
-| **veloc v0.7 (LLVM Native `--target native`)** | **9.71** | 6.03 | 10.29 | **1.00x** |
-| **veloc v0.7 (WASM/WASI + Wasmtime)** | **15.68** | 12.05 | 17.64 | 1.61x |
+| **veloc v0.8.0-dev (LLVM Native `--target native`) check sample** | **5.37** | 5.14 | 9.45 | 1.00x |
+| **veloc v0.8.0-dev (WASM/WASI + Wasmtime) check sample** | **14.43** | 13.78 | 17.52 | 2.69x |
 
-### 5b — Self-Checking `veloc/src/checker.velo` (0 errors)
+### 5b — Self-Checking `veloc/src/checker.velo` (0 errors, includes ownership)
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative to Fastest |
 |---|---:|---:|---:|---:|
-| **veloc v0.7 (LLVM Native `--target native`)** | **24.81** | 24.66 | 24.96 | **1.00x** |
-| **veloc v0.7 (WASM/WASI + Wasmtime)** | **67.18** | 66.67 | 67.60 | 2.71x |
+| **veloc v0.8.0-dev (LLVM Native `--target native`) check checker.velo** | **45.42** | 44.96 | 46.05 | 1.00x |
+| **veloc v0.8.0-dev (WASM/WASI + Wasmtime) check checker.velo** | **130.81** | 129.88 | 134.65 | 2.88x |
 
 ## Benchmark 6 — Self-Hosting Bootstrap: Compiling `veloc/src/main.velo` to `.wasm`
 
-Before timing, the runner builds the chain `Stage 0 → veloc1.wasm → veloc2.wasm → veloc3.wasm` plus an LLVM Native `veloc`, and **aborts unless `veloc2.wasm == veloc3.wasm == LLVM Native veloc output`** (`965,730 B`, bit-for-bit). Stage 0's `veloc1.wasm` is `1,030,502 B`: `veloc` emits a `~6%` smaller module of itself.
+Before timing, the runner builds the chain `Stage 0 → veloc1.wasm → veloc2.wasm → veloc3.wasm` plus an LLVM Native `veloc`, and **aborts unless `veloc2.wasm == veloc3.wasm == LLVM Native veloc output`** (`993,145 B`, bit-for-bit). Stage 0's `veloc1.wasm` is `1,061,476 B`.
 
 | Implementation | Median (ms) | Min (ms) | Max (ms) | Relative to Fastest |
 |---|---:|---:|---:|---:|
-| Stage 0 (Rust `velo build`) → `veloc1.wasm` | 303.79 | 298.75 | 309.68 | 1.00x |
-| **veloc v0.7 (LLVM Native `--target native`)** → `.wasm` | **360.17** | 354.35 | 363.07 | 1.19x |
-| **veloc v0.7 (WASM/WASI + Wasmtime)** → `veloc3.wasm` | **871.27** | 865.14 | 876.07 | 2.87x |
+| Stage 0 (Rust `velo build`) -> veloc1.wasm | 320.15 | 313.31 | 330.07 | 1.00x |
+| **veloc v0.8.0-dev (LLVM Native `--target native`) -> .wasm** | **390.73** | 388.69 | 396.47 | 1.22x |
+| **veloc v0.8.0-dev (WASM/WASI + Wasmtime) -> veloc3.wasm** | **963.24** | 960.87 | 983.43 | 3.01x |
 
 ---
 

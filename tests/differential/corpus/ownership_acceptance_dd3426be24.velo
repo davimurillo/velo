@@ -1,0 +1,8 @@
+
+fn read(a: &Int64) -> Unit effects [io.stdout] { print(a) }
+fn main() -> Unit effects [io.stdout] {
+    let mut x = 10
+    let r = &x
+    x = 20
+    read(r)
+}

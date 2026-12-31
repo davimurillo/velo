@@ -1,0 +1,5 @@
+fn main()->Result<Unit,Error> effects [io.stdout]{
+let a=0.1+0.2
+print(a)
+return Ok(())
+}

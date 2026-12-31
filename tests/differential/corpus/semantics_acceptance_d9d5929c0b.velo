@@ -1,0 +1,10 @@
+)
+    return true
+}
+
+fn main() -> Unit effects [io.stdout] {
+    let a = false && boom()
+    let b = true || boom()
+    assert(!a)
+    assert(b)
+    print(

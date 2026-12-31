@@ -1,0 +1,3 @@
+
+fn f<T: GhostTrait>(x: T) -> T { return x }
+fn main() -> Unit { let _a = f(1) }

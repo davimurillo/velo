@@ -1,0 +1,5 @@
+
+fn main() -> Unit {
+    let mut xs = [1, 2]
+    xs[2] = 99
+}

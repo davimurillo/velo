@@ -1,0 +1,8 @@
+
+fn main() -> Result<Unit, Error> {
+    let mut a = Arena::new(64)?
+    let mut buf = a.alloc_bytes(16, 8)?
+    a.reset()
+    buf[0] = 1u8
+    return Ok(())
+}

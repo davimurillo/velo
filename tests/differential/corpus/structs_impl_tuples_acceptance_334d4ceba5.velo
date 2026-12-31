@@ -1,0 +1,2 @@
+struct P { x: Int64, y: Int64 }
+fn main() -> Unit { let p = P { x: 1, x: 2, y: 3 } }

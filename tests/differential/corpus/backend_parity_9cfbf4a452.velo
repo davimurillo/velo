@@ -1,0 +1,32 @@
+
+fn id(x: Decimal) -> Decimal { return x }
+fn step(n: Int64) -> Int64 effects [io.stdout] {
+    print(n)
+    return n
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // Left-to-right evaluation order
+    let e = step(1) + step(2) * step(3)
+    assert(e == 7)
+
+    // All 6 rounding modes on positive & negative ties
+    print(id(2.5).round(0, RoundingMode::HALF_UP).unwrap())
+    print(id(-2.5).round(0, RoundingMode::HALF_UP).unwrap())
+    print(id(2.5).round(0, RoundingMode::HALF_EVEN).unwrap())
+    print(id(3.5).round(0, RoundingMode::HALF_EVEN).unwrap())
+    print(id(-2.5).round(0, RoundingMode::HALF_EVEN).unwrap())
+    print(id(2.9).round(0, RoundingMode::DOWN).unwrap())
+    print(id(-2.9).round(0, RoundingMode::DOWN).unwrap())
+    print(id(2.1).round(0, RoundingMode::UP).unwrap())
+    print(id(-2.1).round(0, RoundingMode::UP).unwrap())
+    print(id(-2.1).round(0, RoundingMode::FLOOR).unwrap())
+    print(id(-2.9).round(0, RoundingMode::CEILING).unwrap())
+
+    // 32-digit exact decimal arithmetic
+    let huge = id(12345678901234567890123456.789012)
+    print(huge + id(0.210988))
+    print(huge.div_round(id(3.0), 4, RoundingMode::HALF_EVEN).unwrap())
+
+    return Ok(())
+}

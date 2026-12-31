@@ -1,0 +1,4 @@
+fn main() -> Unit {
+    let a: Int8 = -128
+    let _b = -a
+}

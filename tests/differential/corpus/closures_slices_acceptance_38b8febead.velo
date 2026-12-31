@@ -1,0 +1,7 @@
+
+fn main() -> Unit {
+    let label = "SECRET"
+    let f = |s: String| -> String { return label + s }
+    let _a = f("-1")
+    let _b = label
+}

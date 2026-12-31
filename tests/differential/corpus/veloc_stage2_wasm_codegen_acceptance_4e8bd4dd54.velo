@@ -1,0 +1,54 @@
+const TAX_PCT: Decimal = 0.18
+const BASE_LIMIT: Int64 = 6
+
+fn fib(n: Int64) -> Int64 {
+    if n <= 1 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn price_with_tax(raw: Decimal) -> Result<Decimal, DecimalError> {
+    let fee = raw.div_round(3.0, 2, RoundingMode::HALF_EVEN)?
+    let tax = (raw + fee) * TAX_PCT
+    let rounded = tax.round(2, RoundingMode::HALF_UP)?
+    return Ok(raw + fee + rounded)
+}
+
+fn main() -> Result<Unit, DecimalError> effects [io.stdout] {
+    let mut sum = 0
+    for i in 0..10 {
+        if i == 2 {
+            continue
+        }
+        if i == BASE_LIMIT {
+            break
+        }
+        sum = sum + i
+    }
+    assert(sum == 13)
+    assert(fib(8) == 21)
+
+    let total = price_with_tax(100.00)?
+    let neg = -total + 10.00
+    assert(total == 157.33)
+    assert(neg == -147.33)
+
+    let f_val = 2.5.round(0, RoundingMode::FLOOR)?
+    let c_val = (-2.5).round(0, RoundingMode::CEILING)?
+    assert(f_val == 2.0)
+    assert(c_val == -2.0)
+
+    let d_val = 2.5.round(0, RoundingMode::DOWN)?
+    let u_val = 2.1.round(0, RoundingMode::UP)?
+    assert(d_val == 2.0 && u_val == 3.0)
+
+    let mut acc = 1
+    let mut k = 0
+    while k < 4 {
+        acc = acc * 2
+        k = k + 1
+    }
+    assert(acc == 16)
+
+    let msg = 

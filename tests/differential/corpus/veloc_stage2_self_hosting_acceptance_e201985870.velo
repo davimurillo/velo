@@ -1,0 +1,8 @@
+struct Pair { pub a: Decimal, pub b: Decimal }
+fn main() -> Unit effects [io.stdout] {
+    let p = Pair { a: 0.1, b: 0.2 }
+    assert(p.a + p.b == 0.3)
+    let mut m = HashMap::<String, Int64>::new()
+    m.insert("gen", 3)
+    print(m.get("gen").unwrap())
+}

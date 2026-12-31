@@ -1,0 +1,8 @@
+
+struct Holder {
+    buf: &mut [Int64],
+}
+fn main() -> Unit {
+    let x = 10
+    let _b = Box::new(&x)
+}
