@@ -1,7 +1,7 @@
 # VELO-SPEC-033: Compilador *Self-Hosting* `veloc` Etapa 2 (Parte 1: `VELO IR` Tipado, Verificador de Invariantes IR, Emisor Binario WebAssembly 1.0 y Compilación Autónoma `veloc build` en VELO Puro)
 
 - **ID:** `VELO-SPEC-033`
-- **Versión:** `0.7.0-dev`
+- **Versión:** `0.7.0`
 - **Estado:** `VERIFIED`
 - **Dependencias:** `VELO-SPEC-004`, `VELO-SPEC-005`, `VELO-SPEC-007`, `VELO-SPEC-022`, `VELO-SPEC-031`, `VELO-SPEC-032`
 

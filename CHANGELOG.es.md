@@ -8,7 +8,14 @@
 
 ---
 
-## `v0.7.0-dev` (En Progreso — Hitos M30–M33 `VERIFIED`)
+## `v0.7.0` (Verificado — Hitos M30–M34)
+
+### M34 — Lanzamiento `VELO v0.7.0`: Compilador *Self-Hosting* `veloc` Completo y Benchmark de Bootstrap (`VELO-SPEC-037`)
+- Publicó **VELO `v0.7.0`**: el workspace (`Cargo.toml`) y [`veloc/velo.toml`](veloc/velo.toml) pasan a `0.7.0`; `velo --version`, `velo doctor`, `velo doc` y `velo lsp` reportan `0.7.0`. La ABI `VELO_ABI_V0_4` (`0x0000_0400`) no cambia.
+- **Punto fijo de bootstrap de tres vías:** `Stage 0 → veloc1.wasm → veloc2.wasm → veloc3.wasm` y un `veloc` LLVM Nativo convergen en un módulo idéntico bit a bit de `965,730 B` (`veloc2.wasm == veloc3.wasm ==` salida de `veloc_native`), lo que demuestra que los backends WASM y LLVM Nativo ejecutan `veloc` de forma determinista.
+- **Benchmark 6** en [`benchmarks/run_benchmarks.py`](benchmarks/run_benchmarks.py): compilar `veloc/src/main.velo` toma `303.79 ms` con Stage 0 (Rust), `360.17 ms` con `veloc` nativo (`1.19x`) y `871.27 ms` con `veloc` en Wasmtime (`2.87x`); el runner aborta si se rompe el punto fijo. Benchmarks 1–5 re-medidos con `velo 0.7.0` en [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md).
+- Nueva suite de aceptación [`tests/integration/veloc_v0_7_release_acceptance.rs`](tests/integration/veloc_v0_7_release_acceptance.rs) (`AT-41a..d`): metadatos de lanzamiento, punto fijo de tres vías, `velo fmt --check` + `veloc check` con 0 errores sobre los 16 módulos `veloc/src/*.velo`, y coherencia de documentación bilingüe y registro. Las pruebas de lanzamientos anteriores ahora leen la versión de `CARGO_PKG_VERSION`.
+
 
 ### M33 — Compilador *Self-Hosting* `veloc` Etapa 3 (Parte 2: `extern "C"` FFI, Concurrencia Estructurada `TaskGroup<T>` y Paridad Completa) (`VELO-SPEC-036`)
 - Completó el compilador *self-hosting* de 16 módulos en 100% VELO puro [`veloc/`](veloc/velo.toml) añadiendo [`veloc/src/codegen_rt_task.velo`](veloc/src/codegen_rt_task.velo) y eliminando la última frontera `E0701`:
