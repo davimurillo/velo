@@ -101,7 +101,7 @@ impl PaymentStatus {
 - Selective, qualified, and aliased imports:
 
 ```velo
-import std::math { abs_dec, clamp_dec }
+import std::math { abs, clamp }
 import std::finance as fin
 import billing::pricing { gross_usd }
 ```

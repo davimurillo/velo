@@ -68,7 +68,7 @@ Escrito en VELO puro e importable mediante `import std::text { ... }`:
 - `pub fn is_blank(s: String) -> Bool`
 - `pub fn normalize_code(s: String) -> String`
 - `pub fn join(parts: &[String], sep: String) -> String`
-- `pub fn split_csv_line(line: String) -> Vec<String>`
+- `pub fn split_csv_line(line: String) -> Vec<String>` (comillas RFC 4180: un campo que empieza por `"` conserva comas y espacios, y `""` es una comilla; los demás campos se recortan)
 - `pub fn parse_decimal_csv(line: String) -> Result<Vec<Decimal>, Error>`
 
 ## 6. Primitivas Aditivas `VELO_ABI_V0_3` (`runtime/ffi`)

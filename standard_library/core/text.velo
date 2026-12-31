@@ -33,8 +33,60 @@ pub fn join(parts: &[String], sep: String) -> String {
     return out
 }
 
+fn csv_field(raw: Bytes, quoted: Bool) -> String {
+    // Fields are cut only at ASCII bytes, so the UTF-8 of each one stays valid
+    let text = String::from_utf8(raw).unwrap()
+    if quoted {
+        return text
+    }
+    return text.trim()
+}
+
+/// Splits one CSV line (RFC 4180 quoting). Unquoted fields are trimmed. In a field that starts
+/// with `"`, commas and spaces are literal and `""` is one quote. A missing closing quote extends
+/// the field to the end of the line.
 pub fn split_csv_line(line: String) -> Vec<String> {
-    return line.split(",").map(|field| field.trim())
+    if !line.contains("\"") {
+        return line.split(",").map(|field| field.trim())
+    }
+    let mut fields = Vec::<String>::new()
+    let bytes = line.as_bytes()
+    let n = bytes.len()
+    let mut cur = Bytes::new()
+    let mut quoted = false
+    let mut inside = false
+    let mut blank = true
+    let mut i = 0
+    while i < n {
+        let c = bytes[i]
+        let is_space = c == 0x20u8 || (c >= 0x09u8 && c <= 0x0Du8)
+        if inside {
+            if c != 0x22u8 {
+                cur.push(c)
+            } else if i + 1 < n && bytes[i + 1] == 0x22u8 {
+                cur.push(c)
+                i = i + 1
+            } else {
+                inside = false
+            }
+        } else if c == 0x2Cu8 {
+            fields.push(csv_field(cur, quoted))
+            cur = Bytes::new()
+            quoted = false
+            blank = true
+        } else if c == 0x22u8 && blank {
+            cur = Bytes::new()
+            quoted = true
+            inside = true
+            blank = false
+        } else if !(quoted && is_space) {
+            cur.push(c)
+            blank = blank && is_space
+        }
+        i = i + 1
+    }
+    fields.push(csv_field(cur, quoted))
+    return fields
 }
 
 pub fn parse_decimal_csv(line: String) -> Result<Vec<Decimal>, Error> {

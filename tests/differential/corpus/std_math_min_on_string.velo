@@ -1,0 +1,6 @@
+import std::math { min }
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    print(min("a", "b"))
+    return Ok(())
+}

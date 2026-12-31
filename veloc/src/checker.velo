@@ -1414,6 +1414,10 @@ impl Checker {
             if sym == "split_exact" { self.register_sig(bind_name, ["Decimal", "Int64", "Int64"], "Result<Vec<Decimal>, DecimalError>", ""); return true }
             if sym == "split_installment" { self.register_sig(bind_name, ["Decimal", "Int64", "RoundingMode"], "Result<Decimal, DecimalError>", ""); return true }
         } else if mod_path == "std::math" {
+            // `__Number`: internal bound, the type must support ordering and negation
+            if sym == "abs" { self.register_sig(bind_name + "", ["T"], "T", ""); self.fn_tparams.insert(bind_name, "<T: __Number>"); return true }
+            if sym == "min" || sym == "max" { self.register_sig(bind_name + "", ["T", "T"], "T", ""); self.fn_tparams.insert(bind_name, "<T: __Number>"); return true }
+            if sym == "clamp" { self.register_sig(bind_name + "", ["T", "T", "T"], "T", ""); self.fn_tparams.insert(bind_name, "<T: __Number>"); return true }
             if sym == "abs_i64" { self.register_sig(bind_name, ["Int64"], "Int64", ""); return true }
             if sym == "min_i64" || sym == "max_i64" { self.register_sig(bind_name, ["Int64", "Int64"], "Int64", ""); return true }
             if sym == "clamp_i64" { self.register_sig(bind_name, ["Int64", "Int64", "Int64"], "Int64", ""); return true }
@@ -2007,6 +2011,18 @@ impl Checker {
         return "<unknown>"
     }
 
+    /// `true` for a type parameter of the function being checked.
+    fn is_active_tparam(&self, ty: String) -> Bool {
+        let mut i = 0
+        while i < self.active_tp_names.len() {
+            if self.active_tp_names[i] == ty {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
     fn check_generic_fn_call(
     &mut self,
     sig_idx: Int64,
@@ -2110,7 +2126,12 @@ impl Checker {
             let reqs = split_trait_bounds(tp_bounds[ti])
             let mut ri = 0
             while ri < reqs.len() {
-                if !self.satisfies_trait(bvals[ti], reqs[ri], 0) {
+                if reqs[ri] == "__Number" {
+                    let nt = bvals[ti] + ""
+                    if !is_poison(nt + "") && !is_int_type(nt + "") && !is_decimal_type(nt + "") && !is_float_type(nt + "") && !self.is_active_tparam(nt + "") {
+                        self.err_at("E0301", "`" + fn_key + "` cannot be applied to `" + nt + "`", line, col)
+                    }
+                } else if !self.satisfies_trait(bvals[ti], reqs[ri], 0) {
                     self.err_at(
                     "E0323",
                     "type `" + bvals[ti] + "` does not satisfy trait bound `" + reqs[ri] + "` required by `" + fn_key + "`",
@@ -2310,7 +2331,7 @@ impl Checker {
                 if inner_id >= 0 && self.unsuf_exprs.contains(inner_id) {
                     let _ = self.unsuf_exprs.insert(eid)
                 }
-                if !is_poison(it + "") && !is_int_type(it + "") && !is_decimal_type(it + "") && !is_float_type(it + "") {
+                if !is_poison(it + "") && !is_int_type(it + "") && !is_decimal_type(it + "") && !is_float_type(it + "") && !self.is_active_tparam(it + "") {
                     self.err_at("E0301", "cannot apply unary `-` to `" + it + "`", line, col)
                 }
                 return it

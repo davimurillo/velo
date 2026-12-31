@@ -19,7 +19,12 @@
 - Nuevas `compute_tax_scaled` y `apply_discount_scaled`, que permiten elegir los decimales (0 para JPY, 3 para KWD).
 - **Cambio de comportamiento:** `compute_tax` y `apply_discount` redondean primero `amount` a la escala, así que `net + tax == gross` sin decimales de más. Los impuestos negativos, los descuentos fuera de `0..=1` y las cuotas negativas devuelven ahora `Err`.
 
+### `std::math` Genérico y CSV con Comillas
+- `abs`, `min`, `max` y `clamp` sirven para cualquier tipo numérico. `abs_i64`, `min_dec` y los demás nombres con tipo siguen funcionando.
+- `split_csv_line` y `parse_decimal_csv` entienden comillas: `a,"b,c",d` tiene 3 campos, no 4.
+
 ### Corregido
+- `veloc` confundía funciones genéricas con el mismo nombre en módulos distintos y podía llamar a la equivocada sin avisar. Ahora cada módulo resuelve primero la suya.
 - `DecimalError::<Variante>` se compilaba con el código `0`; ahora lleva su código real (`InvalidFormat` es `5`). Las variantes desconocidas de `DecimalError` se rechazan con `E0201`, y `veloc` rechaza también las de `RoundingMode`.
 - Los bucles `Decimal` largos en WASM podían agotar la memoria y abortar (por ejemplo, una contabilidad de 30 millones de iteraciones). Ahora usan memoria constante mientras los intermedios quepan en `±(2^62 − 1)` unidades de su escala.
 

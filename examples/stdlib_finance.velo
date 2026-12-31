@@ -1,11 +1,11 @@
 // VELO v0.2 Reference Example — Standard Library (`std::math`, `std::finance`) & Imports (M9)
 
-import std::math { abs_dec, clamp_dec }
+import std::math { abs, clamp }
 import std::finance as fin
 
 fn main() -> Result<Unit, Error> effects [io.stdout] {
-    let raw_price = abs_dec(-100.00)
-    let bounded = clamp_dec(raw_price, 10.00, 500.00)
+    let raw_price = abs(-100.00)
+    let bounded = clamp(raw_price, 10.00, 500.00)
     assert(bounded == 100.00)
 
     let excl = fin::compute_tax(bounded, 0.18, fin::TaxMode::Exclusive, RoundingMode::HALF_EVEN).unwrap()

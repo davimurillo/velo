@@ -19,7 +19,12 @@
 - New `compute_tax_scaled` and `apply_discount_scaled` choose the number of decimals (0 for JPY, 3 for KWD).
 - **Behavior change:** `compute_tax` and `apply_discount` round `amount` to the scale first, so `net + tax == gross` has no extra decimals. Negative tax rates, discounts outside `0..=1` and negative installment counts now return `Err`.
 
+### Generic `std::math` and Quoted CSV
+- `abs`, `min`, `max` and `clamp` work with any numeric type. `abs_i64`, `min_dec` and the other typed names still work.
+- `split_csv_line` and `parse_decimal_csv` understand quotes: `a,"b,c",d` has 3 fields, not 4.
+
 ### Fixed
+- `veloc` mixed up generic functions with the same name in different modules, and could silently call the wrong one. Each module now resolves its own first.
 - `DecimalError::<Variant>` compiled to status `0`; it now carries its real code (`InvalidFormat` is `5`). Unknown variants of `DecimalError` are rejected with `E0201`, and `veloc` also rejects unknown `RoundingMode` variants.
 - Long `Decimal` loops in WASM could exhaust memory and abort (for example, a 30-million-iteration ledger). They now run in constant memory while intermediates fit in `±(2^62 − 1)` units of their scale.
 

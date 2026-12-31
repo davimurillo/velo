@@ -161,6 +161,10 @@ name = "std_finance_acceptance"
 path = "precision/std_finance_acceptance.rs"
 
 [[test]]
+name = "std_math_text_acceptance"
+path = "semantics/std_math_text_acceptance.rs"
+
+[[test]]
 name = "wasm_unboxed_decimal_acceptance"
 path = "precision/wasm_unboxed_decimal_acceptance.rs"
 

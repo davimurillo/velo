@@ -1,64 +1,81 @@
 // VELO Standard Library — `std::math` (VELO-SPEC-012)
 // Pure deterministic integer and exact base-10 Decimal math utilities.
 
+// The generic functions accept any type that supports the operators they use (`Int64`, `Decimal`,
+// fixed-width integers). The `_i64` / `_dec` names remain for existing programs and delegate to them.
+
+/// Absolute value. Traps with `Overflow` on the minimum value of a fixed-width integer.
+pub fn abs<T>(x: T) -> T {
+    let negated = - x
+    if x < negated {
+        return negated
+    }
+    return x
+}
+
+/// Smaller of two values (`b` if they are equal).
+pub fn min<T>(a: T, b: T) -> T {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+/// Larger of two values (`b` if they are equal).
+pub fn max<T>(a: T, b: T) -> T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+/// `x` limited to the range `lo..=hi`.
+pub fn clamp<T>(x: T, lo: T, hi: T) -> T {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+/// Same as `abs`; kept for existing programs.
 pub fn abs_i64(x: Int64) -> Int64 {
-    if x < 0 {
-        return - x
-    }
-    return x
+    return abs(x)
 }
 
+/// Same as `min`; kept for existing programs.
 pub fn min_i64(a: Int64, b: Int64) -> Int64 {
-    if a < b {
-        return a
-    }
-    return b
+    return min(a, b)
 }
 
+/// Same as `max`; kept for existing programs.
 pub fn max_i64(a: Int64, b: Int64) -> Int64 {
-    if a > b {
-        return a
-    }
-    return b
+    return max(a, b)
 }
 
+/// Same as `clamp`; kept for existing programs.
 pub fn clamp_i64(x: Int64, lo: Int64, hi: Int64) -> Int64 {
-    if x < lo {
-        return lo
-    }
-    if x > hi {
-        return hi
-    }
-    return x
+    return clamp(x, lo, hi)
 }
 
+/// Same as `abs`; kept for existing programs.
 pub fn abs_dec(x: Decimal) -> Decimal {
-    if x < 0.0 {
-        return - x
-    }
-    return x
+    return abs(x)
 }
 
+/// Same as `min`; kept for existing programs.
 pub fn min_dec(a: Decimal, b: Decimal) -> Decimal {
-    if a < b {
-        return a
-    }
-    return b
+    return min(a, b)
 }
 
+/// Same as `max`; kept for existing programs.
 pub fn max_dec(a: Decimal, b: Decimal) -> Decimal {
-    if a > b {
-        return a
-    }
-    return b
+    return max(a, b)
 }
 
+/// Same as `clamp`; kept for existing programs.
 pub fn clamp_dec(x: Decimal, lo: Decimal, hi: Decimal) -> Decimal {
-    if x < lo {
-        return lo
-    }
-    if x > hi {
-        return hi
-    }
-    return x
+    return clamp(x, lo, hi)
 }
