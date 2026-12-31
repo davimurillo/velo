@@ -48,6 +48,33 @@ fn main() -> Result<Unit, DecimalError> effects [io.stdout] {
 
 ---
 
+## ¿Qué tan rápido es VELO? (Mediciones reales)
+
+VELO compila a código nativo con LLVM y, en las tareas para las que fue diseñado (dinero exacto, redondeo bancario y criptografía), **iguala o supera a C y Rust**. Además hace comprobaciones que esas referencias no hacen.
+
+Las cifras son la mediana de 11 ejecuciones del programa completo, arranque incluido, en un Mac con Apple Silicon. Se miden con la rama de desarrollo `v0.8.0-dev`. Todas las implementaciones se ejecutan intercaladas y cada una debe producir **exactamente la misma salida**; si no, la medición se aborta.
+
+| Qué se mide | VELO | Rust | C | Otros |
+|---|---:|---:|---:|---|
+| Contabilidad con decimales exactos (50.000 operaciones) | **2,90 ms** 🥇 | 3,22 ms | 3,81 ms | Python `decimal`: 27,6 ms · Node.js: 117 ms |
+| Reparto en cuotas con redondeo bancario `HALF_EVEN` (20.000 cuotas) | **2,96 ms** 🥇 | 3,46 ms | 3,68 ms | Python: 26,4 ms · Node.js: 84 ms |
+| Redondeo bancario a gran escala (2.000.000 cuotas) | **7,75 ms** 🥇 | 10,75 ms | 8,62 ms | — |
+| Criptografía poscuántica completa (ML-KEM-768 + ChaCha20-Poly1305 + ML-DSA-65) | **5,94 ms** | — | 6,28 ms (OpenSSL) | — |
+| Bucle de enteros (20 millones de iteraciones) | **80,9 ms** | 80,3 ms | 82,7 ms | Bun: 679 ms · Python: 1.584 ms · Node.js: 2.914 ms |
+
+**Lo que hay detrás de estas cifras:**
+
+- **Exacto y rápido a la vez.** Rust y C usan aquí enteros de escala fija programados a mano para el caso concreto, sin comprobar desbordamientos. VELO usa su tipo `Decimal` general de 38 dígitos: detecta el desbordamiento y no pierde precisión en ningún caso, y aun así es más rápido.
+- **El compilador hace el trabajo difícil.** Deduce la escala de cada decimal y genera código entero especializado. Si un valor se acerca al límite, cambia en mitad de la ejecución a la ruta exacta, sin cambiar el resultado.
+- **Criptografía poscuántica escrita 100% en VELO**, sin ensamblador ni librerías de C, a la par con OpenSSL, que sí usa rutinas en ensamblador. Ambas producen el mismo checksum, así que el resultado está verificado contra OpenSSL.
+- **De 9 a 40 veces más rápido que Python y Node.js** en cálculos financieros exactos, y de 8 a 36 veces más rápido que Bun, Python y Node.js en bucles enteros.
+- **Programas nativos diminutos:** un `hello world` pesa `~33 KB`, como en C, y arranca igual de rápido.
+- **Un compilador que se compila a sí mismo** (`veloc`, escrito en VELO) en `~0,35 s`, al mismo ritmo que el compilador de arranque escrito en Rust.
+
+Donde VELO aún no gana: en la contabilidad a gran escala (5 millones de operaciones), C tarda 3,5 ms, Rust 6,1 ms y VELO 7,7 ms. Ahí C y Rust conocen la escala al compilar, y su compilador reduce casi todo el bucle. Todos los detalles, incluidas las versiones WebAssembly, están en [`benchmarks/RESULTS.es.md`](benchmarks/RESULTS.es.md) y se pueden reproducir con `python3 benchmarks/run_benchmarks.py`.
+
+---
+
 ## Cómo Instalar VELO (Paso a Paso)
 
 Solo necesitas tres herramientas estándar en **macOS** o **Linux**:

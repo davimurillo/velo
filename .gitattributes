@@ -1,0 +1,13 @@
+# GitHub language statistics (Linguist).
+#
+# The repository's language bar should reflect the compiler and runtime only. Benchmark reference
+# implementations in other languages (C, Rust, Python, JavaScript), the benchmark/corpus tooling
+# and the interop/web examples are excluded from the statistics; they stay in the repository.
+#
+# `.velo` sources (the self-hosted `veloc`, the standard library, examples and the differential
+# corpus) are not listed: Linguist only reports languages it knows, and VELO is not one of them.
+
+benchmarks/** linguist-vendored
+examples/interop/*.c linguist-documentation
+examples/web/** linguist-documentation
+tests/differential/generate_corpus.py linguist-vendored

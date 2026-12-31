@@ -48,6 +48,33 @@ fn main() -> Result<Unit, DecimalError> effects [io.stdout] {
 
 ---
 
+## How Fast Is VELO? (Real Measurements)
+
+VELO compiles to native code through LLVM. On the work it was designed for (exact money, banker's rounding and cryptography), it **matches or beats C and Rust**, while doing checks those references skip.
+
+Figures are the median of 11 runs of the whole program, start-up included, on an Apple Silicon Mac, measured with the `v0.8.0-dev` development branch. All implementations run interleaved, and each must produce **exactly the same output**, or the run is aborted.
+
+| What is measured | VELO | Rust | C | Others |
+|---|---:|---:|---:|---|
+| Exact-decimal ledger (50,000 transactions) | **2.90 ms** 🥇 | 3.22 ms | 3.81 ms | Python `decimal`: 27.6 ms · Node.js: 117 ms |
+| Installment split with banker's rounding `HALF_EVEN` (20,000 installments) | **2.96 ms** 🥇 | 3.46 ms | 3.68 ms | Python: 26.4 ms · Node.js: 84 ms |
+| Banker's rounding at scale (2,000,000 installments) | **7.75 ms** 🥇 | 10.75 ms | 8.62 ms | — |
+| Full post-quantum cryptography (ML-KEM-768 + ChaCha20-Poly1305 + ML-DSA-65) | **5.94 ms** | — | 6.28 ms (OpenSSL) | — |
+| Integer loop (20 million iterations) | **80.9 ms** | 80.3 ms | 82.7 ms | Bun: 679 ms · Python: 1,584 ms · Node.js: 2,914 ms |
+
+**What is behind these numbers:**
+
+- **Exact and fast at once.** Here Rust and C use hand-written fixed-scale integers tailored to the case, with no overflow checks. VELO uses its general 38-digit `Decimal`, which detects overflow and never loses precision, and is still faster.
+- **The compiler does the hard work.** It infers each decimal's scale and generates specialized integer code. When a value nears the limit, it switches mid-run to the exact path without changing the result.
+- **Post-quantum cryptography written 100% in VELO**, with no assembly or C libraries, on par with OpenSSL, which does use assembly routines. Both produce the same checksum, so the result is verified against OpenSSL.
+- **9 to 40 times faster than Python and Node.js** on exact financial math, and 8 to 36 times faster than Bun, Python and Node.js on integer loops.
+- **Tiny native programs:** a `hello world` is `~33 KB`, like C, and starts just as fast.
+- **A compiler that compiles itself** (`veloc`, written in VELO) in `~0.35 s`, the same pace as the Rust bootstrap compiler.
+
+Where VELO does not win yet: on the large-scale ledger (5 million operations), C takes 3.5 ms, Rust 6.1 ms and VELO 7.7 ms. There C and Rust know the scale at compile time, and their compiler folds most of the loop away. Full details, including the WebAssembly builds, are in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) and can be reproduced with `python3 benchmarks/run_benchmarks.py`.
+
+---
+
 ## How to Install VELO (Step-by-Step)
 
 You only need three standard tools on **macOS** or **Linux**:

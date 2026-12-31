@@ -4,7 +4,8 @@ Reproducible benchmark runner for VELO (v0.7.0 baseline, v0.8.0-dev) vs C, Rust,
 plus optional auto-detection for Blood (anomalyco/blood) and Rattle (anthropics/rattle).
 
 Measures:
-- Wall-clock execution time (1 warmup + 5 timed runs: median, min, max in ms)
+- Wall-clock execution time (1 warmup + 11 timed runs: median, min, max in ms). The rows of one
+  table run interleaved, round by round, so background load affects every implementation alike.
 - Exact output verification across every language (fails fast on any mismatch)
 - VELO compile time and generated .wasm / native binary size
 """
@@ -116,32 +117,38 @@ def run_cmd(cmd, capture=True):
 
 
 def bench_command(label, cmd, expected_output):
-    # Warmup + exactness check
+    """Describes one measured row; `run_interleaved` (called by `print_table`) executes it."""
+    return {"label": label, "cmd": cmd, "expected": expected_output}
+
+
+def _timed_run(row):
+    t0 = time.perf_counter()
+    out = run_cmd(row["cmd"])
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    if out != row["expected"]:
+        raise AssertionError(
+            f"[{row['label']}] OUTPUT MISMATCH: got {out!r}, expected {row['expected']!r}"
+        )
+    return dt_ms
+
+
+def run_interleaved(rows):
+    """Warmup + exactness check for every row, then `RUNS` rounds that time each row once per
+    round. Interleaving spreads background load evenly across the compared implementations."""
+    pending = [r for r in rows if "median_ms" not in r]
     for _ in range(WARMUP):
-        out = run_cmd(cmd)
-        if out != expected_output:
-            raise AssertionError(
-                f"[{label}] OUTPUT MISMATCH: got {out!r}, expected {expected_output!r}"
-            )
-
-    samples_ms = []
+        for r in pending:
+            _timed_run(r)
+    for r in pending:
+        r["samples"] = []
     for _ in range(RUNS):
-        t0 = time.perf_counter()
-        out = run_cmd(cmd)
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        if out != expected_output:
-            raise AssertionError(
-                f"[{label}] OUTPUT MISMATCH: got {out!r}, expected {expected_output!r}"
-            )
-        samples_ms.append(dt_ms)
-
-    return {
-        "label": label,
-        "median_ms": statistics.median(samples_ms),
-        "min_ms": min(samples_ms),
-        "max_ms": max(samples_ms),
-        "samples": samples_ms,
-    }
+        for r in pending:
+            r["samples"].append(_timed_run(r))
+    for r in pending:
+        r["median_ms"] = statistics.median(r["samples"])
+        r["min_ms"] = min(r["samples"])
+        r["max_ms"] = max(r["samples"])
+    return rows
 
 
 def compile_velo(src: Path, dst: Path):
@@ -161,6 +168,7 @@ def compile_velo_native(src: Path, dst: Path):
 
 
 def print_table(title, rows):
+    run_interleaved(rows)
     print(f"\n### {title}")
     print(f"| Implementación | Mediana (ms) | Mín (ms) | Máx (ms) | Relativo al más rápido |")
     print(f"|---|---:|---:|---:|---:|")
@@ -224,7 +232,7 @@ def main():
     # Measure bare Wasmtime startup overhead on hello.velo
     hello_wasm = OUT_DIR / "hello.wasm"
     compile_velo(ROOT / "examples/hello.velo", hello_wasm)
-    wasm_startup = bench_command("Wasmtime startup (hello.wasm)", [WASMTIME, "run", str(hello_wasm)], "Hello from VELO")
+    wasm_startup = run_interleaved([bench_command("Wasmtime startup (hello.wasm)", [WASMTIME, "run", str(hello_wasm)], "Hello from VELO")])[0]
     print(f"  wasmtime startup overhead (median): {wasm_startup['median_ms']:.2f} ms")
 
     # Optional toolchains: Blood (`anomalyco/blood`) and Rattle (`anthropics/rattle`)

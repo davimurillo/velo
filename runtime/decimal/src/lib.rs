@@ -330,14 +330,16 @@ impl Decimal {
 
     /// Exact addition without silent precision loss.
     pub fn checked_add(self, rhs: Self) -> Result<Self, DecimalError> {
-        let (a, b, scale) = align_exact(self, rhs)?;
-        let sum = a.checked_add(b);
-        if let Some(m) = sum
+        if let Some((a, b, scale)) = align_fast(self, rhs)
+            && let Some(m) = a.checked_add(b)
             && m.unsigned_abs() <= MAX_MANTISSA_U128
         {
             return Ok(Self { mantissa: m, scale });
         }
-        // Fallback: use BigU512 exact signed add and attempt lossless trailing-zero reduction
+        // Exact BigU512 path: align at the larger scale without intermediate overflow, add, and
+        // trim trailing zeros of the *result* only if it exceeds 38 digits. Operands are never
+        // normalized first, so the result keeps `max(scale_a, scale_b)` whenever it fits (same
+        // as the WASM runtime's `dec_add_sub`).
         signed_add_big(self, rhs, false)
     }
 
@@ -907,37 +909,19 @@ fn pow10(n: usize) -> Result<u128, DecimalError> {
     POW10_U128.get(n).copied().ok_or(DecimalError::InvalidScale)
 }
 
-fn align_exact(a: Decimal, b: Decimal) -> Result<(i128, i128, u8), DecimalError> {
+/// `i128` alignment at the larger scale, or `None` when an aligned mantissa would exceed
+/// 38 digits (the caller then takes the exact BigU512 path).
+fn align_fast(a: Decimal, b: Decimal) -> Option<(i128, i128, u8)> {
     if a.scale == b.scale {
-        return Ok((a.mantissa, b.mantissa, a.scale));
+        return Some((a.mantissa, b.mantissa, a.scale));
     }
     if a.scale < b.scale {
         let diff = (b.scale - a.scale) as usize;
-        if let Some(scaled) = a.mantissa.checked_mul(pow10(diff)? as i128)
-            && scaled.unsigned_abs() <= MAX_MANTISSA_U128
-        {
-            return Ok((scaled, b.mantissa, b.scale));
-        }
-        let na = a.normalize();
-        let nb = b.normalize();
-        if na.scale <= nb.scale {
-            let d = (nb.scale - na.scale) as usize;
-            let scaled = na
-                .mantissa
-                .checked_mul(pow10(d)? as i128)
-                .ok_or(DecimalError::Overflow)?;
-            Ok((scaled, nb.mantissa, nb.scale))
-        } else {
-            let d = (na.scale - nb.scale) as usize;
-            let scaled = nb
-                .mantissa
-                .checked_mul(pow10(d)? as i128)
-                .ok_or(DecimalError::Overflow)?;
-            Ok((na.mantissa, scaled, na.scale))
-        }
+        let scaled = a.mantissa.checked_mul(pow10(diff).ok()? as i128)?;
+        (scaled.unsigned_abs() <= MAX_MANTISSA_U128).then_some((scaled, b.mantissa, b.scale))
     } else {
-        let (sb, sa, s) = align_exact(b, a)?;
-        Ok((sa, sb, s))
+        let (sb, sa, s) = align_fast(b, a)?;
+        Some((sa, sb, s))
     }
 }
 
@@ -1246,6 +1230,18 @@ mod tests {
         let expected = Decimal::parse_str("0.3").unwrap();
         assert_eq!(c, expected);
         assert_eq!(c.to_string(), "0.3");
+    }
+
+    #[test]
+    fn add_alignment_overflow_keeps_larger_scale_like_wasm() {
+        // Aligning `10^35 (scale 2)` to scale 3 exceeds 38 digits; the exact path must trim
+        // trailing zeros of the result only, keeping scale 2 (WASM `dec_add_sub` parity).
+        let a = Decimal::parse_str("100000000000000000000000000000000000.00").unwrap();
+        let b = Decimal::parse_str("1.000").unwrap();
+        let c = a.checked_add(b).unwrap();
+        assert_eq!(c.to_string(), "100000000000000000000000000000000001.00");
+        let d = a.checked_sub(b).unwrap();
+        assert_eq!(d.to_string(), "99999999999999999999999999999999999.000");
     }
 
     #[test]
