@@ -71,6 +71,8 @@ Aun especializadas, las operaciones sobre `%VeloDec` llevan en cada paso comprob
   Cualquier otra instrucción consume valores empaquetados: antes de ella se empaqueta `%VeloDec` a partir de la mantisa, solo para los valores que menciona. Lo mismo vale para `return`.
 - **Desoptimización.** Si una comprobación falla, se guarda el punto de fallo y se salta al bloque compartido `deopt`. Este empaqueta todos los valores y locales desempaquetados en sus ranuras habituales y continúa en la **copia genérica** (`gbb*`, el código de siempre) justo antes de la operación que falló. Esa operación se vuelve a ejecutar con el motor exacto: normaliza, desborda y hace *trap* igual que antes. La ejecución ya no vuelve a la copia especializada.
 
+**Paridad del motor nativo con WASM (suma y resta).** Se detectó al verificar el desempaquetado: si alinear un operando a la escala mayor superaba los 38 dígitos, `checked_add` de `runtime/decimal` normalizaba **ambos** operandos antes de sumar. El resultado podía perder escala sin necesidad (`10^35` en escala 2 más `1.000` daba `…001` en nativo y `…001.00` en WASM). Ahora se alinea en `i128` sin normalizar y, si no cabe, la ruta exacta en 512 bits suma y solo recorta ceros finales **del resultado**, igual que `dec_add_sub` del runtime WASM. La comprobación con 203 programas aleatorios da salida idéntica en nativo y WASM, y hay un test de regresión en `velo-rt-decimal`.
+
 Verificación:
 - 600 programas aleatorios mezclan escalas, negativos, magnitudes hasta `10^37` y por encima de `2^63`, bucles, comparaciones e impresiones. En 360 se desempaqueta alguna función y 189 terminan en *trap*.
 - Esos 600, los 21 ejemplos y los programas de casos límite producen salida y código de salida idénticos al compilador anterior.
