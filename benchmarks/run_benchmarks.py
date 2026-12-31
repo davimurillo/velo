@@ -63,6 +63,25 @@ BLOOD = find_optional_tool("blood", [HOME / ".blood/bin/blood"])
 RATTLE = find_optional_tool("rattle", ["/usr/local/bin/rattle"])
 PYTHON = sys.executable
 
+
+def find_openssl_prefix():
+    """OpenSSL >= 3.5 prefix with a static libcrypto (ML-KEM / ML-DSA), for the Benchmark 4 C reference."""
+    cands = [os.environ.get("OPENSSL_PREFIX", "")]
+    cands += [f"/opt/homebrew/opt/openssl@3.{v}" for v in range(9, 4, -1)]
+    cands += ["/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3", "/usr/local", "/usr"]
+    for c in cands:
+        if not c:
+            continue
+        pre = Path(c)
+        hdr = pre / "include/openssl/core_names.h"
+        lib = next((l for l in (pre / "lib/libcrypto.a", pre / "lib64/libcrypto.a") if l.exists()), None)
+        if lib and hdr.exists() and "OSSL_PKEY_PARAM_ML_KEM_SEED" in hdr.read_text(errors="ignore"):
+            return pre, lib
+    return None
+
+
+OPENSSL = find_openssl_prefix()
+
 WARMUP = 1
 RUNS = 11
 VER = "v0.8.0-dev"
@@ -350,6 +369,16 @@ def main():
         bench_command(f"VELO {VER} Puro (LLVM Nativo --target native)", [str(pqc_native)], expected_pqc),
         bench_command(f"VELO {VER} Puro (WASM/WASI + Wasmtime)", [WASMTIME, "run", str(pqc_wasm)], expected_pqc),
     ]
+    # C reference (VELO-SPEC-039): same deterministic suite on OpenSSL >= 3.5, statically linked.
+    if OPENSSL:
+        ossl_pre, ossl_lib = OPENSSL
+        pqc_c_bin = OUT_DIR / "pqc_openssl_c"
+        run_cmd([CLANG, "-O3", str(BENCH_DIR / "pqc_suite/bench_openssl.c"), "-I", str(ossl_pre / "include"),
+                 str(ossl_lib), "-o", str(pqc_c_bin)])
+        ossl_ver = run_cmd([str(ossl_pre / "bin/openssl"), "version"]).split()[1] if (ossl_pre / "bin/openssl").exists() else "3.5+"
+        b4_rows.append(bench_command(f"C (-O3, OpenSSL {ossl_ver} libcrypto estática)", [str(pqc_c_bin)], expected_pqc))
+    else:
+        print("[Benchmark 4] C reference skipped: no OpenSSL >= 3.5 with static libcrypto (set OPENSSL_PREFIX)")
     print_table("Benchmark 4 — Suite Poscuántica en VELO Puro (ML-KEM-768 + AEAD 1KB + ML-DSA-65)", b4_rows)
 
     # -------------------------------------------------------------------------
