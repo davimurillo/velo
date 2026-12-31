@@ -1,0 +1,4 @@
+
+fn main() -> Unit {
+    let m = HashMap::<String, Int64>::new()
+    m.insert(

@@ -1,0 +1,6 @@
+
+fn bad_box_ref() -> &Int64 {
+    let b = Box::new(99)
+    return b.as_ref()
+}
+fn main() -> Unit {}

@@ -1,0 +1,5 @@
+
+#[repr(C)]
+struct Generic<T> { x: T }
+
+fn main() -> Unit {}

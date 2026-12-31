@@ -1,0 +1,24 @@
+/// Exact financial invoice total.
+struct Invoice {
+    amount: Decimal,
+}
+
+enum Status {
+    Pending,
+    Paid(Decimal),
+}
+
+/// Computes taxed total with banker's rounding.
+fn compute_total(base: Decimal) -> Decimal effects [io.stdout] {
+    let rate = 0.18
+    let total = base + base * rate
+    print(total)
+    return total
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let inv = Invoice { amount: 100.00 }
+    let res = compute_total(inv.amount)
+    print(res)
+    return Ok(())
+}

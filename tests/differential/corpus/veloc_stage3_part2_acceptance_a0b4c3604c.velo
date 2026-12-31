@@ -1,0 +1,23 @@
+fn main() -> Unit effects [io.stdout, concurrency.task] {
+    let mut g = TaskGroup::<Int64>::collect_all()
+    g.spawn(|tok| {
+        if tok.is_cancelled() {
+            return Err(Error::task_cancelled())
+        }
+        return Err(Error::task_failed())
+    })
+    g.spawn(|tok| {
+        if tok.is_cancelled() {
+            return Err(Error::task_cancelled())
+        }
+        return Ok(42)
+    })
+    assert(g.len() == 2)
+    g.cancel()
+    let rep = g.run()
+    assert(rep.policy_name() == "collect_all")
+    assert(rep.cancelled_count() == 2)
+    assert(rep.primary_error().unwrap() == Error::task_cancelled())
+    assert(Error::task_cancelled() != Error::task_failed())
+    print(rep.cancelled_count())
+}

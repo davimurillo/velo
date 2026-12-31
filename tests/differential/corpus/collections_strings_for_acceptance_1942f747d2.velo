@@ -1,0 +1,4 @@
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Dynamic String concatenation, len, is_empty, contains
+    let a = 

@@ -214,10 +214,10 @@ fn at_41c_veloc_sources_fmt_and_self_check_all_modules() {
         .filter(|p| p.extension().is_some_and(|x| x == "velo"))
         .collect();
     modules.sort();
-    assert_eq!(
-        modules.len(),
-        16,
-        "expected 16 veloc modules, found {modules:?}"
+    // v0.7.0 shipped 16 modules; later milestones may add more (M35 adds `ownership.velo`).
+    assert!(
+        modules.len() >= 16,
+        "expected at least 16 veloc modules, found {modules:?}"
     );
 
     for m in &modules {

@@ -1,0 +1,1 @@
+fn main() -> Unit { let t = (1, 2); let bad = t.2 }

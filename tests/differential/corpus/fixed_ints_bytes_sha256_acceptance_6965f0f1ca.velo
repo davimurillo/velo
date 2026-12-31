@@ -1,0 +1,5 @@
+fn main() -> Unit {
+    let a: UInt32 = 10
+    let z: UInt32 = 0
+    let _c = a / z
+}

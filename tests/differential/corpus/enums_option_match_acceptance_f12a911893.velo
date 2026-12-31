@@ -1,0 +1,82 @@
+
+struct Pair {
+    a: Int64,
+    b: Decimal,
+}
+
+fn maybe_pair(flag: Bool) -> Option<Pair> {
+    if flag {
+        return Some(Pair { a: 9, b: 2.50 })
+    }
+    return None
+}
+
+fn classify_int(n: Int64) -> String {
+    return match n {
+        -1 => "NEG_ONE",
+        0 => "ZERO",
+        42 => "ANSWER",
+        _ => "OTHER",
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Option<Struct> + match + unwrap_or
+    let some_p = maybe_pair(true)
+    let none_p = maybe_pair(false)
+    assert(some_p.is_some())
+    assert(none_p.is_none())
+
+    let v1 = match some_p {
+        Some(p) => p.b,
+        None => 0.0,
+    }
+    let v2 = match none_p {
+        Some(p) => p.b,
+        None => 9.99,
+    }
+    assert(v1 == 2.50)
+    assert(v2 == 9.99)
+    let def_p = none_p.unwrap_or(Pair { a: 5, b: 1.25 })
+    assert(def_p.a == 5)
+    assert(def_p.b == 1.25)
+
+    // 2. Result match (Ok & Err)
+    let ok_val = match 1.0.div_exact(4.0) {
+        Ok(q) => q,
+        Err(_) => 0.0,
+    }
+    let err_val = match 1.0.div_exact(3.0) {
+        Ok(q) => q,
+        Err(_) => 99.0,
+    }
+    assert(ok_val == 0.25)
+    assert(err_val == 99.0)
+
+    // 3. String exact equality (`==` / `!=`) and String/Int/Bool match
+    let c1 = classify_int(-1)
+    let c2 = classify_int(42)
+    let c3 = classify_int(100)
+    assert(c1 == "NEG_ONE")
+    assert(c2 != "ZERO")
+    assert(c3 == "OTHER")
+
+    let rate = match c2 {
+        "ANSWER" => 100,
+        _ => 0,
+    }
+    let b_code = match true {
+        true => 1,
+        false => 0,
+    }
+    assert(rate == 100)
+    assert(b_code == 1)
+
+    print(v1)
+    print(v2)
+    print(ok_val)
+    print(err_val)
+    print(c1)
+    print(rate)
+    return Ok(())
+}

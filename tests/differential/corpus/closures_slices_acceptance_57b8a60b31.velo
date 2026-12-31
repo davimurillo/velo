@@ -1,0 +1,9 @@
+
+fn loud(x: Int64) -> Int64 effects [io.stdout] {
+    print(x)
+    return x
+}
+fn main() -> Unit effects [io.stdout] {
+    let f: fn(Int64) -> Int64 = loud
+    let _v = f(5)
+}

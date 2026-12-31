@@ -1,0 +1,71 @@
+
+struct Entry {
+    id: Int64,
+    amount: Decimal,
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Int64 vector literal + mutation + pop + safe get
+    let mut nums = [10, 20, 30]
+    assert(nums.len() == 3)
+    assert(!nums.is_empty())
+    nums[1] = 25
+    nums.push(40)
+    assert(nums.len() == 4)
+    assert(nums[0] == 10)
+    assert(nums[1] == 25)
+    assert(nums[3] == 40)
+
+    let popped = nums.pop()
+    assert(popped.unwrap() == 40)
+    assert(nums.len() == 3)
+    assert(nums.get(2).unwrap() == 30)
+    assert(nums.get(3).is_none())
+    assert(nums.get(-1).is_none())
+
+    // 2. Geometric growth (> initial capacity 4) with Struct elements and range `for`
+    let mut entries: Vec<Entry> = Vec::<Entry>::new()
+    assert(entries.is_empty())
+    for i in 1..12 {
+        if i == 5 {
+            continue
+        }
+        if i == 10 {
+            break
+        }
+        entries.push(Entry {
+            id: i,
+            amount: Decimal::from_i64(i) * 1.25,
+        })
+    }
+    // i in {1, 2, 3, 4, 6, 7, 8, 9} => 8 entries, sum(i) = 40, sum(amount) = 50.00
+    assert(entries.len() == 8)
+    entries[0] = Entry { id: 100, amount: 10.00 }
+    assert(entries[0].id == 100)
+    assert(entries[0].amount == 10.00)
+
+    // Pop an aggregate struct element (i=9, amount=11.25)
+    let last_entry = entries.pop().unwrap()
+    assert(last_entry.id == 9)
+    assert(last_entry.amount == 11.25)
+
+    // Iterate over remaining 7 entries by reference
+    let mut sum_amount = 0.00
+    for e in &entries {
+        sum_amount = sum_amount + e.amount
+    }
+    // Original 50.00 - 1.25 + 10.00 - 11.25 = 47.50
+    assert(sum_amount == 47.50)
+
+    // Pop until empty returns None
+    let mut empty_v: Vec<Int64> = []
+    assert(empty_v.pop().is_none())
+    empty_v.push(7)
+    assert(empty_v.pop().unwrap() == 7)
+    assert(empty_v.pop().is_none())
+
+    print(entries.len())
+    print(sum_amount)
+    print(last_entry.amount)
+    return Ok(())
+}

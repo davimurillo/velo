@@ -1,0 +1,4 @@
+fn zero_id<T>(x: Int64) -> Int64 { return x }
+fn main() -> Unit {
+    let _ = zero_id(1)
+}

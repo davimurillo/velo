@@ -1,0 +1,11 @@
+
+struct Order { label: String, amount: Decimal }
+impl Order {
+    fn finish(self) -> Decimal { return self.amount }
+}
+fn main() -> Unit effects [io.stdout] {
+    let o = Order { label: "INV-1", amount: 50.0 }
+    let a = o.finish()
+    print(a)
+    print(o.amount)
+}

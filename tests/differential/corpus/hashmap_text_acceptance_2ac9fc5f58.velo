@@ -1,0 +1,7 @@
+
+fn consume(m: HashMap<String, Int64>) -> Int64 { return m.len() }
+fn main() -> Unit {
+    let m = HashMap::<String, Int64>::new()
+    let _n = consume(m)
+    let _n2 = m.len()
+}

@@ -1,0 +1,10 @@
+
+trait Summary {
+    fn a(&self) -> Int64
+    fn b(&self) -> Int64
+}
+struct Doc { x: Int64 }
+impl Summary for Doc {
+    fn a(&self) -> Int64 { return self.x }
+}
+fn main() -> Unit {}

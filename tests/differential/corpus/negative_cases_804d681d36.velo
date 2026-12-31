@@ -1,0 +1,7 @@
+
+fn main() -> Unit {
+    let a: Decimal<39, 2> = 1.0
+    let b: Decimal<4, 5> = 1.0
+    let c: Decimal<5, 2> = 1234.56
+    let d = 1.0 / 3.0
+}

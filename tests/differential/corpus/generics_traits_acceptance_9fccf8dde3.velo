@@ -1,0 +1,46 @@
+
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<A, B> Pair<A, B> {
+    fn new(first: A, second: B) -> Self {
+        return Self { first, second }
+    }
+}
+
+struct Holder<T> {
+    item: T,
+}
+
+enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
+
+impl<L, R> Either<L, R> {
+    fn is_left(&self) -> Bool {
+        return match self {
+            Either::Left(_) => true,
+            Either::Right(_) => false,
+        }
+    }
+}
+
+fn identity<T>(x: T) -> T {
+    return x
+}
+
+fn swap_pair<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+    return Pair::<B, A> {
+        first: p.second,
+        second: p.first,
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Generic function inference & turbofish across Int64, Decimal, String
+    let a = identity(10)
+    let b = identity::<Decimal>(0.1) + identity(0.2)
+    let s = identity(

@@ -1,0 +1,31 @@
+ + body
+    }
+}
+
+fn make_nested_adder(a: Int64) -> fn(Int64) -> fn(Int64) -> Int64 {
+    return |b: Int64| -> fn(Int64) -> Int64 {
+        return |c: Int64| -> Int64 {
+            return a + b + c
+        }
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Named function passed as first-class `fn` value and stored in variable
+    let f_named: fn(Int64) -> Int64 = double_int
+    assert(f_named(21) == 42)
+    assert(apply_i64(double_int, 15) == 30)
+
+    // 2. Zero-parameter closure (`|| ...`) and non-capturing expression closure
+    let answer = || 42
+    assert(answer() == 42)
+    assert(apply_i64(|n| n + 7, 10) == 17)
+
+    // 3. Returning capturing closures over Decimal and String (called multiple times!)
+    let with_tax = make_markup(0.18)
+    let p1 = with_tax(100.00)
+    let p2 = with_tax(50.00)
+    assert(p1 == 118.0000)
+    assert(p2 == 59.0000)
+
+    let tagger = make_tagger(

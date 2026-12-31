@@ -1,0 +1,5 @@
+fn main() -> Unit {
+    let a = Money::<USD>::new(10.00)
+    let b = Money::<EUR>::new(10.00)
+    let bad = a + b
+}

@@ -1,0 +1,5 @@
+
+fn write_reg() -> Unit effects [hw.mmio] {}
+fn main() -> Unit effects [hw.mmio] {
+    write_reg()
+}

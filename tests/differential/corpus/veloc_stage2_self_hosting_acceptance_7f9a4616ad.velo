@@ -1,0 +1,27 @@
+pub struct Point {
+    pub x: Int64,
+    pub y: Int64,
+}
+
+impl Point {
+    pub fn sum(&self) -> Int64 {
+        return self.x + self.y
+    }
+
+    pub fn shift(&mut self, dx: Int64, dy: Int64) -> Unit {
+        self.x = self.x + dx
+        self.y = self.y + dy
+    }
+}
+
+pub enum Op {
+    Lit(Int64),
+    Add(Int64, Int64),
+}
+
+pub fn eval_op(op: Op) -> Int64 {
+    match op {
+        Op::Lit(v) => { return v },
+        Op::Add(a, b) => { return a + b },
+    }
+}

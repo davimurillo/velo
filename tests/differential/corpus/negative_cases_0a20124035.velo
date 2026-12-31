@@ -1,0 +1,8 @@
+
+fn add(a: Int64, b: Int64) -> Int64 {
+    return a + b
+}
+fn main() -> Unit {
+    let x = add(1)
+    let y = ghost
+}

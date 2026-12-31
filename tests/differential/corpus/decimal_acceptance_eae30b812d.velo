@@ -1,0 +1,16 @@
+
+fn add_dyn(x: Decimal, y: Decimal) -> Decimal {
+    return x + y
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let a = 0.1
+    let b = 0.2
+    let c = a + b
+    assert(c == 0.3)
+
+    let dyn_res = add_dyn(a, b)
+    assert(dyn_res == 0.3)
+    print(dyn_res)
+    return Ok(())
+}

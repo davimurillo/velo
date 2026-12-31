@@ -1,0 +1,5 @@
+fn main() -> Unit {
+    let mut v: Vec<Int64> = [1, 2, 3]
+    let mut s = v.as_mut_slice()
+    s[3] = 99
+}

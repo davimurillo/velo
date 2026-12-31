@@ -1,0 +1,3 @@
+fn main() -> Unit {
+    let bad = 10.00 / 2.00
+}

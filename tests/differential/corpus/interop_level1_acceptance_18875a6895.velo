@@ -1,0 +1,20 @@
+
+extern "C" {
+    fn host_bonus_cents(base: Int64) -> Int64
+}
+
+pub extern "C" fn calc_total_cents(net_cents: Int64) -> Int64 effects [ffi.unsafe] {
+    let bonus = host_bonus_cents(net_cents)
+    let total = net_cents + bonus
+    // Verify VELO exact 128-bit base-10 decimal invariant inside WASM
+    let dec_net = Decimal::from_i64(net_cents).div_exact(100.0).unwrap()
+    let dec_bonus = Decimal::from_i64(bonus).div_exact(100.0).unwrap()
+    let dec_total = Decimal::from_i64(total).div_exact(100.0).unwrap()
+    assert(dec_net + dec_bonus == dec_total)
+    return total
+}
+
+pub extern "C" fn log_cents(cents: Int64) -> Unit effects [io.stdout] {
+    let d = Decimal::from_i64(cents).div_exact(100.0).unwrap()
+    print(d)
+}

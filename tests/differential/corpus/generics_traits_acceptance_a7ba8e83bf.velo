@@ -1,0 +1,6 @@
+
+trait Tag { fn id(&self) -> Int64 }
+struct Item { k: Int64 }
+impl Tag for Item { fn id(&self) -> Int64 { return self.k } }
+impl Tag for Item { fn id(&self) -> Int64 { return self.k } }
+fn main() -> Unit {}

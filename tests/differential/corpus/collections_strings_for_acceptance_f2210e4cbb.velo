@@ -1,0 +1,10 @@
+
+fn consume(v: Vec<Int64>) -> Int64 {
+    return v.len()
+}
+fn main() -> Unit {
+    let xs = [1, 2, 3]
+    let n = consume(xs)
+    assert(n == 3)
+    let _again = xs.len()
+}

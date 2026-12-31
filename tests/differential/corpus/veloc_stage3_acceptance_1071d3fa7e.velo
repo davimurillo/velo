@@ -1,0 +1,10 @@
+fn main() -> Unit effects [sys.unsafe] {
+    let mut nums = [10, 20]
+    let cp: *const Int64 = nums.as_ptr()
+    let mp: *mut Int64 = nums.as_mut_ptr()
+    let _ = cp.read()
+    unsafe {
+        cp.write(99)
+    }
+    let _ = mp.is_null()
+}

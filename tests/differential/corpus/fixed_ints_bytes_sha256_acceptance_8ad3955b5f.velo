@@ -1,0 +1,16 @@
+
+fn main() -> Unit {
+    let a: UInt8 = 10
+    let b: UInt32 = 20
+    let _mix = a + b
+    let _lossy = UInt8::from_u32(b)
+    let _oob: UInt8 = 256
+    let _neg_u = -a
+    let d = 1.5
+    let _bit_dec = d & 1.0
+    let f = 1.5f64
+    let _bit_f64 = ~f
+    let _bad_shift = b << 2i64
+    UInt8::try_from_u32(b)
+    String::from_utf8(Bytes::new())
+}

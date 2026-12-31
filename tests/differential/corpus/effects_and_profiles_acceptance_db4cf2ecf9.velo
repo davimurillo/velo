@@ -1,0 +1,7 @@
+
+fn helper() -> Unit effects [io.stdout] {
+    print("ok")
+}
+fn main() -> Unit effects [io] {
+    helper()
+}

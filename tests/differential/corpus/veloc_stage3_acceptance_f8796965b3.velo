@@ -1,0 +1,4 @@
+trait T { fn f(&self, x: Int64) -> Decimal }
+struct S { a: Int64 }
+impl T for S { fn f(&self) -> Int64 { return self.a } }
+fn main() -> Unit {}

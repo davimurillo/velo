@@ -1,0 +1,8 @@
+
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    assert(MAGIC + 8 == 50)
+    assert(BYTE_TAG == 127u8)
+    assert(100.00 * TAX_RATE == 18.0000)
+    assert(ENABLED)
+    assert(LABEL == 

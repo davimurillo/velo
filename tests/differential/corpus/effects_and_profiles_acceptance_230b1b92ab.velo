@@ -1,0 +1,10 @@
+
+fn leaf() -> Unit effects [io.stdout] {
+    print("leaf")
+}
+fn mid() -> Unit {
+    leaf()
+}
+fn main() -> Unit {
+    mid()
+}

@@ -1,0 +1,7 @@
+
+fn main() -> Unit {
+    let mut b = Box::new(10)
+    let r = b.as_ref()
+    b.set(20)
+    let _use = *r
+}

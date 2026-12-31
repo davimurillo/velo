@@ -1,0 +1,99 @@
+
+enum Expr {
+    Lit(Decimal),
+    Neg(Box<Expr>),
+    Add(Box<Expr>, Box<Expr>),
+    Mul(Box<Expr>, Box<Expr>),
+}
+
+fn eval(e: &Expr) -> Decimal {
+    match e {
+        Expr::Lit(v) => v,
+        Expr::Neg(inner) => -eval(inner.as_ref()),
+        Expr::Add(lhs, rhs) => eval(lhs.as_ref()) + eval(rhs.as_ref()),
+        Expr::Mul(lhs, rhs) => eval(lhs.as_ref()) * eval(rhs.as_ref()),
+    }
+}
+
+struct Node {
+    val: Int64,
+    next: Option<Box<Node>>,
+}
+
+fn sum_list(node: &Node) -> Int64 {
+    let rest = match &node.next {
+        Some(nb) => sum_list(nb.as_ref()),
+        None => 0,
+    }
+    return node.val + rest
+}
+
+struct Accumulator {
+    count: Int64,
+    total: Decimal,
+}
+
+impl Accumulator {
+    fn record(&mut self, amount: Decimal) -> Unit {
+        self.count = self.count + 1
+        self.total = self.total + amount
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // Primitive & Decimal Box with `*b`, `.set()`, `.as_ref()`, `.into_inner()`
+    let mut bi = Box::<Int64>::new(10)
+    assert(*bi == 10)
+    bi.set(25)
+    assert(*bi == 25)
+    assert(*bi.as_ref() == 25)
+    let raw_i = bi.into_inner()
+    assert(raw_i == 25)
+
+    let bd = Box::new(0.1)
+    let bd2 = Box::new(0.2)
+    assert(*bd + *bd2 == 0.3)
+
+    // Mutable struct in Box via `.as_mut()` and `.set()`
+    let mut acc = Box::new(Accumulator { count: 0, total: 0.0 })
+    acc.as_mut().record(0.1)
+    acc.as_mut().record(0.2)
+    assert(acc.as_ref().count == 2)
+    assert(acc.as_ref().total == 0.3)
+    acc.set(Accumulator { count: 1, total: 9.99 })
+    let final_acc = acc.into_inner()
+    assert(final_acc.count == 1)
+    assert(final_acc.total == 9.99)
+
+    // Recursive AST evaluated TWICE through `&Expr` without consuming it
+    let tree = Expr::Mul(
+        Box::new(Expr::Add(
+            Box::new(Expr::Lit(0.1)),
+            Box::new(Expr::Lit(0.2)),
+        )),
+        Box::new(Expr::Neg(Box::new(Expr::Lit(4.0)))),
+    )
+    let first = eval(&tree)
+    let second = eval(&tree)
+    assert(first == -1.2)
+    assert(second == -1.2)
+
+    // Recursive linked list `Option<Box<Node>>`
+    let head = Node {
+        val: 3,
+        next: Some(Box::new(Node {
+            val: 7,
+            next: Some(Box::new(Node {
+                val: 11,
+                next: None,
+            })),
+        })),
+    }
+    assert(sum_list(&head) == 21)
+
+    print(raw_i)
+    print(final_acc.total)
+    print(first)
+    print(sum_list(&head))
+    return Ok(())
+}

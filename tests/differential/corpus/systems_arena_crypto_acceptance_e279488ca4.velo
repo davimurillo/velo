@@ -1,0 +1,6 @@
+
+fn bad_arena_slice() -> Result<&mut [UInt8], Error> {
+    let mut a = Arena::new(64)?
+    return a.alloc_bytes(16, 8)
+}
+fn main() -> Unit {}

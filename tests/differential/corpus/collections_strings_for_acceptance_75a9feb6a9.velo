@@ -1,0 +1,5 @@
+
+fn main() -> Unit {
+    let xs = [10, 20]
+    let _boom = xs[-1]
+}

@@ -1,0 +1,4 @@
+
+fn main() -> Unit {
+    Decimal::parse("12.34")
+}

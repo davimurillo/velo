@@ -1,0 +1,6 @@
+
+fn main() -> Result<Unit, Error> effects [io.stdout, concurrency.task] {
+    // 1. `collect_all` executes all tasks and preserves secondary task errors
+    let mut g = TaskGroup::<Decimal>::collect_all()
+    g.spawn(|_tok| {
+        let v = Decimal::parse(

@@ -1,0 +1,8 @@
+
+fn compute() -> Result<Int64, Error> {
+    return Ok(7)
+}
+fn main() -> Unit {
+    compute()
+    let _ = compute()
+}

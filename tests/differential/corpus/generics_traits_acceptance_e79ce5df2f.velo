@@ -1,0 +1,8 @@
+
+enum Either<L, R> { Left(L), Right(R) }
+fn main() -> Unit {
+    let e: Either<Int64, Decimal> = Either::<Int64, Decimal>::Left(1)
+    let _x = match e {
+        Either::Left(n) => n,
+    }
+}

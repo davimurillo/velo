@@ -1,0 +1,37 @@
+
+fn read_str(s: &String) -> Unit effects [io.stdout] {
+    print(s)
+}
+
+fn read_mut(x: &mut Int64) -> Unit effects [io.stdout] {
+    print(x)
+}
+
+fn pass_through(s: &String) -> &String {
+    return s
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // Multiple simultaneous immutable borrows
+    let msg = "shared-ok"
+    let r1 = &msg
+    let r2 = &msg
+    read_str(pass_through(r1))
+    read_str(r2)
+
+    // Non-overlapping sequential mutable borrows (NLL)
+    let mut counter = 10
+    let m1 = &mut counter
+    read_mut(m1)
+    counter = 20
+    let m2 = &mut counter
+    read_mut(m2)
+
+    // Re-initialization after move of `let mut String` restores ownership
+    let mut label = "first"
+    print(label)
+    label = "second"
+    print(&label)
+
+    return Ok(())
+}

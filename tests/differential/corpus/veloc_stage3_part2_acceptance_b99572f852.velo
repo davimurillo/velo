@@ -1,0 +1,6 @@
+extern "C" {
+    fn c_inc(x: Int64) -> Int64
+}
+fn main() -> Unit {
+    unsafe { let _ = c_inc(1) }
+}

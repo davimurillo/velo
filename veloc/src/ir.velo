@@ -605,6 +605,17 @@ fn op_to_cmp(op: String) -> Int64 {
     return -1
 }
 
+/// Reference kind of a declared type: `&mut T` -> 2, `&T` -> 1, owned -> 0 (VELO-SPEC-038).
+pub fn ref_kind_of_type(t: String) -> Int64 {
+    if t.starts_with("&mut") {
+        return 2
+    }
+    if t.starts_with("&") {
+        return 1
+    }
+    return 0
+}
+
 /// Complete typed SSA/CFG VELO IR module (VELO-SPEC-005, M30–M31).
 pub struct IrModule {
     pub ir_major: Int64,
@@ -703,6 +714,18 @@ pub struct IrModule {
 
     // Call & aggregate arg ValueIds
     pub call_args: Vec<Int64>,
+
+    // Ownership side tables (VELO-SPEC-038, M35). Ignored by codegen: emitted WASM is unchanged.
+    // `local_names`/`local_ref_kinds` are indexed by LocalId; `inst_*` by ValueId.
+    // Ref kinds: 0 = owned value, 1 = `&T`, 2 = `&mut T`.
+    // Own kinds: 0 = compiler-internal read, 1 = user value read (move),
+    //            2 = user shared borrow, 3 = user mutable borrow.
+    pub local_names: Vec<String>,
+    pub local_ref_kinds: Vec<Int64>,
+    pub param_ref_kinds: Vec<Int64>,
+    pub inst_own_kinds: Vec<Int64>,
+    pub inst_lines: Vec<Int64>,
+    pub inst_cols: Vec<Int64>,
 }
 
 impl IrModule {
@@ -780,6 +803,12 @@ impl IrModule {
             inst_rhs: Vec::<Int64>::new(),
             inst_extra: Vec::<Int64>::new(),
             call_args: Vec::<Int64>::new(),
+            local_names: Vec::<String>::new(),
+            local_ref_kinds: Vec::<Int64>::new(),
+            param_ref_kinds: Vec::<Int64>::new(),
+            inst_own_kinds: Vec::<Int64>::new(),
+            inst_lines: Vec::<Int64>::new(),
+            inst_cols: Vec::<Int64>::new(),
         }
     }
 
@@ -909,6 +938,9 @@ impl IrModule {
         self.inst_lhs.push(lhs)
         self.inst_rhs.push(rhs)
         self.inst_extra.push(extra)
+        self.inst_own_kinds.push(0)
+        self.inst_lines.push(0)
+        self.inst_cols.push(0)
         return vid
     }
 
@@ -1369,6 +1401,11 @@ struct IrBuilder {
 
     pub loop_cond_bbs: Vec<Int64>,
     pub loop_exit_bbs: Vec<Int64>,
+
+    // Ownership context for the next `lower_expr` call (VELO-SPEC-038): 0 = value use (move),
+    // 2 = shared borrow, 3 = mutable borrow. Consumed (reset to 0) on entry to `lower_expr`.
+    pub own_ctx: Int64,
+    pub method_wrap_eid: Int64,
 }
 
 impl IrBuilder {
@@ -1459,6 +1496,8 @@ impl IrBuilder {
             scope_depth: 0,
             loop_cond_bbs: Vec::<Int64>::new(),
             loop_exit_bbs: Vec::<Int64>::new(),
+            own_ctx: 0,
+            method_wrap_eid: -1,
         }
     }
 
@@ -1489,6 +1528,8 @@ impl IrBuilder {
         let loc_id = self.mod_ir.local_types.len()
         self.mod_ir.local_types.push(ty)
         self.mod_ir.local_subs.push(sub_ty)
+        self.mod_ir.local_names.push(name + "")
+        self.mod_ir.local_ref_kinds.push(0)
         let f_id = self.cur_fn
         let sl = self.mod_ir.fn_local_counts.as_mut_slice()
         sl[f_id] = sl[f_id] + 1
@@ -1558,6 +1599,114 @@ impl IrBuilder {
     fn emit(&mut self, op: Int64, ty: Int64, sub_ty: Int64, lhs: Int64, rhs: Int64, extra: Int64) -> Int64 {
         let fid = self.cur_fn
         return self.mod_ir.emit_inst(fid, op, ty, sub_ty, lhs, rhs, extra)
+    }
+
+    fn set_local_ref_kind(&mut self, loc_id: Int64, kind: Int64) -> Unit {
+        let rs = self.mod_ir.local_ref_kinds.as_mut_slice()
+        rs[loc_id] = kind
+    }
+
+    /// Reference kind carried by an initializer: `&x` (1), `&mut x` (2), or a read of a local
+    /// that already holds a reference.
+    fn value_ref_kind(&self, cur_ast: &Ast, init_id: Int64, val: Int64) -> Int64 {
+        if init_id >= 0 && init_id < cur_ast.expr_kinds.len() && cur_ast.expr_kinds[init_id] == EXPR_UNARY {
+            let op = cur_ast.expr_ops[init_id]
+            if op == "&mut" {
+                return 2
+            }
+            if op == "&" {
+                return 1
+            }
+        }
+        if init_id >= 0 && init_id < cur_ast.expr_kinds.len() && cur_ast.expr_kinds[init_id] == EXPR_METHOD {
+            let mn = cur_ast.expr_texts[init_id]
+            if mn == "as_mut_slice" || mn == "as_mut" {
+                return 2
+            }
+        }
+        if val >= 0 && val < self.mod_ir.inst_ops.len() && self.mod_ir.inst_ops[val] == IR_OP_LOCAL_GET {
+            return self.mod_ir.local_ref_kinds[self.mod_ir.inst_lhs[val]]
+        }
+        return 0
+    }
+
+    /// Builtin collection/string methods that take their first argument by reference in
+    /// Stage 0 (`lower_borrowed_base`): `get`, `contains`, `contains_key`, `remove`,
+    /// `starts_with`, `ends_with`, `split`. User methods (lowered to `CALL`) keep move semantics.
+    fn borrow_builtin_method_args(&mut self, cur_ast: &Ast, eid: Int64, st: Int64, mv: Int64) -> Unit {
+        let mname = cur_ast.expr_texts[eid] + ""
+        let end = self.mod_ir.inst_ops.len()
+        // A user method is one whose result value is the `CALL` itself; builtins may emit
+        // internal runtime-helper calls that must not count.
+        let last_call = if mv >= st && mv < end && (self.mod_ir.inst_ops[mv] == IR_OP_CALL || self.mod_ir.inst_ops[mv] == IR_OP_CALL_INDIRECT) { mv } else { -1 }
+        if last_call >= 0 {
+            // User method: a by-value `self` receiver moves the receiver local.
+            if self.mod_ir.inst_ops[last_call] == IR_OP_CALL {
+                let target = self.mod_ir.inst_lhs[last_call]
+                let recv_id = cur_ast.expr_lhs[eid]
+                if target >= 0 && target < self.mod_ir.fn_p_starts.len() && self.mod_ir.fn_p_counts[target] > 0 && recv_id >= 0 && cur_ast.expr_kinds[recv_id] == EXPR_IDENT {
+                    let p0 = self.mod_ir.fn_p_starts[target]
+                    if p0 < self.mod_ir.param_ref_kinds.len() && self.mod_ir.param_ref_kinds[p0] == 0 {
+                        self.reclassify_read(st, end, cur_ast.expr_lines[recv_id], cur_ast.expr_cols[recv_id], 2, 1)
+                    }
+                }
+            }
+            return
+        }
+        if !(mname == "get" || mname == "contains" || mname == "contains_key" || mname == "remove" || mname == "starts_with" || mname == "ends_with" || mname == "split") {
+            return
+        }
+        let argc = cur_ast.expr_rhs[eid]
+        let arg_start = cur_ast.expr_extra[eid]
+        if argc < 1 {
+            return
+        }
+        let a0 = cur_ast.arg_exprs[arg_start]
+        if a0 < 0 || cur_ast.expr_kinds[a0] != EXPR_IDENT {
+            return
+        }
+        self.reclassify_read(st, end, cur_ast.expr_lines[a0], cur_ast.expr_cols[a0], 1, 2)
+    }
+
+    /// Changes the own kind of user reads at `(line, col)` emitted in `[st, end)` from `from` to `to`.
+    fn reclassify_read(&mut self, st: Int64, end: Int64, line: Int64, col: Int64, from: Int64, to: Int64) -> Unit {
+        let mut j = st
+        while j < end {
+            if self.mod_ir.inst_ops[j] == IR_OP_LOCAL_GET && self.mod_ir.inst_own_kinds[j] == from && self.mod_ir.inst_lines[j] == line && self.mod_ir.inst_cols[j] == col {
+                let ks = self.mod_ir.inst_own_kinds.as_mut_slice()
+                ks[j] = to
+            }
+            j = j + 1
+        }
+    }
+
+    /// Records a user-visible local read for the ownership checker (`ownership.velo`).
+    fn mark_user_read(&mut self, vid: Int64, kind: Int64, line: Int64, col: Int64) -> Unit {
+        let ks = self.mod_ir.inst_own_kinds.as_mut_slice()
+        ks[vid] = kind
+        let ls = self.mod_ir.inst_lines.as_mut_slice()
+        ls[vid] = line
+        let cs = self.mod_ir.inst_cols.as_mut_slice()
+        cs[vid] = col
+    }
+
+    /// Lowers `eid` in a borrowing position (`kind` 2 = `&`, 3 = `&mut`): a bare local read
+    /// there borrows instead of moving (mirrors Stage 0 `lower_borrowed_base`).
+    fn lower_expr_borrowed(
+    &mut self,
+    cur_ast: &Ast,
+    cur_mod: Int64,
+    deps: &[Ast],
+    root_ast: &Ast,
+    eid: Int64,
+    exp_ty: Int64,
+    exp_sub: Int64,
+    kind: Int64,
+    ) -> Int64 {
+        self.own_ctx = kind
+        let v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, eid, exp_ty, exp_sub)
+        self.own_ctx = 0
+        return v
     }
 
     fn emit_unit(&mut self) -> Int64 {
@@ -2263,6 +2412,7 @@ impl IrBuilder {
         while pi < p_tys.len() {
             self.mod_ir.param_types.push(p_tys[pi])
             self.mod_ir.param_subs.push(p_subs[pi])
+            self.mod_ir.param_ref_kinds.push(ref_kind_of_type(raw_p_tys[pi] + ""))
             pi = pi + 1
         }
         self.mod_ir.fn_names.push(ir_fn_name + "")
@@ -2640,11 +2790,13 @@ impl IrBuilder {
                 }
                 let mut p_tys = Vec::<Int64>::new()
                 let mut p_subs = Vec::<Int64>::new()
+                let mut p_rks = Vec::<Int64>::new()
                 let np = cur_ast.param_item_ids.len()
                 let mut pi = 0
                 while pi < np {
                     if cur_ast.param_item_ids[pi] == i {
                         let p_raw_ty = cur_ast.param_types[pi]
+                        p_rks.push(ref_kind_of_type(p_raw_ty + ""))
                         let pp = self.parse_ty(p_raw_ty + "", deps, root_ast)
                         if pp.0 == IR_TY_INVALID {
                             self.err_unsupported("unsupported param type `" + p_raw_ty + "`", il, ic)
@@ -2660,6 +2812,7 @@ impl IrBuilder {
                 while pi < p_tys.len() {
                     self.mod_ir.param_types.push(p_tys[pi])
                     self.mod_ir.param_subs.push(p_subs[pi])
+                    self.mod_ir.param_ref_kinds.push(p_rks[pi])
                     pi = pi + 1
                 }
                 let extern_abi = if cur_ast.item_extra[i].starts_with("extern \"C\"") {
@@ -2861,10 +3014,12 @@ impl IrBuilder {
         let w_ps = self.mod_ir.param_types.len()
         self.mod_ir.param_types.push(IR_TY_I32)
         self.mod_ir.param_subs.push(0)
+        self.mod_ir.param_ref_kinds.push(0)
         pi = 0
         while pi < pc {
             self.mod_ir.param_types.push(p_tys[pi])
             self.mod_ir.param_subs.push(p_subs[pi])
+            self.mod_ir.param_ref_kinds.push(0)
             pi = pi + 1
         }
         self.mod_ir.fn_names.push(wname)
@@ -3447,7 +3602,10 @@ impl IrBuilder {
                 self.mod_ir.struct_f_names.push(cap_names[i] + "")
                 self.mod_ir.struct_f_tys.push(ct)
                 self.mod_ir.struct_f_subs.push(cs)
-                env_vals.push(self.emit(IR_OP_LOCAL_GET, ct, cs, loc_id, 0, 0))
+                // Capturing a non-Copy local moves it into the closure environment (Stage 0 `MakeClosure`).
+                let cap_v = self.emit(IR_OP_LOCAL_GET, ct, cs, loc_id, 0, 0)
+                self.mark_user_read(cap_v, 1, cur_ast.expr_lines[eid], cur_ast.expr_cols[eid])
+                env_vals.push(cap_v)
                 i = i + 1
             }
             self.mod_ir.struct_f_starts.push(f_start)
@@ -3467,14 +3625,17 @@ impl IrBuilder {
         if env_sid >= 0 {
             self.mod_ir.param_types.push(IR_TY_STRUCT)
             self.mod_ir.param_subs.push(env_sid)
+            self.mod_ir.param_ref_kinds.push(0)
         } else {
             self.mod_ir.param_types.push(IR_TY_I32)
             self.mod_ir.param_subs.push(0)
+            self.mod_ir.param_ref_kinds.push(0)
         }
         i = 0
         while i < cp_cnt {
             self.mod_ir.param_types.push(cp_tys[i])
             self.mod_ir.param_subs.push(cp_subs[i])
+            self.mod_ir.param_ref_kinds.push(0)
             i = i + 1
         }
         self.mod_ir.fn_names.push("__closure_" + int_to_str(seq))
@@ -3662,6 +3823,9 @@ impl IrBuilder {
             let final_ty = if ann_pair.0 != IR_TY_INVALID { ann_pair.0 } else { vty }
             let final_sub = if ann_pair.0 != IR_TY_INVALID { ann_pair.1 } else { vsub }
             let loc_id = self.bind_local(vname, final_ty, final_sub)
+            let ann_rk = ref_kind_of_type(ann + "")
+            let rk = if ann_rk != 0 { ann_rk } else { self.value_ref_kind(cur_ast, init_id, val) }
+            self.set_local_ref_kind(loc_id, rk)
             let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, val, 0)
             return
         }
@@ -3687,7 +3851,7 @@ impl IrBuilder {
             if lhs_id >= 0 && cur_ast.expr_kinds[lhs_id] == EXPR_FIELD {
                 let recv_id = cur_ast.expr_lhs[lhs_id]
                 let fname = cur_ast.expr_texts[lhs_id]
-                let obj = self.lower_expr(cur_ast, cur_mod, deps, root_ast, recv_id, IR_TY_INVALID, 0)
+                let obj = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, recv_id, IR_TY_INVALID, 0, 3)
                 if self.mod_ir.inst_tys[obj] == IR_TY_STRUCT {
                     let fi = self.resolve_struct_field(self.mod_ir.inst_subs[obj], fname + "")
                     if fi.0 >= 0 {
@@ -3702,7 +3866,7 @@ impl IrBuilder {
             if lhs_id >= 0 && cur_ast.expr_kinds[lhs_id] == EXPR_INDEX {
                 let col_id = cur_ast.expr_lhs[lhs_id]
                 let idx_id = cur_ast.expr_rhs[lhs_id]
-                let cv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, col_id, IR_TY_INVALID, 0)
+                let cv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, col_id, IR_TY_INVALID, 0, 3)
                 let cty = self.mod_ir.inst_tys[cv]
                 let csub = self.mod_ir.inst_subs[cv]
                 let ety = if csub >= 0 && csub < self.mod_ir.td_p0.len() { self.mod_ir.td_p0[csub] } else { IR_TY_I64 }
@@ -3828,7 +3992,7 @@ impl IrBuilder {
             }
 
             // `for item in collection` (Vec<T>, &[T], &mut [T], HashSet<T>)
-            let mut col_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, iter_id, IR_TY_INVALID, 0)
+            let mut col_v = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, iter_id, IR_TY_INVALID, 0, 2)
             let mut col_ty = self.mod_ir.inst_tys[col_v]
             let mut col_sub = self.mod_ir.inst_subs[col_v]
             if col_ty == IR_TY_SET {
@@ -3939,6 +4103,19 @@ impl IrBuilder {
         let k = cur_ast.expr_kinds[eid]
         let line = cur_ast.expr_lines[eid]
         let col = cur_ast.expr_cols[eid]
+        let own_ctx = self.own_ctx
+        self.own_ctx = 0
+
+        if k == EXPR_METHOD && self.method_wrap_eid != eid {
+            // Lower the call, then re-classify borrowed builtin-method arguments (VELO-SPEC-038).
+            let st = self.mod_ir.inst_ops.len()
+            let prev = self.method_wrap_eid
+            self.method_wrap_eid = eid
+            let mv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, eid, exp_ty, exp_sub)
+            self.method_wrap_eid = prev
+            self.borrow_builtin_method_args(cur_ast, eid, st, mv)
+            return mv
+        }
 
         if k == EXPR_BOOL {
             let b = if cur_ast.expr_texts[eid] == "true" { 1 } else { 0 }
@@ -3985,7 +4162,10 @@ impl IrBuilder {
             if loc_id >= 0 {
                 let lty = self.mod_ir.local_types[loc_id]
                 let lsub = self.mod_ir.local_subs[loc_id]
-                return self.emit(IR_OP_LOCAL_GET, lty, lsub, loc_id, 0, 0)
+                let gv = self.emit(IR_OP_LOCAL_GET, lty, lsub, loc_id, 0, 0)
+                let rk = if own_ctx == 0 { 1 } else { own_ctx }
+                self.mark_user_read(gv, rk, line, col)
+                return gv
             }
             if name == "None" {
                 let os = if exp_ty == IR_TY_OPTION { exp_sub } else { self.mod_ir.add_td(IR_TY_I64, 0, 0, 0) }
@@ -4130,8 +4310,13 @@ impl IrBuilder {
             let base_id = cur_ast.expr_lhs[eid]
             let idx_p = parse_int_64(cur_ast.expr_texts[eid])
             let eidx = if idx_p.0 { idx_p.1 } else { 0 }
-            let tv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0)
+            let tv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0, 2)
             let tid = self.mod_ir.inst_subs[tv]
+            if self.mod_ir.inst_tys[tv] != IR_TY_TUPLE || tid < 0 || tid >= self.mod_ir.tuple_counts.len() || eidx < 0 || eidx >= self.mod_ir.tuple_counts[tid] {
+                let tlen = if self.mod_ir.inst_tys[tv] == IR_TY_TUPLE && tid >= 0 && tid < self.mod_ir.tuple_counts.len() { self.mod_ir.tuple_counts[tid] } else { 0 }
+                self.diags.error("E0309", "tuple index `." + int_to_str(eidx) + "` out of bounds for tuple of length " + int_to_str(tlen), line, col, 0, 0)
+                return self.emit(IR_OP_CONST_UNIT, IR_TY_UNIT, IR_TY_UNIT, 0, 0, 0)
+            }
             let tst = self.mod_ir.tuple_starts[tid]
             let ety = self.mod_ir.tuple_elem_tys[tst + eidx]
             let esub = self.mod_ir.tuple_elem_subs[tst + eidx]
@@ -4230,7 +4415,7 @@ impl IrBuilder {
         if k == EXPR_FIELD {
             let base_id = cur_ast.expr_lhs[eid]
             let fname = cur_ast.expr_texts[eid]
-            let mut bv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0)
+            let mut bv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0, 2)
             if self.mod_ir.inst_tys[bv] == IR_TY_BOX {
                 let bx_s = self.mod_ir.inst_subs[bv]
                 if bx_s >= 0 && bx_s < self.mod_ir.td_p0.len() {
@@ -4252,7 +4437,7 @@ impl IrBuilder {
         if k == EXPR_INDEX {
             let col_id = cur_ast.expr_lhs[eid]
             let idx_id = cur_ast.expr_rhs[eid]
-            let cv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, col_id, IR_TY_INVALID, 0)
+            let cv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, col_id, IR_TY_INVALID, 0, 2)
             let cty = self.mod_ir.inst_tys[cv]
             let csub = self.mod_ir.inst_subs[cv]
             let ety = if csub >= 0 && csub < self.mod_ir.td_p0.len() { self.mod_ir.td_p0[csub] } else { IR_TY_I64 }
@@ -4265,7 +4450,7 @@ impl IrBuilder {
         if k == EXPR_SLICE {
             let col_id = cur_ast.expr_lhs[eid]
             let rng_id = cur_ast.expr_rhs[eid]
-            let cv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, col_id, IR_TY_INVALID, 0)
+            let cv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, col_id, IR_TY_INVALID, 0, 2)
             let cty = self.mod_ir.inst_tys[cv]
             let csub = self.mod_ir.inst_subs[cv]
             let a_v = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.expr_lhs[rng_id], IR_TY_I64, 0)
@@ -4280,7 +4465,9 @@ impl IrBuilder {
         if k == EXPR_UNARY {
             let op = cur_ast.expr_ops[eid]
             let inn_id = cur_ast.expr_lhs[eid]
-            let iv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, inn_id, exp_ty, exp_sub)
+            // `&x` / `&mut x` borrow; `*x` reads through a Box/reference without moving it.
+            let u_ctx = if op == "&" || op == "*" { 2 } else if op == "&mut" { 3 } else { 0 }
+            let iv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, inn_id, exp_ty, exp_sub, u_ctx)
             let ity = self.mod_ir.inst_tys[iv]
             if op == "-" {
                 if is_dec_family(ity) {
@@ -4342,10 +4529,10 @@ impl IrBuilder {
 
             let cmp = op_to_cmp(op + "")
             let lhs_exp = if cmp >= 0 { IR_TY_INVALID } else { exp_ty }
-            let lv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, l_id, lhs_exp, 0)
+            let lv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, l_id, lhs_exp, 0, 2)
             let lty = self.mod_ir.inst_tys[lv]
             let r_exp = if op == "<<" || op == ">>" { IR_TY_U32 } else { lty }
-            let rv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, r_id, r_exp, 0)
+            let rv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, r_id, r_exp, 0, 2)
 
             if cmp >= 0 {
                 if is_dec_family(lty) {
@@ -4603,12 +4790,12 @@ impl IrBuilder {
                     return self.emit(IR_OP_DEC_FROM_I64, IR_TY_DEC, IR_TY_UNIT, v0, 0, 0)
                 }
                 if p == "Decimal::parse" && argc == 1 {
-                    let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_STR, 0)
+                    let v0 = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_STR, 0, 2)
                     let td = self.mod_ir.add_td(IR_TY_DEC, 0, IR_TY_ERR, 0)
                     return self.emit(IR_OP_DEC_PARSE, IR_TY_RESULT, td, v0, 0, 0)
                 }
                 if p == "Int64::parse" && argc == 1 {
-                    let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_STR, 0)
+                    let v0 = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_STR, 0, 2)
                     let td = self.mod_ir.add_td(IR_TY_I64, 0, IR_TY_ERR, 0)
                     return self.emit(IR_OP_I64_PARSE, IR_TY_RESULT, td, v0, 0, 0)
                 }
@@ -4802,7 +4989,8 @@ impl IrBuilder {
             let recv_id = cur_ast.expr_lhs[eid]
             let argc = cur_ast.expr_rhs[eid]
             let arg_start = cur_ast.expr_extra[eid]
-            let rv = self.lower_expr(cur_ast, cur_mod, deps, root_ast, recv_id, IR_TY_INVALID, 0)
+            // Receivers are borrowed (`&self` / `&mut self` / builtin methods), as in Stage 0.
+            let rv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, recv_id, IR_TY_INVALID, 0, 2)
             let rty = self.mod_ir.inst_tys[rv]
             let rsub = self.mod_ir.inst_subs[rv]
 
@@ -5876,6 +6064,7 @@ impl IrBuilder {
                 let psub = self.mod_ir.param_subs[self.mod_ir.fn_p_starts[f_id] + p_idx]
                 let pname = cur_ast.param_names[pi]
                 let loc_id = self.bind_local(pname, pty, psub)
+                self.set_local_ref_kind(loc_id, ref_kind_of_type(cur_ast.param_types[pi] + ""))
                 let pv = self.emit(IR_OP_PARAM, pty, psub, p_idx, 0, 0)
                 let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, pv, 0)
                 p_idx = p_idx + 1

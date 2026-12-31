@@ -1,0 +1,3 @@
+struct Wrap { e: Loop }
+enum Loop { Next(Wrap) }
+fn main() -> Unit {}

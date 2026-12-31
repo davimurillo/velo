@@ -1,0 +1,16 @@
+
+fn step(n: Int64) -> Int64 effects [io.stdout] {
+    print(n)
+    return n
+}
+
+fn combine(a: Int64, b: Int64, c: Int64) -> Int64 {
+    return a * 100 + b * 10 + c
+}
+
+fn main() -> Unit effects [io.stdout] {
+    let r1 = step(1) + step(2) * step(3)
+    assert(r1 == 7)
+    let r2 = combine(step(4), step(5), step(6))
+    assert(r2 == 456)
+}
