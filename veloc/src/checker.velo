@@ -284,25 +284,58 @@ fn is_valid_decimal_text(txt: String) -> Bool {
     if n == 0 {
         return false
     }
-    let mut sig_digits = 0
+    // Like Stage 0 `Decimal::parse_str`: leading zeros carry no precision and trailing
+    // fractional zeros are trimmed losslessly before the 38-digit limit applies.
+    let mut digits = 0
+    let mut lead = true
+    let mut frac_zeros = 0
     let mut seen_dot = false
+    let mut any_digit = false
     let mut i = 0
     while i < n {
         let b = raw[i]
         if b == 101u8 || b == 69u8 {
-            break
-        }
-        if b == 46u8 {
-            if seen_dot {
-                return false
+            frac_zeros = 0
+            i = n
+        } else {
+            if b == 46u8 {
+                if seen_dot {
+                    return false
+                }
+                seen_dot = true
+            } else if b >= 48u8 && b <= 57u8 {
+                any_digit = true
+                if !(lead && b == 48u8) {
+                    lead = false
+                    digits = digits + 1
+                    if seen_dot && b == 48u8 {
+                        frac_zeros = frac_zeros + 1
+                    } else {
+                        frac_zeros = 0
+                    }
+                }
             }
-            seen_dot = true
-        } else if b >= 48u8 && b <= 57u8 {
-            sig_digits = sig_digits + 1
+            i = i + 1
+        }
+    }
+    return any_digit && digits - frac_zeros <= 38
+}
+
+/// Full impl target (`impl:Target<A>;...` -> `Target<A>`), or `""` outside an impl.
+fn impl_target_text(extra: String) -> String {
+    if !extra.starts_with("impl:") {
+        return ""
+    }
+    let raw = extra.as_bytes()
+    let n = raw.len()
+    let mut i = 5
+    while i < n {
+        if raw[i] == 59u8 {
+            return sub_str(extra, 5, i)
         }
         i = i + 1
     }
-    return sig_digits > 0 && sig_digits <= 38
+    return sub_str(extra, 5, n)
 }
 
 fn extract_impl_owner(extra: String) -> String {
@@ -509,6 +542,111 @@ fn type_contains_ref(raw: String, depth: Int64) -> Bool {
     return false
 }
 
+/// Non-negative decimal integer, or `-1` when `raw` is not one.
+fn parse_small_int(raw: String) -> Int64 {
+    let b = trim_spaces(raw).as_bytes()
+    if b.len() == 0 || b.len() > 6 {
+        return -1
+    }
+    let mut v = 0
+    let mut i = 0
+    while i < b.len() {
+        if b[i] < 48u8 || b[i] > 57u8 {
+            return -1
+        }
+        v = v * 10 + (Int64::from_u8(b[i]) - 48)
+        i = i + 1
+    }
+    return v
+}
+
+/// `A + B` / `A+B` bound list -> `["A", "B"]`.
+fn split_plus_bounds(raw: String) -> Vec<String> {
+    let mut out = Vec::<String>::new()
+    let b = raw.as_bytes()
+    let mut start = 0
+    let mut i = 0
+    while i <= b.len() {
+        if i == b.len() || b[i] == 43u8 {
+            let part = trim_spaces(sub_str(raw + "", start, i))
+            if part != "" {
+                out.push(part)
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+/// Whether an unsuffixed decimal integer literal fits `ty` (Stage 0 `fits_i128`). Radix-prefixed
+/// literals are accepted here (conservative).
+fn int_lit_fits(raw: String, ty: String, negative: Bool) -> Bool {
+    let max_s = if ty == "UInt8" { "255" } else if ty == "UInt16" { "65535" } else if ty == "UInt32" { "4294967295" } else if ty == "UInt64" { "18446744073709551615" } else if ty == "Int8" { if negative { "128" } else { "127" } } else if ty == "Int16" { if negative { "32768" } else { "32767" } } else if ty == "Int32" { if negative { "2147483648" } else { "2147483647" } } else if ty == "Int64" { if negative { "9223372036854775808" } else { "9223372036854775807" } } else { "" }
+    if max_s == "" {
+        return true
+    }
+    let b = raw.as_bytes()
+    if b.len() >= 2 && b[0] == 48u8 && (b[1] == 120u8 || b[1] == 98u8 || b[1] == 111u8) {
+        return true
+    }
+    let mut digits = Vec::<UInt8>::new()
+    let mut i = 0
+    while i < b.len() {
+        if b[i] >= 48u8 && b[i] <= 57u8 {
+            if !(digits.len() == 0 && b[i] == 48u8) {
+                digits.push(b[i])
+            }
+        } else if b[i] != 95u8 {
+            return true
+        }
+        i = i + 1
+    }
+    let m = max_s.as_bytes()
+    if digits.len() != m.len() {
+        return digits.len() < m.len()
+    }
+    let mut j = 0
+    while j < m.len() {
+        if digits[j] != m[j] {
+            return digits[j] < m[j]
+        }
+        j = j + 1
+    }
+    return true
+}
+
+/// Whether a `Decimal` literal fits `Decimal<p, s>` exactly (Stage 0 `validate_fixed`).
+fn dec_lit_fits_fixed(raw: String, p: Int64, s: Int64) -> Bool {
+    let b = raw.as_bytes()
+    let mut int_digits = 0
+    let mut frac_digits = 0
+    let mut frac_zeros = 0
+    let mut seen_dot = false
+    let mut lead = true
+    let mut i = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 101u8 || c == 69u8 {
+            return true
+        }
+        if c == 46u8 {
+            seen_dot = true
+        } else if c >= 48u8 && c <= 57u8 {
+            if seen_dot {
+                frac_digits = frac_digits + 1
+                if c == 48u8 { frac_zeros = frac_zeros + 1 } else { frac_zeros = 0 }
+            } else if !(lead && c == 48u8) {
+                lead = false
+                int_digits = int_digits + 1
+            }
+        }
+        i = i + 1
+    }
+    let frac = frac_digits - frac_zeros
+    return frac <= s && int_digits + s <= p
+}
+
 /// Last `::` segment of a path (`Color::Red` -> `Red`, `Red` -> `Red`).
 fn last_path_segment(path: String) -> String {
     let b = path.as_bytes()
@@ -572,6 +710,10 @@ struct Checker {
     repr_c_structs: HashSet<String>,
     mut_self_methods: HashSet<String>,
     arm_tags: HashMap<Int64, String>,
+    // Default Deny effect diagnostics, emitted only when every other check passes (Stage 0
+    // runs `check_effects` after the semantic phase succeeds).
+    eff_diags: DiagBag,
+    neg_int_lits: HashSet<Int64>,
     const_types: HashMap<String, String>,
     imported_globals: HashMap<String, String>,
     imported_aliases: HashMap<String, String>,
@@ -641,6 +783,8 @@ impl Checker {
             repr_c_structs: HashSet::<String>::new(),
             mut_self_methods: HashSet::<String>::new(),
             arm_tags: HashMap::<Int64, String>::new(),
+            eff_diags: DiagBag::new(),
+            neg_int_lits: HashSet::<Int64>::new(),
             const_types: HashMap::<String, String>::new(),
             imported_globals: HashMap::<String, String>::new(),
             imported_aliases: HashMap::<String, String>::new(),
@@ -853,6 +997,17 @@ impl Checker {
                                 src_ast.item_lines[i],
                                 src_ast.item_cols[i],
                                 )
+                                // Stage 0 also merges the methods into `impl Target` and reports each clash.
+                                let mut dj = 0
+                                while dj < n {
+                                    if parents[dj] == i && src_ast.item_kinds[dj] == ITEM_FUNCTION {
+                                        let dup_m = src_ast.item_names[dj] + ""
+                                        let dl = src_ast.item_lines[dj]
+                                        let dc = src_ast.item_cols[dj]
+                                        self.err_at("E0202", "duplicate method `" + dup_m + "` in `impl " + target_base + "`", dl, dc)
+                                    }
+                                    dj = dj + 1
+                                }
                             }
                         } else {
                             let _ = self.concrete_trait_impls.insert(ck)
@@ -891,7 +1046,14 @@ impl Checker {
                         }
                         pi = pi + 1
                     }
-                    let ret_t = src_ast.item_ret_types[i]
+                    let raw_ret = src_ast.item_ret_types[i] + ""
+                    let impl_tgt = impl_target_text(src_ast.item_extra[i] + "")
+                    let ret_t = if impl_tgt != "" && !impl_tgt.contains("<") {
+                        let no_tp = Vec::<String>::new()
+                        norm_type(subst_type_expr(raw_ret, no_tp.as_slice(), no_tp.as_slice(), impl_tgt))
+                    } else {
+                        raw_ret
+                    }
                     let mut effs_s = src_ast.item_effects[i]
                     let extra_s = src_ast.item_extra[i] + ""
                     if extra_s.starts_with("extern \"") {
@@ -1004,7 +1166,7 @@ impl Checker {
                             }
                         }
                         let exp_ret = subst_type_expr(self.trait_m_rets[tmid], empty_tp.as_slice(), empty_tp.as_slice(), target_full + "")
-                        let impl_ret = norm_type(src_ast.item_ret_types[mi])
+                        let impl_ret = norm_type(subst_type_expr(src_ast.item_ret_types[mi], empty_tp.as_slice(), empty_tp.as_slice(), target_full + ""))
                         if !types_compatible(exp_ret + "", impl_ret + "") {
                             self.err_at(
                             "E0321",
@@ -1359,21 +1521,16 @@ impl Checker {
         if eff == "" {
             return
         }
-        if (eff == "sys.unsafe" || eff == "ffi.unsafe" || eff == "ffi" || eff == "hw" || eff.starts_with("hw.")) && self.lang_profile != "systems" {
-            let cur_prof = self.lang_profile + ""
-            self.err_at(
-            "E0502",
-            ctx + " uses `" + eff + "` which requires `--profile systems` (active profile: `" + cur_prof + "`)",
-            line,
-            col,
-            )
-        }
+        // Profile gating (`E0502`) applies to declared effects only, like Stage 0; an undeclared
+        // systems effect is already an `E0501` here.
         if !effect_subsumed(self.current_effs + "", eff + "") {
-            self.err_at(
+            self.eff_diags.error(
             "E0501",
             ctx + " requires effect `" + eff + "`, which is not declared in enclosing function `effects [...]`",
             line,
             col,
+            0,
+            0,
             )
         }
     }
@@ -1546,9 +1703,30 @@ impl Checker {
             let ann = norm_type(self.ast.stmt_type_ann[sid])
             let init_id = self.ast.stmt_lhs[sid]
             let is_mut = self.ast.stmt_rhs[sid] != 0
-            let has_ann = self.ast.stmt_type_ann[sid] != ""
+            let mut has_ann = self.ast.stmt_type_ann[sid] != ""
             if has_ann {
+                let errs_before = self.diags.error_count
                 self.check_type_text(ann + "", line, col, 0)
+                // An annotation Stage 0 cannot resolve gives the initializer no expected type.
+                if self.diags.error_count > errs_before {
+                    has_ann = false
+                }
+            }
+            if has_ann && init_id >= 0 && self.ast.expr_kinds[init_id] == EXPR_DEC && ann.starts_with("Decimal<") {
+                let dparts = type_args_of(ann + "")
+                if dparts.len() == 2 {
+                    let dp = parse_small_int(dparts[0] + "")
+                    let ds = parse_small_int(dparts[1] + "")
+                    let draw = self.ast.expr_texts[init_id] + ""
+                    if dp >= 1 && dp <= 38 && ds >= 0 && ds <= dp && !dec_lit_fits_fixed(draw + "", dp, ds) {
+                        let dl = self.ast.expr_lines[init_id]
+                        let dc = self.ast.expr_cols[init_id]
+                        self.err_at("E0308", "decimal literal `" + draw + "` does not fit exactly in `" + ann + "` without precision loss", dl, dc)
+                    }
+                }
+            }
+            if !has_ann && init_id >= 0 {
+                self.check_inferable_init(init_id)
             }
             let expected = if has_ann { ann + "" } else { "" }
             let init_ty = self.check_expr(init_id, expected + "")
@@ -1994,10 +2172,19 @@ impl Checker {
 
         if k == EXPR_INT {
             let suf = self.ast.expr_ops[eid]
+            let int_raw = self.ast.expr_texts[eid] + ""
+            // `-128` is one negative literal in Stage 0: the bound for signed types is `MAX + 1`.
+            let is_neg_lit = self.neg_int_lits.contains(eid)
             if suf == "" {
                 let _ = self.unsuf_exprs.insert(eid)
                 if is_int_type(exp + "") {
+                    if !int_lit_fits(int_raw + "", norm_type(exp + ""), is_neg_lit) {
+                        self.err_at("E0308", "integer literal `" + int_raw + "` does not fit in `" + norm_type(exp + "") + "`", line, col)
+                    }
                     return exp
+                }
+                if !int_lit_fits(int_raw + "", "Int64", is_neg_lit) {
+                    self.err_at("E0308", "integer literal `" + int_raw + "` overflows default `Int64`", line, col)
                 }
                 return "Int64"
             }
@@ -2093,6 +2280,9 @@ impl Checker {
             let op = self.ast.expr_ops[eid]
             let inner_id = self.ast.expr_lhs[eid]
             if op == "-" {
+                if inner_id >= 0 && self.ast.expr_kinds[inner_id] == EXPR_INT {
+                    let _ = self.neg_int_lits.insert(inner_id)
+                }
                 let it = self.check_expr(inner_id, exp + "")
                 if inner_id >= 0 && self.unsuf_exprs.contains(inner_id) {
                     let _ = self.unsuf_exprs.insert(eid)
@@ -3370,6 +3560,14 @@ impl Checker {
         } else {
             parts = type_args_of(t + "")
             let base = strip_type_args(t + "")
+            if base == "Decimal" && parts.len() == 2 {
+                let pp = parse_small_int(parts[0] + "")
+                let ss = parse_small_int(parts[1] + "")
+                if pp < 1 || pp > 38 || ss < 0 || ss > pp {
+                    self.err_at("E0307", "invalid Decimal<P, S> parameters: precision=" + trim_spaces(parts[0] + "") + ", scale=" + trim_spaces(parts[1] + "") + " (requires 1 <= P <= 38 and 0 <= S <= P)", line, col)
+                }
+                return
+            }
             if base == "Box" && parts.len() == 1 && type_contains_ref(parts[0], 0) {
                 self.err_at("E0312", "`Box<" + norm_type(parts[0]) + ">` cannot store a reference or slice type", line, col)
             }
@@ -3538,6 +3736,64 @@ impl Checker {
         return false
     }
 
+    /// `E0301` for `let x = <ctor>` whose element / key types Stage 0 cannot infer.
+    fn check_inferable_init(&mut self, init_id: Int64) -> Unit {
+        let ik = self.ast.expr_kinds[init_id]
+        let il = self.ast.expr_lines[init_id]
+        let ic = self.ast.expr_cols[init_id]
+        if ik == EXPR_ARRAY && self.ast.expr_rhs[init_id] == 0 {
+            self.err_at("E0301", "cannot infer element type for empty array literal `[]`", il, ic)
+            return
+        }
+        if ik != EXPR_CALL || self.ast.expr_rhs[init_id] != 0 {
+            return
+        }
+        let callee = self.ast.expr_lhs[init_id]
+        if callee < 0 || self.ast.expr_kinds[callee] != EXPR_PATH {
+            return
+        }
+        let path = self.ast.expr_texts[callee] + ""
+        if path == "Vec::new" || path == "HashSet::new" {
+            self.err_at("E0301", "cannot infer element type for `" + path + "`; specify `" + strip_type_args(sub_str(path + "", 0, path.as_bytes().len() - 5)) + "::<T>::new()` or annotate the variable type", il, ic)
+        } else if path == "HashMap::new" {
+            self.err_at("E0301", "cannot infer key/value types for `HashMap::new`; specify `HashMap::<String, Decimal>::new()` or annotate the variable type", il, ic)
+        } else if path == "TaskGroup::new" {
+            self.err_at("E0301", "cannot infer result type for `TaskGroup`; specify `TaskGroup::<T>::new()` or annotate the variable type", il, ic)
+        }
+    }
+
+    /// `E0203` for a generic bound that names no declared trait. Stage 0 reports it during
+    /// monomorphization and stops before the semantic pass; returns `true` in that case.
+    fn check_generic_bounds(&mut self) -> Bool {
+        let n = self.ast.item_kinds.len()
+        let mut found = false
+        let mut i = 0
+        while i < n {
+            let k = self.ast.item_kinds[i]
+            if k == ITEM_FUNCTION || k == ITEM_STRUCT || k == ITEM_ENUM || k == ITEM_IMPL {
+                let tp = parse_tparams_meta(self.ast.item_extra[i] + "")
+                let mut bi = 0
+                while bi < tp.1.len() {
+                    let parts = split_plus_bounds(tp.1[bi] + "")
+                    let mut pj = 0
+                    while pj < parts.len() {
+                        let bname = parts[pj] + ""
+                        if bname != "" && !self.trait_names.contains(bname + "") {
+                            let gl = self.ast.item_lines[i]
+                            let gc = self.ast.item_cols[i]
+                            self.err_at("E0203", "undefined trait `" + bname + "` in generic bound", gl, gc)
+                            found = true
+                        }
+                        pj = pj + 1
+                    }
+                    bi = bi + 1
+                }
+            }
+            i = i + 1
+        }
+        return found
+    }
+
     /// Own struct / enum declarations: E0312, E0313, E0311 and `#[repr(C)]` (E0602).
     fn check_decls(&mut self) -> Unit {
         let n = self.ast.item_kinds.len()
@@ -3692,6 +3948,10 @@ impl Checker {
     }
 
     fn run_all(&mut self) -> Unit {
+        // Stage 0 stops after lexing / parsing errors: no semantic diagnostics on a broken AST.
+        if self.diags.has_errors() {
+            return
+        }
         self.seed_core_types()
         self.register_own_ast_symbols()
         self.process_root_imports()
@@ -3702,6 +3962,9 @@ impl Checker {
             let a_tag = self.ast.arm_pat_tags[ai] + ""
             self.arm_tags.insert(a_slot, a_tag)
             ai = ai + 1
+        }
+        if self.check_generic_bounds() {
+            return
         }
         self.check_decls()
 
@@ -3745,11 +4008,13 @@ impl Checker {
                             let cur_prof = self.lang_profile + ""
                             let fl = self.ast.item_lines[i]
                             let fc = self.ast.item_cols[i]
-                            self.err_at(
+                            self.eff_diags.error(
                             "E0502",
                             "effect `" + ef + "` in function `" + fn_nm + "` requires `--profile systems` (active profile: `" + cur_prof + "`)",
                             fl,
                             fc,
+                            0,
+                            0,
                             )
                         }
                         ei = ei + 1
@@ -3826,6 +4091,18 @@ impl Checker {
                 }
             }
             i = i + 1
+        }
+        if !self.diags.has_errors() {
+            let n_eff = self.eff_diags.codes.len()
+            let mut ei = 0
+            while ei < n_eff {
+                let ec = self.eff_diags.codes[ei] + ""
+                let em = self.eff_diags.messages[ei] + ""
+                let el = self.eff_diags.lines[ei]
+                let eco = self.eff_diags.cols[ei]
+                self.diags.error(ec, em, el, eco, 0, 0)
+                ei = ei + 1
+            }
         }
     }
 }

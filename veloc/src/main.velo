@@ -249,7 +249,7 @@ lang_profile: String,
     let mut diags = checked.diags
     // Ownership & borrowing (VELO-SPEC-038) runs on the verified IR once static checks pass,
     // matching Stage 0 `velo check`.
-    if !diags.has_errors() {
+    if !has_non_effect_errors(&diags) {
         let own = ownership_diags(src + "", lower_deps, lang_profile + "")
         merge_diags(&mut diags, &own)
     }
@@ -278,6 +278,20 @@ fn ownership_diags(src: String, lower_deps: &[Ast], lang_profile: String) -> Dia
         check_ownership(&lowered.ir, &mut out)
     }
     return out
+}
+
+/// Stage 0 runs ownership and Default Deny effects side by side once semantic checks pass,
+/// so effect errors (`E0501`, `E0502`) do not hide ownership diagnostics.
+fn has_non_effect_errors(d: &DiagBag) -> Bool {
+    let n = d.codes.len()
+    let mut i = 0
+    while i < n {
+        if d.severities[i] == "error" && d.codes[i] != "E0501" && d.codes[i] != "E0502" {
+            return true
+        }
+        i = i + 1
+    }
+    return false
 }
 
 fn merge_diags(dst: &mut DiagBag, src: &DiagBag) -> Unit {
@@ -344,7 +358,10 @@ fn run_builtin_self_check() -> String {
     assert(neg_sem.1.contains("E0305"))
     assert(neg_sem.1.contains("E0306"))
     assert(neg_sem.1.contains("E0401"))
-    assert(neg_sem.1.contains("E0501"))
+    // Default Deny (`E0501`) is reported once every other check passes, as in Stage 0.
+    let neg_eff = check_snippet_only("fn helper() -> Unit effects [io.stdout] { print(\"x\") }\nfn bad() -> Unit {\n    helper()\n}\n", false)
+    assert(!neg_eff.0)
+    assert(neg_eff.1.contains("E0501"))
     assert(neg_sem.1.contains("W0101"))
     assert(neg_sem.1.contains("E0301"))
     assert(neg_sem.1.contains("E0303"))
