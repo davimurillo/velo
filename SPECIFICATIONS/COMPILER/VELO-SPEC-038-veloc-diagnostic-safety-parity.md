@@ -2,7 +2,7 @@
 
 - **ID:** `VELO-SPEC-038`
 - **Versión:** `0.8.0-dev`
-- **Estado:** `SPECIFIED` (ownership completo: `E0402`, `E0403` y `E0404` sin divergencias en el corpus; quedan 26 brechas de seguridad de otras categorías)
+- **Estado:** `SPECIFIED` (`AT-42b` y `AT-42c` cumplidos: ninguna divergencia de ownership y ninguna brecha de seguridad en el corpus; quedan 46 diferencias de código cuando ambos rechazan y 6 rechazos solo de `veloc`)
 - **Dependencias:** `VELO-SPEC-008` (ownership/borrowing), `VELO-SPEC-011` (`match` exhaustivo), `VELO-SPEC-012` (módulos), `VELO-SPEC-032`, `VELO-SPEC-037`
 
 ## 1. Propósito
@@ -84,6 +84,28 @@ Como la IR borra los préstamos, la bajada registra **préstamos por local**, ig
 
 Coste: `veloc check checker.velo` sin cambio medible (~46 ms). El *bootstrap* nativo pasa de ~397 ms a ~423 ms.
 
+### 3.3 Declaraciones, tipos escritos y `match` (resto de brechas)
+
+Reglas de la pasada 1b de Stage 0 portadas a `checker.velo`:
+- **Tipos escritos** (`check_type_text`): en parámetros, retornos, anotaciones de `let` y tipos *turbofish* (`HashMap::<Float64, Int64>::new`).
+  - `E0312`: `Box<&T>` y puntero crudo a referencia o *slice*. También `Box::new(&x)`.
+  - `E0313`: clave de `HashMap` o elemento de `HashSet` que no es `String`, entero, `Bool` ni `Decimal`. La regla es conservadora: solo rechaza tipos cuya invalidez se conoce (flotantes, `Unit`, referencias, tuplas, punteros, contenedores y tipos nominales propios). Un parámetro de tipo se acepta.
+- **Declaraciones** (`check_decls`):
+  - `E0312`: referencias en campos de struct o en cargas de variantes (`contains_ref_type`).
+  - `E0311`: ciclo nominal de tamaño infinito. Atraviesa tuplas, `Option` y `Result`, pero no `Box` ni `Vec`. Primero los structs y luego los enums.
+  - `E0602`: `#[repr(C)]` con parámetros genéricos, sin campos o con un campo no FFI-safe. En `extern "C"` solo valen `Int64`, `Float64`, `Bool`, `Decimal` y structs `#[repr(C)]`.
+- **Parser:** `E0602` para un atributo distinto de `repr`, un `repr(X)` con `X ≠ C` o un atributo sobre algo que no es un struct.
+- **`E0310`:** exhaustividad de `match` sobre enums (también los monomorfizados), `Option`, `Result` y `Bool`. Un dominio abierto (enteros, `String`, `Decimal`, flotantes) exige `_`. Cuentan como comodín `_` y una variable de nivel superior.
+- **`E0309`:**
+  - en literales de struct: campo duplicado, campo desconocido y campo que falta;
+  - en accesos: campo inexistente.
+- **Casos aislados:**
+  - `E0401`: llamar a un método `&mut self` sobre una variable inmutable;
+  - `E0301`: llamar a `.run()` a través de una referencia;
+  - `E0203`: tipo nominal no declarado en una firma.
+
+Coste: `veloc check checker.velo` sigue en ~46–60 ms.
+
 ## 4. Criterios de Aceptación (`AT-42a..d`)
 
 - `AT-42a` (**Arnés diferencial**): `differential_diagnostics` pasa con la línea base fijada; el corpus tiene más de 250 programas.
@@ -98,5 +120,8 @@ Coste: `veloc check checker.velo` sin cambio medible (~46 ms). El *bootstrap* na
 | Inicio M35 | Arnés y corpus | 107 divergencias |
 | 2026-12-30 | `E0402` en `veloc` (10 programas resueltos, 0 falsos positivos) y `E0309` en tuplas | 96 divergencias |
 | 2026-12-30 | `E0403` (10 programas), `E0404` (5) y los 4 `E0402` restantes (`Box::into_inner`, `*Box<T>` no `Copy`, *turbofish*, `TaskGroup::run`); 0 falsos positivos | 77 divergencias |
+| 2026-12-30 | Las 26 brechas restantes (`E0310` ×6, `E0311` ×4, `E0312` ×4, `E0602` ×3, `E0309` ×3, `E0313` ×3, `E0301` ×2, `E0401`, `E0203`); 0 falsos positivos; `AT-42c` cumplido | 52 divergencias (0 brechas) |
 
-Pendiente: 26 brechas de seguridad fuera de ownership (`E0310` ×6, `E0311` ×4, `E0312` ×4, `E0602` ×3, `E0309` ×3, `E0313` ×3, `E0301` ×2, `E0401`, `E0203`), los programas con error de sintaxis y las diferencias de código cuando ambos rechazan.
+Pendiente (no afecta a la seguridad):
+- 46 programas que ambos rechazan con códigos distintos, sobre todo la numeración `E0102`/`E0103` en errores de sintaxis.
+- 6 programas que solo `veloc` rechaza (`E0308`, `E0321`, `E0301` ×2, `E0101`, `E0103`/`E0201`).

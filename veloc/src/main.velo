@@ -301,7 +301,7 @@ fn check_snippet_only(src: String, deny_unused: Bool) -> (Bool, String) {
 
 fn run_builtin_self_check() -> String {
     // 1. Exact decimal literal preservation & complete VELO syntax + static checking sample
-    let sample = "import std::finance { compute_tax }\n#[repr(C)]\npub struct Invoice<T: Copy> {\n    pub net: Decimal,\n    pub tag: T,\n}\nenum Status { Pending, Paid(Decimal) }\ntrait Payable { fn due(&self) -> Decimal }\nimpl Payable for Invoice<Int64> {\n    fn due(&self) -> Decimal {\n        let a = 0.1\n        let b = 0.2\n        let xs: Vec<Vec<UInt8>> = []\n        let f = |x: Decimal| -> Decimal { return x + 0.3 }\n        return f(a + b)\n    }\n}\nfn main() -> Result<Unit, Error> effects [io.stdout] {\n    assert(0.1 + 0.2 == 0.3)\n    let _ = xs_unused_ok()\n    return Ok(())\n}\nfn xs_unused_ok() -> Int64 { return 1 }\n"
+    let sample = "import std::finance { compute_tax }\n#[repr(C)]\npub struct Invoice {\n    pub net: Decimal,\n    pub tag: Int64,\n}\nenum Status { Pending, Paid(Decimal) }\ntrait Payable { fn due(&self) -> Decimal }\nimpl Payable for Invoice {\n    fn due(&self) -> Decimal {\n        let a = 0.1\n        let b = 0.2\n        let xs: Vec<Vec<UInt8>> = []\n        let f = |x: Decimal| -> Decimal { return x + 0.3 }\n        return f(a + b)\n    }\n}\nfn main() -> Result<Unit, Error> effects [io.stdout] {\n    assert(0.1 + 0.2 == 0.3)\n    let _ = xs_unused_ok()\n    return Ok(())\n}\nfn xs_unused_ok() -> Int64 { return 1 }\n"
     let lex_ok = lex_source(sample + "")
     assert(!lex_ok.diags.has_errors())
     assert(lex_ok.tokens.decimal_count == 6)

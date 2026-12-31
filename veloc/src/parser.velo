@@ -389,6 +389,12 @@ impl Parser {
                 let _ = self.expect(TK_RPAREN)
             }
             let _ = self.expect(TK_RBRACKET)
+            // Stage 0 accepts only `#[repr(C)]` (VELO-SPEC-019).
+            if attr_name != "repr" {
+                self.err_here("E0602", "unsupported attribute `#[" + attr_name + "]` (only `#[repr(C)]` is supported in VELO v0.3)")
+            } else if inner != "C" {
+                self.err_here("E0602", "unsupported `#[repr(" + inner + ")]` layout (only `#[repr(C)]` is supported)")
+            }
             if attrs != "" {
                 attrs = attrs + ";"
             }
@@ -412,6 +418,9 @@ impl Parser {
         }
 
         let k = self.peek_kind()
+        if attrs != "" && k != TK_KW_STRUCT {
+            self.err_here("E0602", "`#[repr(C)]` attribute is only valid on `struct` declarations")
+        }
         if k == TK_KW_IMPORT {
             self.parse_import(line, col)
         } else if k == TK_KW_EXTERN {
