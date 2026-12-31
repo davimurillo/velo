@@ -33,6 +33,65 @@ impl CodegenBackend for LlvmIrBackend {
 /// whose scales differ by at most 18 are computed exactly in `i128` registers, producing the
 /// same `(magnitude, scale, sign)` as the runtime engine; every other case falls back to the
 /// runtime call, so results stay bit-identical.
+const VEC_INLINE_LL: &str = r#"
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+; VELO-SPEC-039 §2.6: inline vector/slice element access (same semantics and trap status 9 as the
+; runtime `velo_abi_v0_2_vec_elem_ptr` / `velo_abi_v0_3_slice_elem_ptr`, without a call per element).
+define internal ptr @velo_vec_elem_ptr_inl(ptr %v, i64 %idx) alwaysinline {
+  %lp = getelementptr inbounds i8, ptr %v, i64 8
+  %len = load i64, ptr %lp
+  %ok = icmp ult i64 %idx, %len
+  br i1 %ok, label %in, label %oob
+oob:
+  call void @velo_abi_v0_1_trap(i32 9)
+  unreachable
+in:
+  %data = load ptr, ptr %v
+  %ep = getelementptr inbounds i8, ptr %v, i64 24
+  %esz = load i64, ptr %ep
+  %off = mul i64 %idx, %esz
+  %r = getelementptr inbounds i8, ptr %data, i64 %off
+  ret ptr %r
+}
+define internal i64 @velo_vec_len_inl(ptr %v) alwaysinline {
+  %lp = getelementptr inbounds i8, ptr %v, i64 8
+  %len = load i64, ptr %lp
+  ret i64 %len
+}
+define internal ptr @velo_slice_elem_ptr_inl(ptr %data, i64 %len, i64 %esz, i64 %idx) alwaysinline {
+  %ok = icmp ult i64 %idx, %len
+  br i1 %ok, label %in, label %oob
+oob:
+  call void @velo_abi_v0_1_trap(i32 9)
+  unreachable
+in:
+  %off = mul i64 %idx, %esz
+  %r = getelementptr inbounds i8, ptr %data, i64 %off
+  ret ptr %r
+}
+define internal void @velo_vec_push_inl(ptr %v, ptr %elem) alwaysinline {
+  %lp = getelementptr inbounds i8, ptr %v, i64 8
+  %len = load i64, ptr %lp
+  %cp = getelementptr inbounds i8, ptr %v, i64 16
+  %cap = load i64, ptr %cp
+  %room = icmp slt i64 %len, %cap
+  br i1 %room, label %fast, label %slow, !prof !{!"branch_weights", i32 1000, i32 1}
+fast:
+  %data = load ptr, ptr %v
+  %ep = getelementptr inbounds i8, ptr %v, i64 24
+  %esz = load i64, ptr %ep
+  %off = mul i64 %len, %esz
+  %dst = getelementptr inbounds i8, ptr %data, i64 %off
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %elem, i64 %esz, i1 false)
+  %nl = add i64 %len, 1
+  store i64 %nl, ptr %lp
+  ret void
+slow:
+  call void @velo_abi_v0_2_vec_push(ptr %v, ptr %elem)
+  ret void
+}
+"#;
+
 const DEC_FAST_PATHS_LL: &str = r#"@velo_pow10_i64 = internal constant [19 x i64] [i64 1, i64 10, i64 100, i64 1000, i64 10000, i64 100000, i64 1000000, i64 10000000, i64 100000000, i64 1000000000, i64 10000000000, i64 100000000000, i64 1000000000000, i64 10000000000000, i64 100000000000000, i64 1000000000000000, i64 10000000000000000, i64 100000000000000000, i64 1000000000000000000]
 define internal %VeloDec @velo_dec_add_slow(%VeloDec %va, %VeloDec %vb) noinline cold {
 entry:
@@ -534,6 +593,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare void @velo_abi_v0_1_dec_mul(ptr, ptr, ptr)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_1_dec_cmp(ptr, ptr)").unwrap();
     out.push_str(DEC_FAST_PATHS_LL);
+    out.push_str(VEC_INLINE_LL);
     writeln!(out, "declare void @velo_abi_v0_1_dec_div_exact(ptr, ptr, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_dec_div_round(ptr, ptr, i32, i32, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_dec_round(ptr, i32, i32, ptr)").unwrap();
@@ -2298,7 +2358,7 @@ fn emit_function(
                     for ev in elems {
                         writeln!(
                             out,
-                            "  call void @velo_abi_v0_2_vec_push(ptr %t{vp}, ptr %val_{})",
+                            "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{})",
                             ev.0
                         )
                         .unwrap();
@@ -2309,7 +2369,7 @@ fn emit_function(
                     let vp = next_tmp();
                     let lv = next_tmp();
                     writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", v.0).unwrap();
-                    writeln!(out, "  %t{lv} = call i64 @velo_abi_v0_2_vec_len(ptr %t{vp})").unwrap();
+                    writeln!(out, "  %t{lv} = call i64 @velo_vec_len_inl(ptr %t{vp})").unwrap();
                     writeln!(out, "  store i64 %t{lv}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecPush { vec, value } => {
@@ -2317,7 +2377,7 @@ fn emit_function(
                     writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
                     writeln!(
                         out,
-                        "  call void @velo_abi_v0_2_vec_push(ptr %t{vp}, ptr %val_{})",
+                        "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{})",
                         value.0
                     )
                     .unwrap();
@@ -2332,7 +2392,7 @@ fn emit_function(
                     writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{ep} = call ptr @velo_abi_v0_2_vec_elem_ptr(ptr %t{vp}, i64 %t{iv})"
+                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {dst_ty}, ptr %t{ep}").unwrap();
@@ -2348,7 +2408,7 @@ fn emit_function(
                     writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{ep} = call ptr @velo_abi_v0_2_vec_elem_ptr(ptr %t{vp}, i64 %t{iv})"
+                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {vty}, ptr %val_{}", value.0).unwrap();
@@ -2468,12 +2528,12 @@ fn emit_function(
                     writeln!(out, "  %t{tj} = load i64, ptr %val_{}", j.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{pi} = call ptr @velo_abi_v0_2_vec_elem_ptr(ptr %t{vp}, i64 %t{ti})"
+                        "  %t{pi} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{ti})"
                     )
                     .unwrap();
                     writeln!(
                         out,
-                        "  %t{pj} = call ptr @velo_abi_v0_2_vec_elem_ptr(ptr %t{vp}, i64 %t{tj})"
+                        "  %t{pj} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{tj})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{vi} = load {elty}, ptr %t{pi}").unwrap();
@@ -2503,7 +2563,7 @@ fn emit_function(
                     writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
                     writeln!(out, "  %t{vs} = load i64, ptr %val_{}", start.0).unwrap();
                     writeln!(out, "  %t{ve} = load i64, ptr %val_{}", end.0).unwrap();
-                    writeln!(out, "  %t{vlen} = call i64 @velo_abi_v0_2_vec_len(ptr %t{vp})").unwrap();
+                    writeln!(out, "  %t{vlen} = call i64 @velo_vec_len_inl(ptr %t{vp})").unwrap();
                     writeln!(
                         out,
                         "  call void @velo_abi_v0_3_slice_check_bounds(i64 %t{vlen}, i64 %t{vs}, i64 %t{ve})"
@@ -2599,7 +2659,7 @@ fn emit_function(
                     writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{ep} = call ptr @velo_abi_v0_3_slice_elem_ptr(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{iv})"
+                        "  %t{ep} = call ptr @velo_slice_elem_ptr_inl(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{iv})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {dst_ty}, ptr %t{ep}").unwrap();
@@ -2625,7 +2685,7 @@ fn emit_function(
                     writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{ep} = call ptr @velo_abi_v0_3_slice_elem_ptr(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{iv})"
+                        "  %t{ep} = call ptr @velo_slice_elem_ptr_inl(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{iv})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {vty}, ptr %val_{}", value.0).unwrap();
@@ -2659,12 +2719,12 @@ fn emit_function(
                     writeln!(out, "  %t{tj} = load i64, ptr %val_{}", j.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{pi} = call ptr @velo_abi_v0_3_slice_elem_ptr(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{ti})"
+                        "  %t{pi} = call ptr @velo_slice_elem_ptr_inl(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{ti})"
                     )
                     .unwrap();
                     writeln!(
                         out,
-                        "  %t{pj} = call ptr @velo_abi_v0_3_slice_elem_ptr(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{tj})"
+                        "  %t{pj} = call ptr @velo_slice_elem_ptr_inl(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{tj})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{vi} = load {elty}, ptr %t{pi}").unwrap();

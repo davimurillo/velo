@@ -77,6 +77,16 @@ Verificación:
 - 600 programas aleatorios mezclan escalas, negativos, magnitudes hasta `10^37` y por encima de `2^63`, bucles, comparaciones e impresiones. En 360 se desempaqueta alguna función y 189 terminan en *trap*.
 - Esos 600, los 21 ejemplos y los programas de casos límite producen salida y código de salida idénticos al compilador anterior.
 
+### 2.6 Acceso a `Vec` y slices en línea
+
+El perfil de la suite poscuántica (Benchmark 4) mostró que la mayor parte del tiempo no estaba en Keccak ni en la NTT, sino en llamadas al runtime por **cada acceso a un elemento**: `velo_abi_v0_3_slice_elem_ptr`, `velo_abi_v0_2_vec_elem_ptr`, `velo_abi_v0_2_vec_push` y `velo_abi_v0_2_vec_len`. Ahora el backend emite en cada módulo versiones `internal alwaysinline` (`VEC_INLINE_LL`) con la misma semántica:
+
+- **Límites:** comparación sin signo `idx < len`, que rechaza también índices negativos, y `velo_abi_v0_1_trap(9)` (`IndexOutOfBounds`) si falla, el mismo estado que antes.
+- **`push`:** el camino con capacidad libre copia el elemento con `llvm.memcpy` y sube `len`; solo el crecimiento llama al runtime.
+- `velo_abi_v0_4_crypto_ct_select_u64` **no** se pone en línea: depende de `black_box` para seguir siendo de tiempo constante.
+
+Al quedar en línea, LLVM elimina comprobaciones redundantes dentro de los bucles y vectoriza. La suite poscuántica nativa pasa de `8.91 ms` a `5.60 ms` (OpenSSL `5.38 ms`, medición intercalada de 31 ejecuciones), con el mismo checksum.
+
 ## 3. Resultados (`benchmarks/RESULTS.md`, 11 ejecuciones intercaladas por rondas, `arm64 / macOS`)
 
 | Medición | `v0.7.0` | `v0.8.0-dev` | C | Rust |
@@ -105,7 +115,7 @@ Verificación:
 - **Referencia Rust para la suite poscuántica (Benchmark 4)** (la de C ya existe, con OpenSSL).
 - **Runtime sin pánicos en Linux:** `write(2)`, `exit` y `panic = "abort"` también aplican, pero las divisiones de 128 bits siguen viniendo de `compiler_builtins`; falta medirlo en un equipo Linux.
 
-## 5. Criterios de Aceptación (`AT-43a..e`)
+## 5. Criterios de Aceptación (`AT-43a..g`)
 
 - `AT-43a` (**Exactitud**): programas de casos límite producen salida idéntica en nativo y en WASM (que no usa estos caminos):
   - negativos y ceros con signo;
@@ -120,4 +130,5 @@ Verificación:
 - `AT-43d` (**Runtime sin pánicos**): en macOS, un binario nativo que imprime `Str`/`Int64`/`Decimal` y usa `+`, `*`, comparaciones y `div_round` no contiene símbolos `backtrace` y pesa `< 64 KB`. Un programa que desborda imprime en `stderr` el mismo `VELO runtime error: status N` y sale con el mismo código que en WASM, respetando el orden con `stdout` en una tubería. Los 21 ejemplos de `examples/` producen salida y código de salida idénticos en nativo y en WASM.
 - `AT-43e` (**Referencia poscuántica en C**): `benchmarks/pqc_suite/bench_openssl.c` ejecuta con OpenSSL `>= 3.5` (`libcrypto` estática) la misma suite que `bench.velo`. Hace `ML-KEM-768` con semilla `d||z` y encapsulado con `m` fijo, el sobre `VPQ\x01` (`SHAKE256` → clave y nonce de `ChaCha20-Poly1305`, AAD ligada) y `ML-DSA-65` determinista con contexto, y produce el mismo checksum SHA3-256 que VELO. `run_benchmarks.py` la omite con un aviso si no encuentra OpenSSL `>= 3.5`.
 - `AT-43f` (**Desempaquetado**): 600 programas aleatorios (mezcla de escalas, negativos, magnitudes que fuerzan la desoptimización, *traps*), los ejemplos y los programas de casos límite producen salida y código de salida idénticos con y sin desempaquetado.
+- `AT-43g` (**Acceso en línea**): índices fuera de rango y negativos en `Vec` y en slices terminan con `status 9` igual que en WASM. Los ejemplos, los benchmarks y 150 programas aleatorios producen salida y código de salida idénticos a los del compilador anterior.
 - `AT-43c` (**Benchmarks**): `run_benchmarks.py` verifica la salida exacta de cada fila, incluidas las nuevas referencias C/Rust y los Benchmarks 2b/3b.
