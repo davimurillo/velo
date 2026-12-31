@@ -44,7 +44,7 @@ Detalles y método en `benchmarks/RESULTS.es.md`. El código WASM crece `~0.8 KB
 
 ## 4. Límites conocidos
 
-- Tras una desoptimización, y en los valores que cruzan llamadas o se guardan en colecciones, cada `Decimal` sigue reservando 24 bytes que no se liberan.
+- Tras una desoptimización, y en los valores que se guardan en colecciones, cada `Decimal` sigue reservando 24 bytes que no se liberan.
 - `veloc` (`codegen_wasm.velo`) todavía emite `Decimal` siempre empaquetados: los programas compilados con `veloc` dan el mismo resultado, pero sin esta mejora.
 
 ## 5. Criterios de Aceptación (`AT-44a..d`)

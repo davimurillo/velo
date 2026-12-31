@@ -77,6 +77,7 @@
 | `VELO-SPEC-039` | 0.8.0 | Motor `Decimal` Nativo en Línea: Caminos Rápidos, `div_round`, Especialización por Escala, Binarios Nativos Compactos (`-dead_strip`) y Runtime sin Pánicos | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-039-native-decimal-fast-paths.md` |
 | `VELO-SPEC-040` | 0.8.0 | Distribución Binaria e Instalador (`install.sh`): paquetes macOS/Linux con `wasmtime` y runtime nativo incluidos, publicación por tag | `IMPLEMENTED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-040-binary-distribution.md` |
 | `VELO-SPEC-041` | 0.9.0 | `Decimal` Desempaquetado en WASM: Constantes Estáticas, Mantisas `i64` con Escala Estática o Dinámica y Desoptimización al Motor Exacto | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-041-wasm-unboxed-decimal.md` |
+| `VELO-SPEC-042` | 0.9.0 | Regiones de Memoria por Llamada en WASM: liberación de lo reservado por una función al retornar | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-042-wasm-call-regions.md` |
 
 ---
 

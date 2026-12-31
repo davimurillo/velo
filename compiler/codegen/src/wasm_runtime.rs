@@ -111,6 +111,7 @@ pub struct RuntimeFuncs {
     pub dec_round: u32,
     pub dec_box: u32,
     pub dec_align: u32,
+    pub region_reset: u32,
 
     // Result<T, E> helpers (16-byte struct: tag:i32, err:i32, payload:i64)
     pub res_ok: u32,
@@ -304,6 +305,7 @@ pub fn emit_runtime(
 
         dec_box: module.reserve_func(vec![ValType::I64, ValType::I32], vec![ValType::I32]),
         dec_align: module.reserve_func(vec![ValType::I64, ValType::I32], vec![ValType::I64]),
+        region_reset: module.reserve_func(vec![ValType::I32], vec![]),
 
         res_ok: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
         res_err: module.reserve_func(vec![ValType::I32], vec![ValType::I32]),
@@ -353,6 +355,7 @@ pub fn emit_runtime(
     build_dec_div_round(module, &rt);
     build_dec_round(module, &rt);
     build_dec_unboxed_helpers(module, &rt);
+    crate::wasm_region::build_region_reset(module, &rt);
 
     build_res_helpers(module, &rt);
     crate::wasm_m14_runtime::emit_m14_runtime(module, &rt);

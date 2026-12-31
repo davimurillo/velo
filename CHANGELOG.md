@@ -14,6 +14,9 @@
 - Intermediate `Decimal`s in WASM live in registers instead of memory: the 5-million ledger goes from `195 ms` to `23 ms`, and from `489 MB` to `9 MB`. Results never change: anything out of the fast range is re-executed by the exact engine.
 - `Decimal` constants are static data and no longer allocate.
 
+### Memory Released After Each Call in WASM (`VELO-SPEC-042`)
+- A function without `&mut` parameters releases what it allocated when it returns, except its result. 30 million calls with `Decimal` ran out of memory; they now use `18 MB`.
+
 ### Exact Installments and Safer `std::finance`
 - New `split_exact(total, count, scale)`: installments that always add up to the total (`100.00` in 3 is `33.34, 33.33, 33.33`). `split_installment` returns a single rounded installment, and 3 × `33.33` loses a cent.
 - New `compute_tax_scaled` and `apply_discount_scaled` choose the number of decimals (0 for JPY, 3 for KWD).

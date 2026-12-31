@@ -14,6 +14,9 @@
 - Los `Decimal` intermedios en WASM viven en registros y no en memoria: la contabilidad de 5 millones pasa de `195 ms` a `23 ms`, y de `489 MB` a `9 MB`. Los resultados nunca cambian: lo que sale del rango rápido lo vuelve a ejecutar el motor exacto.
 - Las constantes `Decimal` son datos estáticos y ya no reservan memoria.
 
+### Memoria Liberada al Volver de Cada Llamada en WASM (`VELO-SPEC-042`)
+- Una función sin parámetros `&mut` libera al terminar lo que reservó, salvo su resultado. 30 millones de llamadas con `Decimal` agotaban la memoria; ahora usan `18 MB`.
+
 ### Cuotas Exactas y `std::finance` más Seguro
 - Nueva `split_exact(total, count, scale)`: cuotas que siempre suman el total (`100.00` en 3 es `33.34, 33.33, 33.33`). `split_installment` devuelve una sola cuota redondeada, y 3 × `33.33` pierde un centavo.
 - Nuevas `compute_tax_scaled` y `apply_discount_scaled`, que permiten elegir los decimales (0 para JPY, 3 para KWD).
