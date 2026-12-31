@@ -1,0 +1,5 @@
+
+fn work() -> Result<Int64, Error> { return Ok(1) }
+fn main() -> Unit {
+    work()
+}

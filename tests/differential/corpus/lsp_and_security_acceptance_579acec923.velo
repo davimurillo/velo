@@ -1,0 +1,5 @@
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let bad = 10.0 / 3.0
+    print(bad)
+    return Ok(())
+}

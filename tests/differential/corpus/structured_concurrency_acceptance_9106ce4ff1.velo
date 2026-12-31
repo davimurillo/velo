@@ -1,0 +1,44 @@
+
+struct Quote {
+    sku: String,
+    total: Decimal,
+}
+
+fn enqueue_quote(g: &mut TaskGroup<Quote>, sku: String, net: Decimal, tax: Decimal) -> Unit effects [concurrency.task] {
+    g.spawn_with_cleanup(|tok| {
+        tok.check()?
+        return Ok(Quote { sku: sku, total: net * (1.00 + tax) })
+    }, || {
+        return Ok(())
+    })
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, concurrency.task] {
+    let mut g = TaskGroup::<Quote>::new()
+    enqueue_quote(&mut g, "A-1", 10.00, 0.10)
+    enqueue_quote(&mut g, "B-2", 20.00, 0.20)
+    assert(g.len() == 2)
+
+    let report = g.run()
+    assert(report.policy_name() == "fail_fast")
+    assert(report.is_ok())
+    assert(!report.is_err())
+    assert(report.primary_error().is_none())
+    assert(report.secondary_errors().is_empty())
+    assert(report.completed_count() == 2)
+    assert(report.cancelled_count() == 0)
+    assert(report.cleanup_count() == 2)
+
+    let quotes = report.results()?
+    assert(quotes.len() == 2)
+    assert(quotes[0].sku == "A-1")
+    assert(quotes[0].total == 11.0000)
+    assert(quotes[1].sku == "B-2")
+    assert(quotes[1].total == 24.0000)
+
+    let sum = quotes.map(|q| q.total).fold(0.00, |a, b| a + b)
+    assert(sum == 35.0000)
+    print(quotes[0].sku)
+    print(sum)
+    return Ok(())
+}

@@ -1,0 +1,6 @@
+// exact scale preserved
+fn main()->Unit{
+let x=0.100
+let y=0.200
+assert(x+y==0.300)
+}

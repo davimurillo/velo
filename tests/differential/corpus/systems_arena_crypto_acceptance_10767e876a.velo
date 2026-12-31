@@ -1,0 +1,66 @@
+
+struct Vec2 {
+    x: Int64,
+    y: Int64,
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, sys.unsafe] {
+    // 1. Null raw pointers
+    let nc = Ptr::null::<Int64>()
+    let nm = Ptr::null_mut::<UInt8>()
+    assert(nc.is_null())
+    assert(nm.is_null())
+    assert(nm.as_const().is_null())
+
+    // 2. Raw pointer read/write/offset/add/sub on Vec<Int64>
+    let mut xs: Vec<Int64> = [100, 200, 300, 400]
+    let base: *mut Int64 = xs.as_mut_ptr()
+    assert(!base.is_null())
+    let total = unsafe {
+        let p2 = base.add(2)
+        assert(p2.read() == 300)
+        p2.write(333)
+        let p1 = p2.sub(1)
+        p1.write(222)
+        let p3 = base.offset(3)
+        base.read() + p1.read() + p2.read() + p3.read()
+    }
+    assert(total == 1055)
+    assert(xs[1] == 222)
+    assert(xs[2] == 333)
+
+    // 3. Raw pointer on Vec<Decimal> preserves exact base-10 arithmetic
+    let mut decs: Vec<Decimal> = [0.1, 0.2]
+    let dp: *mut Decimal = decs.as_mut_ptr()
+    let dsum = unsafe {
+        let a = dp.read()
+        let b = dp.add(1).read()
+        dp.write(a + b)
+        dp.read()
+    }
+    assert(dsum == 0.3)
+    assert(decs[0] == 0.3)
+
+    // 4. Raw pointer on Bytes (`Vec<UInt8>`) and Box<CopyStruct>
+    let mut raw: Bytes = [1u8, 2u8, 3u8]
+    let bp: *mut UInt8 = raw.as_mut_ptr()
+    unsafe {
+        bp.add(1).write(99u8)
+    }
+    assert(raw[1] == 99u8)
+
+    let mut b = Box::new(Vec2 { x: 10, y: 20 })
+    let sp: *mut Vec2 = b.as_mut_ptr()
+    let got_v = unsafe {
+        sp.write(Vec2 { x: 50, y: 70 })
+        sp.as_const().read()
+    }
+    assert(got_v.x == 50)
+    assert(got_v.y == 70)
+
+    print(total)
+    print(dsum)
+    print(raw[1])
+    print(got_v.x + got_v.y)
+    return Ok(())
+}

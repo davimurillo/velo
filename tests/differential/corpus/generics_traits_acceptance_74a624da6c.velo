@@ -1,0 +1,13 @@
+
+trait Metric {
+    fn score(&self) -> Decimal
+}
+struct Bad { n: Int64 }
+impl Metric for Bad {
+    fn score(&self) -> Int64 effects [io.stdout] {
+        print(self.n)
+        return self.n
+    }
+    fn ghost(&self) -> Int64 { return 0 }
+}
+fn main() -> Unit {}

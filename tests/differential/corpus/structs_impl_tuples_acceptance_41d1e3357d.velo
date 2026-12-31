@@ -1,0 +1,10 @@
+
+struct Logger { code: Int64 }
+impl Logger {
+    fn emit(&self) -> Unit effects [io.stdout] { print(self.code) }
+}
+fn pure_caller() -> Unit {
+    let l = Logger { code: 42 }
+    l.emit()
+}
+fn main() -> Unit { pure_caller() }

@@ -1,0 +1,78 @@
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Dynamic String concatenation, len, is_empty, contains
+    let a = "VELO"
+    let b = "-0.2"
+    let joined = a + b + "-FINANCE"
+    assert(joined == "VELO-0.2-FINANCE")
+    assert(joined.len() == 16)
+    assert(!joined.is_empty())
+    assert(joined.contains("0.2"))
+    assert(joined.contains("VELO"))
+    assert(joined.contains("FINANCE"))
+    assert(!joined.contains("COBOL"))
+    assert("".is_empty())
+    assert("".len() == 0)
+    // Operands of `+` are borrowed, not moved!
+    assert(a == "VELO")
+    assert(b == "-0.2")
+
+    // 2. Exact Percentage
+    let disc = Percentage::new(12.5)
+    assert(disc.value() == 12.5)
+    assert(disc.as_ratio() == 0.125)
+    let saved = disc.of(200.00, 2, RoundingMode::HALF_UP).unwrap()
+    assert(saved == 25.00)
+
+    let tax = Percentage::new(18.0)
+    let igv = tax.of(100.01, 2, RoundingMode::HALF_EVEN).unwrap()
+    // 100.01 * 0.18 = 18.0018 -> 18.00
+    assert(igv == 18.00)
+
+    // 3. DynamicMoney same-currency add/sub and cross-currency rejection
+    let m1 = DynamicMoney::new("PEN", 150.40)
+    let m2 = DynamicMoney::new("PEN", 49.60)
+    let sum = m1.add(m2).unwrap()
+    assert(sum.currency() == "PEN")
+    assert(sum.amount() == 200.00)
+
+    let refund = DynamicMoney::new("PEN", 25.75)
+    let net = sum.sub(refund).unwrap()
+    assert(net.currency() == "PEN")
+    assert(net.amount() == 174.25)
+
+    // Currency mismatch produces Err (runtime guard without trap)
+    let usd = DynamicMoney::new("USD", 10.00)
+    let bad_add = net.add(usd)
+    assert(bad_add.is_err())
+    let eur = DynamicMoney::new("EUR", 5.00)
+    let bad_sub = net.sub(eur)
+    assert(bad_sub.is_err())
+
+    // 4. Vec<String> and Vec<DynamicMoney> parity across WASM and LLVM
+    let mut tags = ["ALPHA", "BETA"]
+    tags.push("GAMMA")
+    assert(tags.len() == 3)
+    assert(tags[2] == "GAMMA")
+    let mut joined_tags = ""
+    for t in &tags {
+        joined_tags = joined_tags + t + ","
+    }
+    assert(joined_tags == "ALPHA,BETA,GAMMA,")
+
+    let mut wallet: Vec<DynamicMoney> = Vec::<DynamicMoney>::new()
+    wallet.push(DynamicMoney::new("USD", 10.50))
+    wallet.push(DynamicMoney::new("USD", 20.25))
+    let w_pop = wallet.pop().unwrap()
+    assert(w_pop.currency() == "USD")
+    assert(w_pop.amount() == 20.25)
+    assert(wallet.len() == 1)
+
+    print(joined)
+    print(saved)
+    print(igv)
+    print(net.currency())
+    print(net.amount())
+    print(joined_tags)
+    return Ok(())
+}

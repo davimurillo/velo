@@ -1,0 +1,4 @@
+extern "C" {
+    fn c_bad(s: String) -> Unit
+}
+fn main() -> Unit {}

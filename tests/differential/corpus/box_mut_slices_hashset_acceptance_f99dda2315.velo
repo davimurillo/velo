@@ -1,0 +1,12 @@
+
+fn main() -> Unit {
+    let v: Vec<Int64> = [1, 2, 3]
+    let s = v.as_slice()
+    s[0] = 9
+    s.swap(0, 1)
+    let _ms = v.as_mut_slice()
+    let b = Box::new(10)
+    b.set(20)
+    let hs = HashSet::<Int64>::new()
+    let _ok = hs.insert(1)
+}

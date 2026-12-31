@@ -1,0 +1,9 @@
+
+fn take_dec(x: Decimal) -> Unit {}
+fn main() -> Unit {
+    let a: Int32 = 10
+    let b: Int64 = a
+    let f: Float64 = 0.5f64
+    let sum = 0.1 + f
+    take_dec(f)
+}

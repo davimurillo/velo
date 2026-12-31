@@ -1,0 +1,83 @@
+
+struct Entry {
+    label: String,
+    amount: Decimal,
+}
+
+fn triple_dec(x: Decimal) -> Decimal {
+    return x * 3.00
+}
+
+fn is_positive(x: Decimal) -> Bool {
+    return x > 0.00
+}
+
+fn inspect_slice(s: &[Decimal]) -> Decimal {
+    let mut acc = 0.00
+    for item in s {
+        acc = acc + item
+    }
+    return acc
+}
+
+fn transform_slice<T, U>(s: &[T], f: fn(T) -> U) -> Vec<U> {
+    return s.map(f)
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Safe slicing on Vec<Decimal>: full `as_slice`, sub-slice, empty slice, `.get()`, `for`
+    let amounts = [0.10, 0.20, 0.30, 0.40, 0.50]
+    let full = amounts.as_slice()
+    assert(full.len() == 5)
+    assert(!full.is_empty())
+
+    let mid = amounts[1..4]
+    assert(mid.len() == 3)
+    assert(mid[0] == 0.20)
+    assert(mid[2] == 0.40)
+
+    let sub = mid[0..2]
+    assert(sub.len() == 2)
+    assert(inspect_slice(sub) == 0.50)
+
+    let empty = amounts[2..2]
+    assert(empty.len() == 0)
+    assert(empty.is_empty())
+    assert(empty.get(0).is_none())
+    assert(sub.get(1).unwrap() == 0.30)
+
+    // 2. Combinators on slices with named functions, generic higher-order fns, AND capturing closures
+    let bonus = 1.00
+    let slice_mapped = transform_slice::<Decimal, Decimal>(sub, triple_dec).map(|x| x + bonus)
+    let slice_sum = slice_mapped.fold(0.00, |acc, v| acc + v)
+    assert(slice_sum == 3.5000)
+
+    let mixed = [-5.00, 0.10, -1.00, 0.20]
+    let pos_sum = mixed.as_slice().filter(is_positive).fold(0.00, |a, b| a + b)
+    assert(pos_sum == 0.30)
+
+    // 3. Combinators on Vec<Struct> and Move-type Vec<String>
+    let entries = [
+        Entry { label: "A", amount: 10.50 },
+        Entry { label: "B", amount: 25.00 },
+        Entry { label: "C", amount: 5.25 },
+    ]
+    let threshold = 10.00
+    let big_total = entries
+        .filter(|e| e.amount >= threshold)
+        .map(|e| e.amount)
+        .fold(0.00, |acc, x| acc + x)
+    assert(big_total == 35.50)
+
+    let tags = ["alpha", "beta", "alpine"]
+    let kept = tags.filter(|t| t.contains("al"))
+    assert(kept.len() == 2)
+    assert(kept[0] == "alpha")
+    assert(kept[1] == "alpine")
+
+    print(slice_sum)
+    print(pos_sum)
+    print(big_total)
+    print(kept.len())
+    return Ok(())
+}

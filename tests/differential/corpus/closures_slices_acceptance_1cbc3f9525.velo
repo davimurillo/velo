@@ -1,0 +1,79 @@
+
+struct PricingRule {
+    fee: Decimal,
+    scale: Decimal,
+}
+
+fn double_int(x: Int64) -> Int64 {
+    return x * 2
+}
+
+fn apply_i64(f: fn(Int64) -> Int64, x: Int64) -> Int64 {
+    return f(x)
+}
+
+fn make_markup(rate: Decimal) -> fn(Decimal) -> Decimal {
+    return |price: Decimal| -> Decimal {
+        return price * (1.00 + rate)
+    }
+}
+
+fn make_tagger(prefix: String) -> fn(String) -> String {
+    return |body: String| -> String {
+        return prefix + ":" + body
+    }
+}
+
+fn make_nested_adder(a: Int64) -> fn(Int64) -> fn(Int64) -> Int64 {
+    return |b: Int64| -> fn(Int64) -> Int64 {
+        return |c: Int64| -> Int64 {
+            return a + b + c
+        }
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Named function passed as first-class `fn` value and stored in variable
+    let f_named: fn(Int64) -> Int64 = double_int
+    assert(f_named(21) == 42)
+    assert(apply_i64(double_int, 15) == 30)
+
+    // 2. Zero-parameter closure (`|| ...`) and non-capturing expression closure
+    let answer = || 42
+    assert(answer() == 42)
+    assert(apply_i64(|n| n + 7, 10) == 17)
+
+    // 3. Returning capturing closures over Decimal and String (called multiple times!)
+    let with_tax = make_markup(0.18)
+    let p1 = with_tax(100.00)
+    let p2 = with_tax(50.00)
+    assert(p1 == 118.0000)
+    assert(p2 == 59.0000)
+
+    let tagger = make_tagger("INV")
+    let t1 = tagger("001")
+    let t2 = tagger("002")
+    assert(t1 == "INV:001")
+    assert(t2 == "INV:002")
+
+    // 4. Capturing an aggregate struct + block closure with local `let` & `return`
+    let rule = PricingRule { fee: 2.50, scale: 1.10 }
+    let compute = |base: Decimal| -> Decimal {
+        let scaled = base * rule.scale
+        return scaled + rule.fee
+    }
+    assert(compute(10.00) == 13.5000)
+    assert(compute(20.00) == 24.5000)
+
+    // 5. Nested closures capturing across 2 levels
+    let add_10 = make_nested_adder(10)
+    let add_10_20 = add_10(20)
+    let sum3 = add_10_20(12)
+    assert(sum3 == 42)
+
+    print(p1)
+    print(t1)
+    print(compute(10.00))
+    print(sum3)
+    return Ok(())
+}

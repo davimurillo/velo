@@ -1,0 +1,5 @@
+
+fn bad(p: *const &Int64) -> Bool {
+    return p.is_null()
+}
+fn main() -> Unit {}

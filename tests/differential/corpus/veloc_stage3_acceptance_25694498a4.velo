@@ -1,0 +1,4 @@
+fn apply(f: fn(Int64) -> Int64) -> Int64 { return f(5) }
+fn main() -> Unit effects [io.stdout] {
+    let _ = apply(|x: Int64| -> Int64 { print(x); return x })
+}

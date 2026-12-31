@@ -1,0 +1,6 @@
+
+fn main() -> Unit {
+    let a = DynamicMoney::new("USD", 10.00)
+    let b = DynamicMoney::new("EUR", 5.00)
+    let _boom = a.add(b).unwrap()
+}

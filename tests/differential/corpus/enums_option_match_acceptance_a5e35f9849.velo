@@ -1,0 +1,4 @@
+
+enum Msg { Empty, Text(String) }
+fn main() -> Unit effects [io.stdout] {
+    let m = Msg::Text(

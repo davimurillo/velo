@@ -1,0 +1,5 @@
+fn main() -> Unit {
+    let d = 0.1
+    let f: Float64 = 0.2f64
+    let bad = d + f
+}

@@ -1,0 +1,17 @@
+
+struct Account {
+    code: String,
+    balance: Decimal,
+}
+
+fn add_entry(m: &mut HashMap<Int64, Account>, id: Int64, code: String, bal: Decimal) -> Unit {
+    m.insert(id, Account { code: code, balance: bal })
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. HashMap<String, Decimal> with updates, removals, tombstones, and multiple rehashes (>20 keys)
+    let mut ledger = HashMap::<String, Decimal>::new()
+    assert(ledger.is_empty())
+    assert(ledger.len() == 0)
+
+    ledger.insert(

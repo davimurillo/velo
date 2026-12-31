@@ -1,0 +1,6 @@
+
+#[repr(C)]
+fn not_a_struct() -> Unit {}
+
+#[repr(packed)]
+struct Packed { a: Int64 }

@@ -1,0 +1,5 @@
+fn main() -> Unit {
+    let a: UInt8 = 200
+    let b: UInt8 = 100
+    let _c = a + b
+}

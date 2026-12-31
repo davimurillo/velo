@@ -1,0 +1,16 @@
+
+fn read_str(s: &String) -> Unit effects [io.stdout] {
+    print(s)
+}
+
+fn read_mut(x: &mut Int64) -> Unit effects [io.stdout] {
+    print(x)
+}
+
+fn pass_through(s: &String) -> &String {
+    return s
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // Multiple simultaneous immutable borrows
+    let msg = 

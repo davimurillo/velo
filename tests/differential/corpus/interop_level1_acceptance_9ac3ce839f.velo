@@ -1,0 +1,10 @@
+
+struct PlainStruct { x: Int64 }
+extern "C" {
+    fn bad_str(s: String) -> Int64
+    fn bad_plain(p: PlainStruct) -> PlainStruct
+    fn bad_i32(x: Int32) -> Int64
+}
+pub extern "C" fn bad_vec(v: Vec<Int64>) -> Result<Int64, Error> {
+    return Ok(v.len())
+}

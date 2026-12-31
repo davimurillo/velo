@@ -1,0 +1,11 @@
+
+fn main() -> Unit effects [io.stdout] {
+    let mut acc = 0
+    let mut i = 1
+    while i <= 5 {
+        acc = acc + i
+        i = i + 1
+    }
+    assert(acc == 15)
+    print(acc)
+}

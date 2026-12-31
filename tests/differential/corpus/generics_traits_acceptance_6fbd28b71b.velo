@@ -1,0 +1,83 @@
+
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<A, B> Pair<A, B> {
+    fn new(first: A, second: B) -> Self {
+        return Self { first, second }
+    }
+}
+
+struct Holder<T> {
+    item: T,
+}
+
+enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
+
+impl<L, R> Either<L, R> {
+    fn is_left(&self) -> Bool {
+        return match self {
+            Either::Left(_) => true,
+            Either::Right(_) => false,
+        }
+    }
+}
+
+fn identity<T>(x: T) -> T {
+    return x
+}
+
+fn swap_pair<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+    return Pair::<B, A> {
+        first: p.second,
+        second: p.first,
+    }
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. Generic function inference & turbofish across Int64, Decimal, String
+    let a = identity(10)
+    let b = identity::<Decimal>(0.1) + identity(0.2)
+    let s = identity("VELO-M12")
+    assert(a == 10)
+    assert(b == 0.3)
+    assert(s == "VELO-M12")
+
+    // 2. Generic struct construction (associated fn + inferred literal) and generic swap
+    let p1 = Pair::<Int64, Decimal>::new(7, 42.50)
+    let p2 = swap_pair(p1)
+    assert(p2.first == 42.50)
+    assert(p2.second == 7)
+
+    // Inferred struct literal
+    let h = Holder { item: p2 }
+    assert(h.item.first == 42.50)
+
+    // 3. Generic enum with exhaustive match and generic impl
+    let e_ok: Either<String, Decimal> = Either::<String, Decimal>::Right(99.95)
+    let e_err: Either<String, Decimal> = Either::<String, Decimal>::Left("DECLINED")
+    assert(!e_ok.is_left())
+    assert(e_err.is_left())
+
+    let v1 = match &e_ok {
+        Either::Left(_) => 0.00,
+        Either::Right(d) => d,
+    }
+    let v2 = match &e_err {
+        Either::Left(msg) => msg,
+        Either::Right(_) => "OK",
+    }
+    assert(v1 == 99.95)
+    assert(v2 == "DECLINED")
+
+    print(b)
+    print(h.item.first)
+    print(v1)
+    print(v2)
+    return Ok(())
+}

@@ -1,0 +1,5 @@
+
+fn bad_run(g: &mut TaskGroup<Int64>) -> TaskReport<Int64> effects [concurrency.task] {
+    return g.run()
+}
+fn main() -> Unit {}

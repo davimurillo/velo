@@ -1,0 +1,52 @@
+
+fn main() -> Result<Unit, Error> effects [io.stdout, concurrency.task] {
+    // 1. `collect_all` executes all tasks and preserves secondary task errors
+    let mut g = TaskGroup::<Decimal>::collect_all()
+    g.spawn(|_tok| {
+        let v = Decimal::parse("not-a-decimal")?
+        return Ok(v)
+    })
+    g.spawn(|tok| {
+        tok.check()?
+        return Ok(42.50)
+    })
+    g.spawn(|_tok| {
+        return Err(Error::task_failed())
+    })
+
+    let rep = g.run()
+    assert(rep.policy_name() == "collect_all")
+    assert(rep.is_err())
+    assert(rep.completed_count() == 1)
+    assert(rep.cancelled_count() == 0)
+    // Primary error is AbiStatus::InvalidFormat (5) from Task 0; secondary is TaskFailed (12) from Task 2
+    assert(rep.primary_error().unwrap().code() == 5)
+    let secs = rep.secondary_errors()
+    assert(secs.len() == 1)
+    assert(secs[0] == Error::task_failed())
+    assert(secs[0].code() == 12)
+
+    // 2. Cooperative cancellation via `token.check()?` when group is cancelled under `collect_all`
+    let mut g2 = TaskGroup::<Int64>::collect_all()
+    g2.spawn(|tok| {
+        assert(tok.is_cancelled())
+        tok.check()?
+        return Ok(1)
+    })
+    g2.spawn(|tok| {
+        tok.check()?
+        return Ok(2)
+    })
+    g2.cancel()
+    let rep2 = g2.run()
+    assert(rep2.is_err())
+    assert(rep2.primary_error().unwrap().code() == 11)
+    assert(rep2.cancelled_count() == 1)
+    assert(rep2.secondary_errors().is_empty())
+
+    print(rep.policy_name())
+    print(rep.primary_error().unwrap().code())
+    print(secs[0].code())
+    print(rep2.primary_error().unwrap().code())
+    return Ok(())
+}

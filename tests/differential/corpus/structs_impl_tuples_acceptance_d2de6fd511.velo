@@ -1,0 +1,13 @@
+
+struct Counter { n: Int64 }
+impl Counter {
+    fn inc(&mut self) -> Unit { self.n = self.n + 1 }
+    fn get(&self) -> Int64 { return self.n }
+}
+fn inspect(c: &Counter) -> Unit effects [io.stdout] { print(c.get()) }
+fn main() -> Unit effects [io.stdout] {
+    let mut c = Counter { n: 1 }
+    let r = &c
+    c.inc()
+    inspect(r)
+}

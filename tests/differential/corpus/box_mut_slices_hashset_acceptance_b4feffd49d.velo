@@ -1,0 +1,110 @@
+
+fn sort_slice(buf: &mut [Int64]) -> Unit {
+    let n = buf.len()
+    let mut i = 0
+    while i < n {
+        let mut j = i + 1
+        while j < n {
+            if buf[j] < buf[i] {
+                buf.swap(i, j)
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+fn sum_immut(s: &[Int64]) -> Int64 {
+    let mut acc = 0
+    for x in s {
+        acc = acc + x
+    }
+    return acc
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    // 1. `&mut [Int64]`: index write, sub-slice, swap, as_slice, for-loop, and NLL release
+    let mut v: Vec<Int64> = [50, 10, 40, 20, 30]
+    let mut mid = v.slice_mut(1, 4)
+    assert(mid.len() == 3)
+    assert(!mid.is_empty())
+    assert(mid.get(1).unwrap() == 40)
+    assert(mid.get(3).is_none())
+    mid[1] = 45
+    let mut sub = mid[0..2]
+    sub.swap(0, 1)
+    assert(sub[0] == 45)
+    assert(sub[1] == 10)
+
+    // After NLL release of `sub` and `mid`, `v` reflects in-place edits: [50, 45, 10, 20, 30]
+    assert(v[1] == 45)
+    assert(v[2] == 10)
+    v.swap(0, 4)
+    // Now [30, 45, 10, 20, 50]
+    let mut full = v.as_mut_slice()
+    let full_len = full.len()
+    sort_slice(full[0..full_len])
+    let mut loop_sum = 0
+    for item in full {
+        loop_sum = loop_sum + item
+    }
+    assert(loop_sum == 155)
+    assert(sum_immut(full.as_slice()) == 155)
+
+    // Verify backing Vec is sorted after NLL
+    assert(v[0] == 10)
+    assert(v[1] == 20)
+    assert(v[2] == 30)
+    assert(v[3] == 45)
+    assert(v[4] == 50)
+
+    // 2. Deterministic insertion-ordered `HashSet<String>` (contains does NOT move String)
+    let mut names = HashSet::<String>::new()
+    assert(names.is_empty())
+    assert(names.insert("alpha"))
+    assert(names.insert("beta"))
+    assert(names.insert("gamma"))
+    assert(!names.insert("beta"))
+    assert(names.len() == 3)
+
+    let probe = "beta"
+    assert(names.contains(probe))
+    assert(probe == "beta")
+    assert(names.remove("beta"))
+    assert(!names.remove("beta"))
+    assert(!names.contains("beta"))
+    assert(names.len() == 2)
+
+    let vec_names = names.to_vec()
+    assert(vec_names.len() == 2)
+    assert(vec_names[0] == "alpha")
+    assert(vec_names[1] == "gamma")
+
+    for name in &names {
+        print(name)
+    }
+
+    // 3. `HashSet<UInt32>` and canonical `HashSet<Decimal>` (`1.0 == 1.00`)
+    let mut ids = HashSet::<UInt32>::new()
+    assert(ids.insert(7u32))
+    assert(ids.insert(42u32))
+    assert(!ids.insert(7u32))
+    assert(ids.contains(42u32))
+    let mut id_sum: UInt32 = 0u32
+    for id in ids {
+        id_sum = id_sum + id
+    }
+    assert(id_sum == 49u32)
+
+    let mut prices = HashSet::<Decimal>::new()
+    assert(prices.insert(1.0))
+    assert(!prices.insert(1.00))
+    assert(prices.insert(2.50))
+    assert(prices.contains(1.000))
+    assert(prices.len() == 2)
+
+    print(loop_sum)
+    print(id_sum)
+    print(prices.len())
+    return Ok(())
+}

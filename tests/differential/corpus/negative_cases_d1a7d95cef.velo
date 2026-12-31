@@ -1,0 +1,7 @@
+
+fn broken() -> Unit {
+    let s = "unterminated
+    let a =
+    let b = 0.1
+    assert( )
+}

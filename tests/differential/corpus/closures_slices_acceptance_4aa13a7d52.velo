@@ -1,0 +1,9 @@
+
+fn main() -> Unit {
+    let mut v = [1, 2, 3]
+    let s = v[0..2]
+    let first = s[0]
+    assert(first == 1)
+    v.push(4)
+    assert(v.len() == 4)
+}

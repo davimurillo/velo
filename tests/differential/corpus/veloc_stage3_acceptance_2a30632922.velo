@@ -1,0 +1,10 @@
+trait Priced { fn price(&self) -> Decimal }
+impl Priced for Decimal { fn price(&self) -> Decimal { return *self } }
+fn total_boxed<T: Priced>(b: &Box<T>, f: fn(Decimal) -> Decimal) -> Decimal { return f(b.as_ref().price()) }
+fn main() -> Unit effects [io.stdout] {
+    let b = Box::new(10.00)
+    let tax = 0.18
+    let out = total_boxed::<Decimal>(&b, |x: Decimal| -> Decimal { return x * (1.00 + tax) })
+    assert(out == 11.8000)
+    print(out)
+}

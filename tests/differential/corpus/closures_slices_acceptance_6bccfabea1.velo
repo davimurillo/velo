@@ -1,0 +1,8 @@
+
+fn leak_slice() -> &[Int64] {
+    let v = [10, 20, 30]
+    return v[0..2]
+}
+fn main() -> Unit {
+    let _s = leak_slice()
+}

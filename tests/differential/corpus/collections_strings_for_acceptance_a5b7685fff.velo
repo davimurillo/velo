@@ -1,0 +1,7 @@
+
+fn main() -> Unit {
+    let mut xs = [1, 2, 3]
+    for x in xs {
+        xs.push(x)
+    }
+}

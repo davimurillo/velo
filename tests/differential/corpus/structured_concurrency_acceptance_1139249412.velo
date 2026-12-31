@@ -1,0 +1,9 @@
+
+fn worker() -> TaskReport<Int64> effects [concurrency.task] {
+    let mut g = TaskGroup::<Int64>::new()
+    g.spawn(|_t| Ok(1))
+    return g.run()
+}
+fn main() -> Unit {
+    let _r = worker()
+}

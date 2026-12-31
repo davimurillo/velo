@@ -1,0 +1,6 @@
+
+fn main() -> Unit {
+    let x = 10
+    let r = &mut x
+    print(r)
+}

@@ -1,0 +1,4 @@
+
+fn main() -> Unit {
+    print("forbidden without effects")
+}

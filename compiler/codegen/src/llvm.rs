@@ -6,7 +6,7 @@
 //! via `alloca %VeloDec` with zero heap allocation.
 
 use crate::{CodegenBackend, Target};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use velo_diagnostics::Diagnostic;
 use velo_ir::{CmpOp, FuncId, InstKind, IrFunction, IrModule, IrType, Terminator, ValueId};
@@ -26,6 +26,319 @@ impl CodegenBackend for LlvmIrBackend {
         Ok(ir_text.into_bytes())
     }
 }
+
+/// Inline `Decimal` fast paths (VELO-SPEC-039). Operands whose magnitudes fit in 64 bits and
+/// whose scales differ by at most 18 are computed exactly in `i128` registers, producing the
+/// same `(magnitude, scale, sign)` as the runtime engine; every other case falls back to the
+/// runtime call, so results stay bit-identical.
+const DEC_FAST_PATHS_LL: &str = r#"@velo_pow10_i64 = internal constant [19 x i64] [i64 1, i64 10, i64 100, i64 1000, i64 10000, i64 100000, i64 1000000, i64 10000000, i64 100000000, i64 1000000000, i64 10000000000, i64 100000000000, i64 1000000000000, i64 10000000000000, i64 100000000000000, i64 1000000000000000, i64 10000000000000000, i64 100000000000000000, i64 1000000000000000000]
+define internal %VeloDec @velo_dec_add_slow(%VeloDec %va, %VeloDec %vb) noinline cold {
+entry:
+  %ta = alloca %VeloDec, align 16
+  %tb = alloca %VeloDec, align 16
+  %to = alloca %VeloDec, align 16
+  store %VeloDec %va, ptr %ta
+  store %VeloDec %vb, ptr %tb
+  call void @velo_abi_v0_1_dec_add(ptr %ta, ptr %tb, ptr %to)
+  %vo = load %VeloDec, ptr %to
+  ret %VeloDec %vo
+}
+define internal %VeloDec @velo_dec_sub_slow(%VeloDec %va, %VeloDec %vb) noinline cold {
+entry:
+  %ta = alloca %VeloDec, align 16
+  %tb = alloca %VeloDec, align 16
+  %to = alloca %VeloDec, align 16
+  store %VeloDec %va, ptr %ta
+  store %VeloDec %vb, ptr %tb
+  call void @velo_abi_v0_1_dec_sub(ptr %ta, ptr %tb, ptr %to)
+  %vo = load %VeloDec, ptr %to
+  ret %VeloDec %vo
+}
+define internal %VeloDec @velo_dec_mul_slow(%VeloDec %va, %VeloDec %vb) noinline cold {
+entry:
+  %ta = alloca %VeloDec, align 16
+  %tb = alloca %VeloDec, align 16
+  %to = alloca %VeloDec, align 16
+  store %VeloDec %va, ptr %ta
+  store %VeloDec %vb, ptr %tb
+  call void @velo_abi_v0_1_dec_mul(ptr %ta, ptr %tb, ptr %to)
+  %vo = load %VeloDec, ptr %to
+  ret %VeloDec %vo
+}
+define internal i32 @velo_dec_cmp_slow(%VeloDec %va, %VeloDec %vb) noinline cold {
+entry:
+  %ta = alloca %VeloDec, align 16
+  %tb = alloca %VeloDec, align 16
+  store %VeloDec %va, ptr %ta
+  store %VeloDec %vb, ptr %tb
+  %rs = call i32 @velo_abi_v0_1_dec_cmp(ptr %ta, ptr %tb)
+  ret i32 %rs
+}
+define internal void @velo_dec_add_fast(ptr %a, ptr %b, ptr %o) alwaysinline {
+entry:
+  %alo = load i64, ptr %a
+  %ahip = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 1
+  %ahi = load i64, ptr %ahip
+  %ascp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 2
+  %asc = load i32, ptr %ascp
+  %angp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 3
+  %ang0 = load i32, ptr %angp
+  %ang = icmp ne i32 %ang0, 0
+  %blo = load i64, ptr %b
+  %bhip = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 1
+  %bhi = load i64, ptr %bhip
+  %bscp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 2
+  %bsc = load i32, ptr %bscp
+  %bngp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 3
+  %bng0 = load i32, ptr %bngp
+  %bng = icmp ne i32 %bng0, 0
+  %hor = or i64 %ahi, %bhi
+  %hz = icmp eq i64 %hor, 0
+  %alt = icmp ult i32 %asc, %bsc
+  %smax = select i1 %alt, i32 %bsc, i32 %asc
+  %smin = select i1 %alt, i32 %asc, i32 %bsc
+  %d = sub i32 %smax, %smin
+  %sok = icmp ule i32 %smax, 38
+  %dok = icmp ule i32 %d, 18
+  %c0 = and i1 %hz, %sok
+  %c = and i1 %c0, %dok
+  br i1 %c, label %fast, label %slow
+fast:
+  %dz = zext i32 %d to i64
+  %pp = getelementptr inbounds [19 x i64], ptr @velo_pow10_i64, i64 0, i64 %dz
+  %pw = load i64, ptr %pp
+  %bgt = icmp ult i32 %bsc, %asc
+  %af = select i1 %alt, i64 %pw, i64 1
+  %bf = select i1 %bgt, i64 %pw, i64 1
+  %am0 = zext i64 %alo to i128
+  %bm0 = zext i64 %blo to i128
+  %af1 = zext i64 %af to i128
+  %bf1 = zext i64 %bf to i128
+  %am = mul nuw i128 %am0, %af1
+  %bm = mul nuw i128 %bm0, %bf1
+  %anyneg = or i1 %ang, %bng
+  br i1 %anyneg, label %signed, label %pos
+pos:
+  %psum = add nuw i128 %am, %bm
+  %plo = trunc i128 %psum to i64
+  %psh = lshr i128 %psum, 64
+  %phi_ = trunc i128 %psh to i64
+  store i64 %plo, ptr %o
+  %pohip = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 1
+  store i64 %phi_, ptr %pohip
+  %poscp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 2
+  store i32 %smax, ptr %poscp
+  %pongp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 3
+  store i32 0, ptr %pongp
+  ret void
+signed:
+  %an = sub i128 0, %am
+  %bn = sub i128 0, %bm
+  %as2 = select i1 %ang, i128 %an, i128 %am
+  %bs2 = select i1 %bng, i128 %bn, i128 %bm
+  %sum = add i128 %as2, %bs2
+  %neg = icmp slt i128 %sum, 0
+  %nsum = sub i128 0, %sum
+  %mag = select i1 %neg, i128 %nsum, i128 %sum
+  %rlo = trunc i128 %mag to i64
+  %rsh = lshr i128 %mag, 64
+  %rhi = trunc i128 %rsh to i64
+  %rng = zext i1 %neg to i32
+  store i64 %rlo, ptr %o
+  %ohip = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 1
+  store i64 %rhi, ptr %ohip
+  %oscp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 2
+  store i32 %smax, ptr %oscp
+  %ongp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 3
+  store i32 %rng, ptr %ongp
+  ret void
+slow:
+  %va = load %VeloDec, ptr %a
+  %vb = load %VeloDec, ptr %b
+  %vo = call %VeloDec @velo_dec_add_slow(%VeloDec %va, %VeloDec %vb)
+  store %VeloDec %vo, ptr %o
+  ret void
+}
+define internal void @velo_dec_sub_fast(ptr %a, ptr %b, ptr %o) alwaysinline {
+entry:
+  %alo = load i64, ptr %a
+  %ahip = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 1
+  %ahi = load i64, ptr %ahip
+  %ascp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 2
+  %asc = load i32, ptr %ascp
+  %angp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 3
+  %ang0 = load i32, ptr %angp
+  %ang = icmp ne i32 %ang0, 0
+  %blo = load i64, ptr %b
+  %bhip = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 1
+  %bhi = load i64, ptr %bhip
+  %bscp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 2
+  %bsc = load i32, ptr %bscp
+  %bngp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 3
+  %bng0 = load i32, ptr %bngp
+  %bngn = icmp ne i32 %bng0, 0
+  %bng = xor i1 %bngn, true
+  %hor = or i64 %ahi, %bhi
+  %hz = icmp eq i64 %hor, 0
+  %alt = icmp ult i32 %asc, %bsc
+  %smax = select i1 %alt, i32 %bsc, i32 %asc
+  %smin = select i1 %alt, i32 %asc, i32 %bsc
+  %d = sub i32 %smax, %smin
+  %sok = icmp ule i32 %smax, 38
+  %dok = icmp ule i32 %d, 18
+  %c0 = and i1 %hz, %sok
+  %c = and i1 %c0, %dok
+  br i1 %c, label %fast, label %slow
+fast:
+  %dz = zext i32 %d to i64
+  %pp = getelementptr inbounds [19 x i64], ptr @velo_pow10_i64, i64 0, i64 %dz
+  %pw = load i64, ptr %pp
+  %bgt = icmp ult i32 %bsc, %asc
+  %af = select i1 %alt, i64 %pw, i64 1
+  %bf = select i1 %bgt, i64 %pw, i64 1
+  %am0 = zext i64 %alo to i128
+  %bm0 = zext i64 %blo to i128
+  %af1 = zext i64 %af to i128
+  %bf1 = zext i64 %bf to i128
+  %am = mul nuw i128 %am0, %af1
+  %bm = mul nuw i128 %bm0, %bf1
+  %an = sub i128 0, %am
+  %bn = sub i128 0, %bm
+  %as2 = select i1 %ang, i128 %an, i128 %am
+  %bs2 = select i1 %bng, i128 %bn, i128 %bm
+  %sum = add i128 %as2, %bs2
+  %neg = icmp slt i128 %sum, 0
+  %nsum = sub i128 0, %sum
+  %mag = select i1 %neg, i128 %nsum, i128 %sum
+  %rlo = trunc i128 %mag to i64
+  %rsh = lshr i128 %mag, 64
+  %rhi = trunc i128 %rsh to i64
+  %rng = zext i1 %neg to i32
+  store i64 %rlo, ptr %o
+  %ohip = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 1
+  store i64 %rhi, ptr %ohip
+  %oscp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 2
+  store i32 %smax, ptr %oscp
+  %ongp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 3
+  store i32 %rng, ptr %ongp
+  ret void
+slow:
+  %va = load %VeloDec, ptr %a
+  %vb = load %VeloDec, ptr %b
+  %vo = call %VeloDec @velo_dec_sub_slow(%VeloDec %va, %VeloDec %vb)
+  store %VeloDec %vo, ptr %o
+  ret void
+}
+define internal void @velo_dec_mul_fast(ptr %a, ptr %b, ptr %o) alwaysinline {
+entry:
+  %alo = load i64, ptr %a
+  %ahip = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 1
+  %ahi = load i64, ptr %ahip
+  %ascp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 2
+  %asc = load i32, ptr %ascp
+  %angp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 3
+  %ang = load i32, ptr %angp
+  %blo = load i64, ptr %b
+  %bhip = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 1
+  %bhi = load i64, ptr %bhip
+  %bscp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 2
+  %bsc = load i32, ptr %bscp
+  %bngp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 3
+  %bng = load i32, ptr %bngp
+  %hor = or i64 %ahi, %bhi
+  %lor = or i64 %alo, %blo
+  %hz = icmp eq i64 %hor, 0
+  %lok = icmp sge i64 %lor, 0
+  %ssum = add i32 %asc, %bsc
+  %sok = icmp ule i32 %ssum, 38
+  %c0 = and i1 %hz, %lok
+  %c = and i1 %c0, %sok
+  br i1 %c, label %fast, label %slow
+fast:
+  %am = zext i64 %alo to i128
+  %bm = zext i64 %blo to i128
+  %prod = mul nuw i128 %am, %bm
+  %nz = icmp ne i128 %prod, 0
+  %sx = xor i32 %ang, %bng
+  %sxn = icmp ne i32 %sx, 0
+  %neg = and i1 %sxn, %nz
+  %rlo = trunc i128 %prod to i64
+  %rsh = lshr i128 %prod, 64
+  %rhi = trunc i128 %rsh to i64
+  %rng = zext i1 %neg to i32
+  store i64 %rlo, ptr %o
+  %ohip = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 1
+  store i64 %rhi, ptr %ohip
+  %oscp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 2
+  store i32 %ssum, ptr %oscp
+  %ongp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 3
+  store i32 %rng, ptr %ongp
+  ret void
+slow:
+  %va = load %VeloDec, ptr %a
+  %vb = load %VeloDec, ptr %b
+  %vo = call %VeloDec @velo_dec_mul_slow(%VeloDec %va, %VeloDec %vb)
+  store %VeloDec %vo, ptr %o
+  ret void
+}
+define internal i32 @velo_dec_cmp_fast(ptr %a, ptr %b) alwaysinline {
+entry:
+  %alo = load i64, ptr %a
+  %ahip = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 1
+  %ahi = load i64, ptr %ahip
+  %ascp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 2
+  %asc = load i32, ptr %ascp
+  %angp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 3
+  %ang0 = load i32, ptr %angp
+  %ang = icmp ne i32 %ang0, 0
+  %blo = load i64, ptr %b
+  %bhip = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 1
+  %bhi = load i64, ptr %bhip
+  %bscp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 2
+  %bsc = load i32, ptr %bscp
+  %bngp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 3
+  %bng0 = load i32, ptr %bngp
+  %bng = icmp ne i32 %bng0, 0
+  %hor = or i64 %ahi, %bhi
+  %hz = icmp eq i64 %hor, 0
+  %alt = icmp ult i32 %asc, %bsc
+  %smax = select i1 %alt, i32 %bsc, i32 %asc
+  %smin = select i1 %alt, i32 %asc, i32 %bsc
+  %d = sub i32 %smax, %smin
+  %sok = icmp ule i32 %smax, 38
+  %dok = icmp ule i32 %d, 18
+  %c0 = and i1 %hz, %sok
+  %c = and i1 %c0, %dok
+  br i1 %c, label %fast, label %slow
+fast:
+  %dz = zext i32 %d to i64
+  %pp = getelementptr inbounds [19 x i64], ptr @velo_pow10_i64, i64 0, i64 %dz
+  %pw = load i64, ptr %pp
+  %bgt = icmp ult i32 %bsc, %asc
+  %af = select i1 %alt, i64 %pw, i64 1
+  %bf = select i1 %bgt, i64 %pw, i64 1
+  %am0 = zext i64 %alo to i128
+  %bm0 = zext i64 %blo to i128
+  %af1 = zext i64 %af to i128
+  %bf1 = zext i64 %bf to i128
+  %am = mul nuw i128 %am0, %af1
+  %bm = mul nuw i128 %bm0, %bf1
+  %an = sub i128 0, %am
+  %bn = sub i128 0, %bm
+  %as2 = select i1 %ang, i128 %an, i128 %am
+  %bs2 = select i1 %bng, i128 %bn, i128 %bm
+  %lt = icmp slt i128 %as2, %bs2
+  %gt = icmp sgt i128 %as2, %bs2
+  %gz = zext i1 %gt to i32
+  %r = select i1 %lt, i32 -1, i32 %gz
+  ret i32 %r
+slow:
+  %va = load %VeloDec, ptr %a
+  %vb = load %VeloDec, ptr %b
+  %rs = call i32 @velo_dec_cmp_slow(%VeloDec %va, %VeloDec %vb)
+  ret i32 %rs
+}
+"#;
 
 /// Emits complete, self-contained LLVM IR text (`.ll`) for a verified [`IrModule`].
 pub fn emit_llvm_ir(module: &IrModule) -> String {
@@ -96,6 +409,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare void @velo_abi_v0_1_dec_sub(ptr, ptr, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_dec_mul(ptr, ptr, ptr)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_1_dec_cmp(ptr, ptr)").unwrap();
+    out.push_str(DEC_FAST_PATHS_LL);
     writeln!(out, "declare void @velo_abi_v0_1_dec_div_exact(ptr, ptr, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_dec_div_round(ptr, ptr, i32, i32, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_1_dec_round(ptr, i32, i32, ptr)").unwrap();
@@ -217,10 +531,12 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         })
         .collect();
 
+    let mut dec_specs: BTreeSet<(u8, u8, u8)> = BTreeSet::new();
     for func in &module.functions {
-        emit_function(module, func, &fn_names, &mut out);
+        emit_function(module, func, &fn_names, &mut dec_specs, &mut out);
         writeln!(out).unwrap();
     }
+    emit_dec_specializations(&dec_specs, &mut out);
 
     // Emit native C `main() -> i32` wrapper ONLY when the VELO module defines `fn main()`
     // (pure library modules exporting `pub extern "C" fn` link directly into external C/Rust hosts!)
@@ -260,6 +576,164 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
 
 /// Returns `true` when an `extern "C"` parameter or return passes via portable pointer (`const T*` / `T* out`)
 /// to guarantee identical C99 ABI across `arm64`, `x86_64`, and Windows without struct-register divergence (`VELO-SPEC-019`).
+/// Static `Decimal` scale hints per SSA value (VELO-SPEC-039). A hint is speculative: every
+/// specialized operation re-checks the runtime scales and falls back to the generic path, so a
+/// wrong hint only costs speed, never exactness.
+fn dec_scale_hints(func: &IrFunction) -> HashMap<u32, u8> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum L {
+        Known(u8),
+        Varies,
+    }
+    let mut vals: HashMap<u32, u8> = HashMap::new();
+    let mut locals: HashMap<u32, L> = HashMap::new();
+    let mut borrowed: HashSet<u32> = HashSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.instructions {
+            match &inst.kind {
+                InstKind::Borrow { local, .. } | InstKind::BorrowField { local, .. } => {
+                    borrowed.insert(local.0);
+                }
+                _ => {}
+            }
+        }
+    }
+    for _ in 0..16 {
+        let mut changed = false;
+        for bb in &func.blocks {
+            for inst in &bb.instructions {
+                let dst = inst.result.0;
+                let h = match &inst.kind {
+                    InstKind::ConstDecimal(d) => Some(d.into_sign_magnitude().2),
+                    InstKind::DecAdd(l, r) | InstKind::DecSub(l, r) => {
+                        match (vals.get(&l.0), vals.get(&r.0)) {
+                            (Some(a), Some(b)) if a.abs_diff(*b) <= 18 => Some(*a.max(b)),
+                            _ => None,
+                        }
+                    }
+                    InstKind::DecMul(l, r) => match (vals.get(&l.0), vals.get(&r.0)) {
+                        (Some(a), Some(b)) if (*a as u16 + *b as u16) <= 38 => Some(a + b),
+                        _ => None,
+                    },
+                    InstKind::DecNeg(v) => vals.get(&v.0).copied(),
+                    InstKind::LocalGet(lid) if !borrowed.contains(&lid.0) => match locals.get(&lid.0) {
+                        Some(L::Known(s)) => Some(*s),
+                        _ => None,
+                    },
+                    InstKind::LocalSet(lid, v) => {
+                        let incoming = match vals.get(&v.0) {
+                            Some(s) => L::Known(*s),
+                            None => L::Varies,
+                        };
+                        let next = match locals.get(&lid.0) {
+                            None => incoming,
+                            Some(L::Known(s)) if incoming == L::Known(*s) => L::Known(*s),
+                            _ => L::Varies,
+                        };
+                        if locals.get(&lid.0) != Some(&next) {
+                            locals.insert(lid.0, next);
+                            changed = true;
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                match h {
+                    Some(s) => {
+                        if vals.get(&dst) != Some(&s) {
+                            vals.insert(dst, s);
+                            changed = true;
+                        }
+                    }
+                    None => {
+                        if vals.remove(&dst).is_some() {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            return vals;
+        }
+    }
+    // No fixpoint within the budget: give up on hints for this function (always sound).
+    HashMap::new()
+}
+
+/// Picks the scale-specialized helper for a `Decimal` binary op (0 add, 1 sub, 2 mul).
+fn dec_spec_callee(
+    op: u8,
+    l: u32,
+    r: u32,
+    hints: &HashMap<u32, u8>,
+    specs: &mut BTreeSet<(u8, u8, u8)>,
+) -> Option<String> {
+    let (sa, sb) = (*hints.get(&l)?, *hints.get(&r)?);
+    specs.insert((op, sa, sb));
+    let name = ["add", "sub", "mul"][op as usize];
+    Some(format!("velo_dec_{name}_k{sa}_{sb}"))
+}
+
+/// Emits the scale-specialized helpers requested by [`dec_spec_callee`]. Each guards on
+/// `hi == 0`, non-negative operands and the exact runtime scales, computing with constant
+/// scale factors; any other input goes to the generic (still exact) path.
+fn emit_dec_specializations(specs: &BTreeSet<(u8, u8, u8)>, out: &mut String) {
+    let mut generic_needed = [false; 3];
+    for &(op, sa, sb) in specs {
+        generic_needed[op as usize] = true;
+        let name = ["add", "sub", "mul"][op as usize];
+        let rs: u32 = if op == 2 { sa as u32 + sb as u32 } else { sa.max(sb) as u32 };
+        let (fa, fb): (u64, u64) = if op == 2 {
+            (1, 1)
+        } else {
+            (10u64.pow(rs - sa as u32), 10u64.pow(rs - sb as u32))
+        };
+        writeln!(out, "define internal void @velo_dec_{name}_k{sa}_{sb}(ptr %a, ptr %b, ptr %o) alwaysinline {{").unwrap();
+        out.push_str("entry:\n");
+        out.push_str("  %alo = load i64, ptr %a\n  %ahip = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 1\n  %ahi = load i64, ptr %ahip\n");
+        out.push_str("  %ascp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 2\n  %asc = load i32, ptr %ascp\n");
+        out.push_str("  %angp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 3\n  %ang = load i32, ptr %angp\n");
+        out.push_str("  %blo = load i64, ptr %b\n  %bhip = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 1\n  %bhi = load i64, ptr %bhip\n");
+        out.push_str("  %bscp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 2\n  %bsc = load i32, ptr %bscp\n");
+        out.push_str("  %bngp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 3\n  %bng = load i32, ptr %bngp\n");
+        out.push_str("  %hor = or i64 %ahi, %bhi\n  %hz = icmp eq i64 %hor, 0\n");
+        writeln!(out, "  %sae = icmp eq i32 %asc, {sa}\n  %sbe = icmp eq i32 %bsc, {sb}").unwrap();
+        out.push_str("  %ngo = or i32 %ang, %bng\n  %pz = icmp eq i32 %ngo, 0\n");
+        out.push_str("  %c0 = and i1 %hz, %sae\n  %c1 = and i1 %c0, %sbe\n  %c2 = and i1 %c1, %pz\n");
+        if op == 2 {
+            out.push_str("  %lor = or i64 %alo, %blo\n  %lok = icmp sge i64 %lor, 0\n  %c = and i1 %c2, %lok\n");
+        } else {
+            out.push_str("  %c = and i1 %c2, true\n");
+        }
+        out.push_str("  br i1 %c, label %fast, label %gen\nfast:\n");
+        out.push_str("  %am0 = zext i64 %alo to i128\n  %bm0 = zext i64 %blo to i128\n");
+        writeln!(out, "  %am = mul nuw i128 %am0, {fa}\n  %bm = mul nuw i128 %bm0, {fb}").unwrap();
+        match op {
+            0 => out.push_str("  %res = add nuw i128 %am, %bm\n  br label %done\n"),
+            1 => out.push_str("  %ge = icmp uge i128 %am, %bm\n  %res = sub nuw i128 %am, %bm\n  br i1 %ge, label %done, label %gen\n"),
+            _ => out.push_str("  %res = mul nuw i128 %am, %bm\n  br label %done\n"),
+        }
+        out.push_str("done:\n  %rlo = trunc i128 %res to i64\n  %rsh = lshr i128 %res, 64\n  %rhi = trunc i128 %rsh to i64\n");
+        out.push_str("  store i64 %rlo, ptr %o\n  %ohip = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 1\n  store i64 %rhi, ptr %ohip\n");
+        writeln!(out, "  %oscp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 2\n  store i32 {rs}, ptr %oscp").unwrap();
+        out.push_str("  %ongp = getelementptr inbounds %VeloDec, ptr %o, i32 0, i32 3\n  store i32 0, ptr %ongp\n  ret void\n");
+        out.push_str("gen:\n  %va = load %VeloDec, ptr %a\n  %vb = load %VeloDec, ptr %b\n");
+        writeln!(out, "  %vo = call %VeloDec @velo_dec_{name}_val(%VeloDec %va, %VeloDec %vb)\n  store %VeloDec %vo, ptr %o\n  ret void\n}}").unwrap();
+    }
+    for (op, needed) in generic_needed.iter().enumerate() {
+        if !needed {
+            continue;
+        }
+        let name = ["add", "sub", "mul"][op];
+        writeln!(
+            out,
+            "define internal %VeloDec @velo_dec_{name}_val(%VeloDec %va, %VeloDec %vb) noinline {{\nentry:\n  %ta = alloca %VeloDec, align 16\n  %tb = alloca %VeloDec, align 16\n  %to = alloca %VeloDec, align 16\n  store %VeloDec %va, ptr %ta\n  store %VeloDec %vb, ptr %tb\n  call void @velo_dec_{name}_fast(ptr %ta, ptr %tb, ptr %to)\n  %vo = load %VeloDec, ptr %to\n  ret %VeloDec %vo\n}}"
+        )
+        .unwrap();
+    }
+}
+
 fn is_c_abi_indirect(ty: &IrType) -> bool {
     matches!(ty, IrType::Decimal | IrType::Struct(_))
 }
@@ -448,8 +922,10 @@ fn emit_function(
     module: &IrModule,
     func: &IrFunction,
     fn_names: &HashMap<FuncId, String>,
+    dec_specs: &mut BTreeSet<(u8, u8, u8)>,
     out: &mut String,
 ) {
+    let scale_hints = dec_scale_hints(func);
     let is_extern = func.extern_abi.is_some();
     let is_indirect_extern_ret = is_extern && is_c_abi_indirect(&func.return_type);
     let is_void_extern = is_extern && (func.return_type == IrType::Unit || is_indirect_extern_ret);
@@ -1026,19 +1502,22 @@ fn emit_function(
                     writeln!(out, "  call void @velo_abi_v0_1_dec_neg(ptr %val_{}, ptr %val_{dst})", v.0).unwrap();
                 }
                 InstKind::DecAdd(l, r) => {
-                    writeln!(out, "  call void @velo_abi_v0_1_dec_add(ptr %val_{}, ptr %val_{}, ptr %val_{dst})", l.0, r.0).unwrap();
+                    let callee = dec_spec_callee(0, l.0, r.0, &scale_hints, dec_specs).unwrap_or_else(|| "velo_dec_add_fast".to_string());
+                    writeln!(out, "  call void @{callee}(ptr %val_{}, ptr %val_{}, ptr %val_{dst})", l.0, r.0).unwrap();
                 }
                 InstKind::DecSub(l, r) => {
-                    writeln!(out, "  call void @velo_abi_v0_1_dec_sub(ptr %val_{}, ptr %val_{}, ptr %val_{dst})", l.0, r.0).unwrap();
+                    let callee = dec_spec_callee(1, l.0, r.0, &scale_hints, dec_specs).unwrap_or_else(|| "velo_dec_sub_fast".to_string());
+                    writeln!(out, "  call void @{callee}(ptr %val_{}, ptr %val_{}, ptr %val_{dst})", l.0, r.0).unwrap();
                 }
                 InstKind::DecMul(l, r) => {
-                    writeln!(out, "  call void @velo_abi_v0_1_dec_mul(ptr %val_{}, ptr %val_{}, ptr %val_{dst})", l.0, r.0).unwrap();
+                    let callee = dec_spec_callee(2, l.0, r.0, &scale_hints, dec_specs).unwrap_or_else(|| "velo_dec_mul_fast".to_string());
+                    writeln!(out, "  call void @{callee}(ptr %val_{}, ptr %val_{}, ptr %val_{dst})", l.0, r.0).unwrap();
                 }
                 InstKind::DecCmp(op, l, r) => {
                     let t1 = next_tmp();
                     let t2 = next_tmp();
                     let t3 = next_tmp();
-                    writeln!(out, "  %t{t1} = call i32 @velo_abi_v0_1_dec_cmp(ptr %val_{}, ptr %val_{})", l.0, r.0).unwrap();
+                    writeln!(out, "  %t{t1} = call i32 @velo_dec_cmp_fast(ptr %val_{}, ptr %val_{})", l.0, r.0).unwrap();
                     writeln!(out, "  %t{t2} = icmp {} i32 %t{t1}, 0", llvm_icmp(*op)).unwrap();
                     writeln!(out, "  %t{t3} = zext i1 %t{t2} to i32").unwrap();
                     writeln!(out, "  store i32 %t{t3}, ptr %val_{dst}").unwrap();

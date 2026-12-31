@@ -1,0 +1,2 @@
+fn id(x: Decimal) -> Decimal { return x }
+fn main() -> Unit effects [io.stdout] {

@@ -1,0 +1,16 @@
+
+const MAGIC: Int64 = 42
+const BYTE_TAG: UInt8 = 0x7fu8
+const TAX_RATE: Decimal = 0.18
+const ENABLED: Bool = true
+const LABEL: String = "VELOC"
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    assert(MAGIC + 8 == 50)
+    assert(BYTE_TAG == 127u8)
+    assert(100.00 * TAX_RATE == 18.0000)
+    assert(ENABLED)
+    assert(LABEL == "VELOC")
+    print("CONST_IR_OK")
+    return Ok(())
+}

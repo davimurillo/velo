@@ -1,0 +1,6 @@
+
+fn main() -> Unit {
+    let b = Box::new(42)
+    let _v = b.into_inner()
+    let _again = *b
+}

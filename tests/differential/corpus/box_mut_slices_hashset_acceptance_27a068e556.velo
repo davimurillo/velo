@@ -1,0 +1,7 @@
+
+fn main() -> Unit {
+    let mut v: Vec<Int64> = [1, 2, 3]
+    let mut ms = v.as_mut_slice()
+    let _len_conflict = v.len()
+    ms[0] = 7
+}

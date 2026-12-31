@@ -1,0 +1,18 @@
+
+struct Quote {
+    sku: String,
+    total: Decimal,
+}
+
+fn enqueue_quote(g: &mut TaskGroup<Quote>, sku: String, net: Decimal, tax: Decimal) -> Unit effects [concurrency.task] {
+    g.spawn_with_cleanup(|tok| {
+        tok.check()?
+        return Ok(Quote { sku: sku, total: net * (1.00 + tax) })
+    }, || {
+        return Ok(())
+    })
+}
+
+fn main() -> Result<Unit, Error> effects [io.stdout, concurrency.task] {
+    let mut g = TaskGroup::<Quote>::new()
+    enqueue_quote(&mut g, 

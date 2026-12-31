@@ -1,0 +1,6 @@
+trait Valued { fn value(&self) -> Decimal }
+fn take<T: Valued>(x: &T) -> Decimal { return x.value() }
+fn main() -> Unit {
+    let n = 42
+    let _ = take(&n)
+}

@@ -1,0 +1,5 @@
+fn main() -> Unit {
+    let x: Int8 = 127i8
+    let y = x + 1i8
+    assert(y > 0i8)
+}

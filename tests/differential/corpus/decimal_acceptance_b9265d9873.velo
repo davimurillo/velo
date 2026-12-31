@@ -1,0 +1,11 @@
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    let a = Money::<USD>::new(100.00)
+    let b = Money::<USD>::new(25.50)
+    let total = a + b
+    let fx = Rate::<USD, EUR>::new(0.925)
+    let eur = total.convert(fx, 2, RoundingMode::HALF_EVEN).unwrap()
+    assert(eur.amount() == 116.09)
+    print(eur)
+    return Ok(())
+}

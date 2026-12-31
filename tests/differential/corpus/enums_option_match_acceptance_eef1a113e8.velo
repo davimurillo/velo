@@ -1,0 +1,9 @@
+
+enum Bit { Zero, One }
+fn f(b: Bit) -> Int64 {
+    return match b {
+        _ => 0,
+        Bit::One => 1,
+    }
+}
+fn main() -> Unit {}

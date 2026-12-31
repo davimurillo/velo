@@ -1,0 +1,7 @@
+
+extern "C" {
+    fn c_add(a: Int64, b: Int64) -> Int64
+}
+fn main() -> Unit effects [ffi.unsafe] {
+    let _x = c_add(1, 2)
+}

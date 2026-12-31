@@ -1,0 +1,5 @@
+
+fn make_zero<T>() -> Int64 { return 0 }
+fn main() -> Unit {
+    let _z = make_zero()
+}

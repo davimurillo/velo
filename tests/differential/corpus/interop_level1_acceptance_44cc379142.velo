@@ -1,0 +1,5 @@
+
+extern "Pascal" {
+    fn foo(x: Int64) -> Int64
+}
+pub extern "Rust" fn bar(x: Int64) -> Int64 { return x }

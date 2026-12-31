@@ -1,0 +1,6 @@
+)
+    let _r5 = random_bytes(16)
+    exit(0i32)
+}
+
+fn main() -> Unit {}
