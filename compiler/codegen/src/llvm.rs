@@ -338,6 +338,128 @@ slow:
   %rs = call i32 @velo_dec_cmp_slow(%VeloDec %va, %VeloDec %vb)
   ret i32 %rs
 }
+define internal %VeloDecRes @velo_dec_div_round_slow(%VeloDec %va, %VeloDec %vb, i32 %ts, i32 %mode) noinline cold {
+entry:
+  %ta = alloca %VeloDec, align 16
+  %tb = alloca %VeloDec, align 16
+  %to = alloca %VeloDecRes, align 16
+  store %VeloDec %va, ptr %ta
+  store %VeloDec %vb, ptr %tb
+  call void @velo_abi_v0_1_dec_div_round(ptr %ta, ptr %tb, i32 %ts, i32 %mode, ptr %to)
+  %vo = load %VeloDecRes, ptr %to
+  ret %VeloDecRes %vo
+}
+define internal void @velo_dec_div_round_fast(ptr %a, ptr %b, i32 %ts, i32 %mode, ptr %o) alwaysinline {
+entry:
+  %alo = load i64, ptr %a
+  %ahip = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 1
+  %ahi = load i64, ptr %ahip
+  %ascp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 2
+  %asc = load i32, ptr %ascp
+  %angp = getelementptr inbounds %VeloDec, ptr %a, i32 0, i32 3
+  %ang = load i32, ptr %angp
+  %blo = load i64, ptr %b
+  %bhip = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 1
+  %bhi = load i64, ptr %bhip
+  %bscp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 2
+  %bsc = load i32, ptr %bscp
+  %bngp = getelementptr inbounds %VeloDec, ptr %b, i32 0, i32 3
+  %bng = load i32, ptr %bngp
+  %hor = or i64 %ahi, %bhi
+  %hz = icmp eq i64 %hor, 0
+  %bnz = icmp ne i64 %blo, 0
+  %tsok = icmp ule i32 %ts, 38
+  %s1 = add i32 %ts, %bsc
+  %shift = sub i32 %s1, %asc
+  %sh18 = add i32 %shift, 18
+  %shok = icmp ule i32 %sh18, 36
+  %c0 = and i1 %hz, %bnz
+  %c1 = and i1 %c0, %tsok
+  %c = and i1 %c1, %shok
+  br i1 %c, label %fast, label %slow
+fast:
+  %negsh = icmp slt i32 %shift, 0
+  %nshift = sub i32 0, %shift
+  %absh = select i1 %negsh, i32 %nshift, i32 %shift
+  %shz = zext i32 %absh to i64
+  %pp = getelementptr inbounds [19 x i64], ptr @velo_pow10_i64, i64 0, i64 %shz
+  %pw = load i64, ptr %pp
+  %na = select i1 %negsh, i64 1, i64 %pw
+  %nb = select i1 %negsh, i64 %pw, i64 1
+  %a128 = zext i64 %alo to i128
+  %b128 = zext i64 %blo to i128
+  %na128 = zext i64 %na to i128
+  %nb128 = zext i64 %nb to i128
+  %num = mul nuw i128 %a128, %na128
+  %den = mul nuw i128 %b128, %nb128
+  %nden = or i128 %num, %den
+  %nhi = lshr i128 %nden, 64
+  %small = icmp eq i128 %nhi, 0
+  br i1 %small, label %d64, label %d128
+d64:
+  %num64 = trunc i128 %num to i64
+  %den64 = trunc i128 %den to i64
+  %q64 = udiv i64 %num64, %den64
+  %r64 = urem i64 %num64, %den64
+  %q64w = zext i64 %q64 to i128
+  %r64w = zext i64 %r64 to i128
+  br label %round
+d128:
+  %q128 = udiv i128 %num, %den
+  %r128 = urem i128 %num, %den
+  br label %round
+round:
+  %q = phi i128 [ %q64w, %d64 ], [ %q128, %d128 ]
+  %rem = phi i128 [ %r64w, %d64 ], [ %r128, %d128 ]
+  %sx = xor i32 %ang, %bng
+  %neg = icmp ne i32 %sx, 0
+  %rem2 = shl nuw i128 %rem, 1
+  %gt = icmp ugt i128 %rem2, %den
+  %eq = icmp eq i128 %rem2, %den
+  %ge = or i1 %gt, %eq
+  %qlo = trunc i128 %q to i1
+  %eqodd = and i1 %eq, %qlo
+  %he = or i1 %gt, %eqodd
+  %notneg = xor i1 %neg, true
+  %m0 = icmp eq i32 %mode, 0
+  %m2 = icmp eq i32 %mode, 2
+  %m3 = icmp eq i32 %mode, 3
+  %m4 = icmp eq i32 %mode, 4
+  %m5 = icmp eq i32 %mode, 5
+  %u5 = select i1 %m5, i1 %notneg, i1 %he
+  %u4 = select i1 %m4, i1 %neg, i1 %u5
+  %u3 = select i1 %m3, i1 true, i1 %u4
+  %u2 = select i1 %m2, i1 false, i1 %u3
+  %u0 = select i1 %m0, i1 %ge, i1 %u2
+  %rnz = icmp ne i128 %rem, 0
+  %up = and i1 %rnz, %u0
+  %inc = zext i1 %up to i128
+  %qr = add nuw i128 %q, %inc
+  %qnz = icmp ne i128 %qr, 0
+  %rneg = and i1 %neg, %qnz
+  %rlo = trunc i128 %qr to i64
+  %rsh = lshr i128 %qr, 64
+  %rhi = trunc i128 %rsh to i64
+  %rng = zext i1 %rneg to i32
+  store i32 0, ptr %o
+  %stp = getelementptr inbounds %VeloDecRes, ptr %o, i32 0, i32 1
+  store i32 0, ptr %stp
+  %vlo = getelementptr inbounds %VeloDecRes, ptr %o, i32 0, i32 2, i32 0
+  store i64 %rlo, ptr %vlo
+  %vhi = getelementptr inbounds %VeloDecRes, ptr %o, i32 0, i32 2, i32 1
+  store i64 %rhi, ptr %vhi
+  %vsc = getelementptr inbounds %VeloDecRes, ptr %o, i32 0, i32 2, i32 2
+  store i32 %ts, ptr %vsc
+  %vng = getelementptr inbounds %VeloDecRes, ptr %o, i32 0, i32 2, i32 3
+  store i32 %rng, ptr %vng
+  ret void
+slow:
+  %va = load %VeloDec, ptr %a
+  %vb = load %VeloDec, ptr %b
+  %vo = call %VeloDecRes @velo_dec_div_round_slow(%VeloDec %va, %VeloDec %vb, i32 %ts, i32 %mode)
+  store %VeloDecRes %vo, ptr %o
+  ret void
+}
 "#;
 
 /// Emits complete, self-contained LLVM IR text (`.ll`) for a verified [`IrModule`].
@@ -1539,7 +1661,7 @@ fn emit_function(
                     writeln!(out, "  %t{tm} = load i32, ptr %val_{}", mode.0).unwrap();
                     writeln!(
                         out,
-                        "  call void @velo_abi_v0_1_dec_div_round(ptr %val_{}, ptr %val_{}, i32 %t{ts32}, i32 %t{tm}, ptr %val_{dst})",
+                        "  call void @velo_dec_div_round_fast(ptr %val_{}, ptr %val_{}, i32 %t{ts32}, i32 %t{tm}, ptr %val_{dst})",
                         lhs.0, rhs.0
                     )
                     .unwrap();
