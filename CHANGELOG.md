@@ -8,7 +8,14 @@
 
 ---
 
-## `v0.7.0-dev` (In Progress — Milestones M30–M33 `VERIFIED`)
+## `v0.7.0` (Verified — Milestones M30–M34)
+
+### M34 — VELO `v0.7.0` Release: Complete Self-Hosting `veloc` & Bootstrap Benchmark (`VELO-SPEC-037`)
+- Published **VELO `v0.7.0`**: workspace (`Cargo.toml`) and [`veloc/velo.toml`](veloc/velo.toml) bumped to `0.7.0`; `velo --version`, `velo doctor`, `velo doc` and `velo lsp` report `0.7.0`. ABI `VELO_ABI_V0_4` (`0x0000_0400`) is unchanged.
+- **Three-way bootstrap fixed point:** `Stage 0 → veloc1.wasm → veloc2.wasm → veloc3.wasm` plus an LLVM Native `veloc` all converge on a bit-for-bit identical `965,730 B` module (`veloc2.wasm == veloc3.wasm == veloc_native` output), proving the WASM and LLVM Native backends run `veloc` deterministically.
+- **Benchmark 6** in [`benchmarks/run_benchmarks.py`](benchmarks/run_benchmarks.py): compiling `veloc/src/main.velo` takes `303.79 ms` with Stage 0 (Rust), `360.17 ms` with native `veloc` (`1.19x`) and `871.27 ms` with `veloc` on Wasmtime (`2.87x`); the runner aborts if the fixed point breaks. Benchmarks 1–5 re-measured with `velo 0.7.0` in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
+- New acceptance suite [`tests/integration/veloc_v0_7_release_acceptance.rs`](tests/integration/veloc_v0_7_release_acceptance.rs) (`AT-41a..d`): release metadata, three-way fixed point, `velo fmt --check` + `veloc check` with 0 errors over all 16 `veloc/src/*.velo` modules, and bilingual docs/registry consistency. Earlier release tests now read the version from `CARGO_PKG_VERSION`.
+
 
 ### M33 — Self-Hosting Compiler `veloc` Stage 3 (Part 2: `extern "C"` FFI, Structured Concurrency `TaskGroup<T>` & Full Language Parity) (`VELO-SPEC-036`)
 - Completed the 16-module pure-VELO self-hosting compiler [`veloc/`](veloc/velo.toml) by adding [`veloc/src/codegen_rt_task.velo`](veloc/src/codegen_rt_task.velo) and eliminating the final `E0701` boundary:

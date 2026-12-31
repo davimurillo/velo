@@ -1,7 +1,7 @@
 # VELO-SPEC-036: Compilador *Self-Hosting* `veloc` Etapa 3 (Parte 2: `extern "C"` FFI, Concurrencia Estructurada `TaskGroup<T>` y Paridad Completa del Lenguaje)
 
 - **ID:** `VELO-SPEC-036`
-- **Versión:** `0.7.0-dev`
+- **Versión:** `0.7.0`
 - **Estado:** `VERIFIED`
 - **Dependencias:** `VELO-ADR-007`, `VELO-SPEC-014`, `VELO-SPEC-017`, `VELO-SPEC-018`, `VELO-SPEC-019`, `VELO-SPEC-035`
 

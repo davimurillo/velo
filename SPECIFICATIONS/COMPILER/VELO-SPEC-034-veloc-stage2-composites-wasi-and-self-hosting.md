@@ -1,7 +1,7 @@
 # VELO-SPEC-034: Compilador *Self-Hosting* `veloc` Etapa 2 (Parte 2: Tipos Compuestos, Colecciones, Enteros de Ancho Fijo, WASI OS/I/O, Módulos Multi-Archivo y Bootstrap Completo en VELO Puro)
 
 - **ID:** `VELO-SPEC-034`
-- **Versión:** `0.7.0-dev`
+- **Versión:** `0.7.0`
 - **Estado:** `VERIFIED`
 - **Dependencias:** `VELO-SPEC-004`, `VELO-SPEC-005`, `VELO-SPEC-007`, `VELO-SPEC-014`, `VELO-SPEC-017`, `VELO-SPEC-018`, `VELO-SPEC-020`, `VELO-SPEC-021`, `VELO-SPEC-022`, `VELO-SPEC-031`, `VELO-SPEC-032`, `VELO-SPEC-033`
 
