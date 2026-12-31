@@ -75,15 +75,15 @@ Verificación:
 - 600 programas aleatorios mezclan escalas, negativos, magnitudes hasta `10^37` y por encima de `2^63`, bucles, comparaciones e impresiones. En 360 se desempaqueta alguna función y 189 terminan en *trap*.
 - Esos 600, los 21 ejemplos y los programas de casos límite producen salida y código de salida idénticos al compilador anterior.
 
-## 3. Resultados (`benchmarks/RESULTS.md`, 11 ejecuciones, `arm64 / macOS`)
+## 3. Resultados (`benchmarks/RESULTS.md`, 11 ejecuciones intercaladas por rondas, `arm64 / macOS`)
 
 | Medición | `v0.7.0` | `v0.8.0-dev` | C | Rust |
 |---|---:|---:|---:|---:|
-| Benchmark 2b, 5M tx (nativo) | `187 ms` | `15.76 ms` → `7.1 ms`⁷ | `3.38 ms`¹ | `7.92 ms` (`5.7 ms`⁷) |
-| Benchmark 3b, 2M cuotas (nativo) | `62.8 ms`² | `9.68 ms`⁶ | `8.48 ms` | `11.13 ms` |
-| Benchmark 2, 50k tx (nativo)³ | `8.34 ms` | `3.74 ms` | `4.39 ms` | `4.23 ms` |
-| Benchmark 3, 20k cuotas (nativo)³ | `6.50 ms` | `4.04 ms` | `4.08 ms` | `4.35 ms` |
-| Benchmark 4, suite poscuántica (nativo) | — | `9.24 ms` | `7.48 ms`⁵ | — |
+| Benchmark 2b, 5M tx (nativo) | `187 ms` | `7.80 ms`⁷ | `3.73 ms`¹ | `6.62 ms` |
+| Benchmark 3b, 2M cuotas (nativo) | `62.8 ms`² | `7.69 ms`⁶ | `8.80 ms` | `10.61 ms` |
+| Benchmark 2, 50k tx (nativo)³ | `8.34 ms` | `3.14 ms` | `3.92 ms` | `3.50 ms` |
+| Benchmark 3, 20k cuotas (nativo)³ | `6.50 ms` | `3.30 ms` | `3.98 ms` | `3.64 ms` |
+| Benchmark 4, suite poscuántica (nativo) | — | `9.00 ms` | `5.42 ms`⁵ | — |
 | Binario nativo mínimo | `1,569,448 B` | `33,656 B`⁴ | `33,432 B` | — |
 | Binario nativo de los benchmarks `Decimal` | `~1.57 MB` | `34,808–35,024 B`⁴ | — | — |
 | Arranque de `hello world` nativo (mediana, 200 ejecuciones) | — | igual que C⁴ (antes `+~0.25 ms`) | `~2.2–2.5 ms` | — |
@@ -91,11 +91,11 @@ Verificación:
 
 ¹ `clang -O3` reduce casi por completo el bucle de escala fija conocida en compilación; su tiempo es casi solo el arranque del proceso.
 ² Medido en este equipo con el compilador previo a este cambio, con el mismo método.
-³ Filas dentro del ruido del arranque del proceso (máximos de hasta ~15 ms en todas las implementaciones); la comparación fiable son las filas escaladas.
+³ En estas filas domina el arranque del proceso (~3 ms); la comparación fiable son las filas escaladas.
 ⁵ OpenSSL 3.6.2 (`libcrypto` estática, rutinas en ensamblador), mismo checksum que VELO; incluye la carga de *providers*.
 ⁴ Con el runtime sin pánicos (§2.4); con solo `-dead_strip` eran `469,080 B`.
-⁷ Con el desempaquetado (§2.5), medición aislada (31 ejecuciones, mismo programa de 5M): `15.06 ms` → `7.1 ms`, Rust `5.7 ms`. `RESULTS.md` sigue con la tanda anterior; falta regenerarla con el equipo en reposo (la última tanda se hizo con carga ~6 y no es fiable).
-⁶ Con la especialización de `div_round` (§2.2); antes `14.93 ms`. Medición aislada (31 ejecuciones): `12.3 ms` → `8.9 ms`, Rust `10.2 ms`.
+⁷ Con el desempaquetado (§2.5); antes `15.76 ms`. Medición aislada (31 ejecuciones): `15.06 ms` → `7.1 ms`, Rust `5.7 ms`.
+⁶ Con la especialización de `div_round` (§2.2) y el desempaquetado de `total`/`amount` (§2.5); antes `14.93 ms`. Medición aislada (31 ejecuciones): `12.3 ms` → `8.9 ms`, Rust `10.2 ms`.
 
 ## 4. Pendiente
 
