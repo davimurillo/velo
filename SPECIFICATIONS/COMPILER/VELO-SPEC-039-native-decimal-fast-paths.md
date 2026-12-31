@@ -1,4 +1,4 @@
-# VELO-SPEC-039: Motor `Decimal` Nativo en Línea (Caminos Rápidos, Especialización por Escala) y Binarios Nativos Compactos
+# VELO-SPEC-039: Motor `Decimal` Nativo en Línea (Caminos Rápidos, `div_round`, Especialización por Escala), Binarios Nativos Compactos y Runtime sin Pánicos
 
 - **ID:** `VELO-SPEC-039`
 - **Versión:** `0.8.0-dev`
@@ -17,6 +17,7 @@ Funciones internas `alwaysinline` `@velo_dec_{add,sub,mul,cmp}_fast` sobre el `%
 
 - **Suma/resta/comparación:** si `hi == 0` en ambos operandos, `scale ≤ 38` y la diferencia de escalas es `≤ 18`, se alinean las magnitudes con un producto `64×64 → 128` por `10^d` y se opera en `i128`. Las magnitudes quedan `< 1.9·10^37`, así que la suma nunca supera `MAX_MANTISSA` (`10^38 − 1`). Si ambos operandos son no negativos se usa una suma sin signo directa.
 - **Multiplicación:** si ambas magnitudes son `< 2^63` y `scale_a + scale_b ≤ 38`, el producto (`< 2^126 < 10^38`) se calcula en `i128`.
+- **`div_round(b, s, modo)`:** replica la rama rápida de `checked_div_round`. Condiciones: `hi == 0` en ambos operandos, divisor distinto de cero, `0 ≤ s ≤ 38` y `|s + scale_b − scale_a| ≤ 18`. Numerador y denominador se escalan con `10^|shift|` (`< 2^124`, sin desbordamiento posible ni en el cociente ni en el `+1` del redondeo). La división es de 64 bits si ambos caben y de 128 bits si no. Los seis modos (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`; código desconocido equivale a `HALF_EVEN`) siguen `should_round_up_u128`. El resultado es `Ok` con escala `s` y signo `0` para el cero. División por cero y escala inválida van siempre al motor, que devuelve el `Err` correspondiente.
 - **Resultado idéntico al motor:** misma magnitud, misma escala (`max` para suma y resta, suma de escalas en la multiplicación, sin normalizar) y signo `0` para el cero, como en `Decimal::into_sign_magnitude`.
 - **Fuera del camino rápido:** se llama al motor exacto (`velo_abi_v0_1_dec_*`) mediante funciones `noinline cold` que reciben y devuelven `%VeloDec` por valor. Así las ranuras `alloca` del llamador no escapan y LLVM (`SROA`/`mem2reg`) las mantiene en registros; además no quedan `alloca` dinámicas dentro de los bucles.
 
@@ -28,35 +29,59 @@ Funciones internas `alwaysinline` `@velo_dec_{add,sub,mul,cmp}_fast` sobre el `%
 - **`+` / `-`:** la escala máxima de los operandos.
 - **`*`:** la suma de escalas, si es `≤ 38`.
 - **Negación:** la escala del operando.
+- **`div_round(b, s, modo)` y `round(s, modo)` con `s` constante (`0..=38`):** escala `s`; `unwrap` la propaga.
 - **Locales:** una local tiene escala conocida si todas sus asignaciones coinciden; las locales prestadas (`&`, `&mut`) quedan excluidas.
 
-Cuando ambos operandos tienen escala conocida se emite `@velo_dec_{op}_k{SA}_{SB}`, con factores de escala constantes y escala de resultado constante. Esa variante comprueba `hi == 0`, operandos no negativos y escalas de ejecución iguales a las inferidas; si alguna comprobación falla, recurre al camino general. **La pista nunca afecta a la exactitud, solo a la velocidad.**
+Cuando ambos operandos tienen escala conocida se emite `@velo_dec_{op}_k{SA}_{SB}`, con factores de escala constantes y escala de resultado constante. Para `div_round` se emite `@velo_dec_div_round_k{SA}_{SB}_{TS}` si además la escala objetivo es constante y el desplazamiento `TS + SB − SA` está en `[-18, 18]`:
+- comprueba `hi == 0`, divisor distinto de cero y escalas de ejecución `SA`/`SB`;
+- escala numerador y denominador con factores constantes y comparte la cola de redondeo de `@velo_dec_div_round_fast`;
+- con un divisor constante, LLVM convierte la división en multiplicaciones por el inverso;
+- cualquier otro caso llama al camino general. Esa variante comprueba `hi == 0`, operandos no negativos y escalas de ejecución iguales a las inferidas; si alguna comprobación falla, recurre al camino general. **La pista nunca afecta a la exactitud, solo a la velocidad.**
 
 ### 2.3 Binarios compactos (`compiler/driver/src/lib.rs`)
 
 El enlazado nativo añade `-Wl,-dead_strip` (macOS) o `-Wl,--gc-sections` (Linux).
 
+### 2.4 Runtime nativo sin pánicos (arranque al nivel de C)
+
+Un programa VELO nativo con `main` vacío ya arrancaba como C, pero cualquier `print` o operación `Decimal` añadía `~430 KB` y `~0.25 ms` de arranque. La causa era la maquinaria de pánico y *backtrace* precompilada de `std` (`gimli`, `addr2line`, `rustc_demangle`, `std::io`), que `-dead_strip` no puede eliminar si un solo camino alcanzable puede entrar en pánico. Se cierran todos esos caminos:
+
+- **Salida (`runtime/ffi`):** `print` de `Str`, `Int64`, `UInt64`, `Bool` y `Decimal` formatea en un búfer de pila y escribe la línea completa con `write(2)` sobre el descriptor 1, reintentando escrituras parciales y `EINTR`. Antes se usaba `println!`/`io::stdout()`, que hace *line buffering*: escribir cada línea al momento conserva el mismo orden entre `stdout` y `stderr`, también en tuberías. El formato de `Decimal` replica exactamente `impl Display for Decimal`. Fuera de Unix se mantiene `std::io`.
+- **Trap (`velo_abi_v0_1_trap` y `trap_status`):** escribe `VELO runtime error: status N` en el descriptor 2 y llama a `exit` de libc. El mensaje y el código de salida no cambian.
+- **`panic = "abort"`** en los perfiles `dev` y `release` del workspace. Así las funciones `extern "C"` no llevan la guarda `panic_cannot_unwind`. Ningún crate usa `catch_unwind` ni hilos, y Cargo sigue compilando los tests con `unwind`.
+- **Motor `Decimal` (`runtime/decimal`):** las tablas `POW10_U128[...]` se indexan con `pow10(n) -> Result`, o con un índice acotado a `MAX_PRECISION` en `cmp_exact`. La rama rápida de `checked_div_round` usa `checked_div`/`checked_rem`. Para valores `Decimal` válidos los resultados son idénticos.
+- **Divisiones de 128 bits (macOS, `compiler/driver`):** el enlazado pasa `-lSystem` antes del archivo del runtime. Así `___divti3`/`___udivti3` se resuelven en compiler-rt de libSystem y no en `compiler_builtins` de Rust, cuya comprobación de división por cero alcanza el *panic handler* de `std`.
+
+Resultado: `hello world`, el bucle entero y los benchmarks `Decimal` pasan de `~470 KB` a `~34–35 KB`, como C (`33,432 B`). Su arranque queda dentro del ruido de C.
+
 ## 3. Resultados (`benchmarks/RESULTS.md`, 11 ejecuciones, `arm64 / macOS`)
 
 | Medición | `v0.7.0` | `v0.8.0-dev` | C | Rust |
 |---|---:|---:|---:|---:|
-| Benchmark 2, 50k tx (nativo) | `8.34 ms` | `4.53 ms` | `3.62 ms` | `3.72 ms` |
-| Benchmark 2b, 5M tx (nativo) | `187 ms` | `15.46 ms` | `3.76 ms`¹ | `8.07 ms` |
-| Benchmark 3, 20k cuotas (nativo) | `6.50 ms` | `4.97 ms` | `3.25 ms` | `3.85 ms` |
-| Benchmark 3b, 2M cuotas (nativo) | `62.8 ms`² | `32.67 ms` | `8.24 ms` | `10.75 ms` |
-| Binario nativo mínimo | `1,569,448 B` | `469,080 B` | `33,432 B` | — |
-| `veloc` nativo | `2,339,040 B` | `1,257,088 B` | — | — |
+| Benchmark 2b, 5M tx (nativo) | `187 ms` | `15.76 ms` | `3.38 ms`¹ | `7.92 ms` |
+| Benchmark 3b, 2M cuotas (nativo) | `62.8 ms`² | `9.68 ms`⁶ | `8.48 ms` | `11.13 ms` |
+| Benchmark 2, 50k tx (nativo)³ | `8.34 ms` | `3.74 ms` | `4.39 ms` | `4.23 ms` |
+| Benchmark 3, 20k cuotas (nativo)³ | `6.50 ms` | `4.04 ms` | `4.08 ms` | `4.35 ms` |
+| Benchmark 4, suite poscuántica (nativo) | — | `9.24 ms` | `7.48 ms`⁵ | — |
+| Binario nativo mínimo | `1,569,448 B` | `33,656 B`⁴ | `33,432 B` | — |
+| Binario nativo de los benchmarks `Decimal` | `~1.57 MB` | `34,808–35,024 B`⁴ | — | — |
+| Arranque de `hello world` nativo (mediana, 200 ejecuciones) | — | igual que C⁴ (antes `+~0.25 ms`) | `~2.2–2.5 ms` | — |
+| `veloc` nativo | `2,339,040 B` | `1,232,944 B` | — | — |
 
 ¹ `clang -O3` reduce casi por completo el bucle de escala fija conocida en compilación; su tiempo es casi solo el arranque del proceso.
 ² Medido en este equipo con el compilador previo a este cambio, con el mismo método.
+³ Filas dentro del ruido del arranque del proceso (máximos de hasta ~15 ms en todas las implementaciones); la comparación fiable son las filas escaladas.
+⁵ OpenSSL 3.6.2 (`libcrypto` estática, rutinas en ensamblador), mismo checksum que VELO; incluye la carga de *providers*.
+⁴ Con el runtime sin pánicos (§2.4); con solo `-dead_strip` eran `469,080 B`.
+⁶ Con la especialización de `div_round` (§2.2); antes `14.93 ms`. Medición aislada (31 ejecuciones): `12.3 ms` → `8.9 ms`, Rust `10.2 ms`.
 
 ## 4. Pendiente
 
-- **`div_round` en línea:** el Benchmark 3b sigue dominado por una llamada al runtime por cuota.
 - **Escala estática a través de llamadas y campos de estructuras:** la inferencia actual es intraprocedural y solo cubre locales y valores SSA.
-- **Referencias C/Rust para la suite poscuántica (Benchmark 4).**
+- **Referencia Rust para la suite poscuántica (Benchmark 4)** (la de C ya existe, con OpenSSL).
+- **Runtime sin pánicos en Linux:** `write(2)`, `exit` y `panic = "abort"` también aplican, pero las divisiones de 128 bits siguen viniendo de `compiler_builtins`; falta medirlo en un equipo Linux.
 
-## 5. Criterios de Aceptación (`AT-43a..c`)
+## 5. Criterios de Aceptación (`AT-43a..e`)
 
 - `AT-43a` (**Exactitud**): programas de casos límite producen salida idéntica en nativo y en WASM (que no usa estos caminos):
   - negativos y ceros con signo;
@@ -65,6 +90,9 @@ El enlazado nativo añade `-Wl,-dead_strip` (macOS) o `-Wl,--gc-sections` (Linux
   - productos cerca de `10^38`;
   - desbordamiento que provoca *trap* en ambos;
   - comparaciones;
-  - pistas de escala incumplidas en ejecución.
+  - pistas de escala incumplidas en ejecución;
+  - `div_round` con los 6 modos, 3 escalas objetivo, desplazamientos de escala positivos y negativos, magnitudes de hasta `2^64`, división por cero y escala `39` (308 casos; 277 usan la variante `div_round_k` especializada).
 - `AT-43b` (**Sin regresión**): la suite completa del workspace pasa, y también el punto fijo `veloc2.wasm == veloc3.wasm == salida de veloc nativo`.
+- `AT-43d` (**Runtime sin pánicos**): en macOS, un binario nativo que imprime `Str`/`Int64`/`Decimal` y usa `+`, `*`, comparaciones y `div_round` no contiene símbolos `backtrace` y pesa `< 64 KB`. Un programa que desborda imprime en `stderr` el mismo `VELO runtime error: status N` y sale con el mismo código que en WASM, respetando el orden con `stdout` en una tubería. Los 21 ejemplos de `examples/` producen salida y código de salida idénticos en nativo y en WASM.
+- `AT-43e` (**Referencia poscuántica en C**): `benchmarks/pqc_suite/bench_openssl.c` ejecuta con OpenSSL `>= 3.5` (`libcrypto` estática) la misma suite que `bench.velo`. Hace `ML-KEM-768` con semilla `d||z` y encapsulado con `m` fijo, el sobre `VPQ\x01` (`SHAKE256` → clave y nonce de `ChaCha20-Poly1305`, AAD ligada) y `ML-DSA-65` determinista con contexto, y produce el mismo checksum SHA3-256 que VELO. `run_benchmarks.py` la omite con un aviso si no encuentra OpenSSL `>= 3.5`.
 - `AT-43c` (**Benchmarks**): `run_benchmarks.py` verifica la salida exacta de cada fila, incluidas las nuevas referencias C/Rust y los Benchmarks 2b/3b.

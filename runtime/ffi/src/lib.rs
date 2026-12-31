@@ -78,8 +78,44 @@ fn decode_mode(mode: i32) -> RoundingMode {
 }
 
 fn trap_status(status: AbiStatus) -> ! {
-    let _ = writeln!(io::stderr(), "VELO runtime error: status {}", status as i32);
-    process::exit(status as i32);
+    trap_exit(status as i32)
+}
+
+/// Prints `VELO runtime error: status N` to stderr and exits with `N`. On Unix this goes
+/// straight to fd 2 and libc `exit`, so the trap path does not link `std::io`/`std::process`
+/// (panic-free, VELO-SPEC-039 §2.4); `process::exit` would not flush Rust buffers either.
+fn trap_exit(status: i32) -> ! {
+    #[cfg(unix)]
+    {
+        const PREFIX: &[u8] = b"VELO runtime error: status ";
+        let mut line = [0u8; 64];
+        let lp = line.as_mut_ptr();
+        let mut buf = [0u8; 24];
+        let mut i = fmt_u64(status.unsigned_abs() as u64, &mut buf);
+        if status < 0 {
+            i -= 1;
+            unsafe { *buf.as_mut_ptr().add(i) = b'-' };
+        }
+        let nd = 24 - i;
+        unsafe {
+            core::ptr::copy_nonoverlapping(PREFIX.as_ptr(), lp, PREFIX.len());
+            core::ptr::copy_nonoverlapping(buf.as_ptr().add(i), lp.add(PREFIX.len()), nd);
+            *lp.add(PREFIX.len() + nd) = b'\n';
+            write_all_fd(2, lp, PREFIX.len() + nd + 1);
+            libc_exit(status)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = writeln!(io::stderr(), "VELO runtime error: status {status}");
+        process::exit(status)
+    }
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    #[link_name = "exit"]
+    fn libc_exit(status: i32) -> !;
 }
 
 #[unsafe(no_mangle)]
@@ -89,40 +125,195 @@ pub extern "C" fn velo_abi_v0_1_version() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn velo_abi_v0_1_trap(status: i32) -> ! {
-    let _ = writeln!(io::stderr(), "VELO runtime error: status {status}");
-    process::exit(status);
+    trap_exit(status)
+}
+
+// ----------------------------------------------------------------------------
+// Line output to stdout (VELO-SPEC-039 §2.4). Every VELO print emits one complete line, and
+// Rust's stdout is line-buffered, so writing each line straight to fd 1 keeps the same
+// ordering while avoiding `std::io::stdout` (lock, `LineWriter`, `fmt` machinery). That keeps
+// a printing native binary's start-up within noise of C.
+// ----------------------------------------------------------------------------
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    #[link_name = "__error"]
+    fn errno_ptr() -> *mut i32;
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+unsafe extern "C" {
+    #[link_name = "__errno_location"]
+    fn errno_ptr() -> *mut i32;
+}
+
+#[cfg(unix)]
+const EINTR: i32 = 4;
+
+/// Writes `head` followed by `\n` to stdout as one line, retrying partial writes and `EINTR`.
+/// Panic-free by construction (raw pointers only), so linking it does not pull in the
+/// standard library's panic, backtrace and `io` machinery.
+fn out_line(head: &[u8]) {
+    #[cfg(unix)]
+    {
+        let n = head.len();
+        let mut stack = core::mem::MaybeUninit::<[u8; 256]>::uninit();
+        if n < 256 {
+            let sp = stack.as_mut_ptr().cast::<u8>();
+            unsafe {
+                core::ptr::copy_nonoverlapping(head.as_ptr(), sp, n);
+                *sp.add(n) = b'\n';
+                write_all_fd(1, sp, n + 1);
+            }
+        } else {
+            unsafe {
+                write_all_fd(1, head.as_ptr(), n);
+                write_all_fd(1, b"\n".as_ptr(), 1);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(head);
+        let _ = out.write_all(b"\n");
+        let _ = out.flush();
+    }
+}
+
+/// # Safety
+/// `p..p+len` must be readable.
+#[cfg(unix)]
+unsafe fn write_all_fd(fd: i32, mut p: *const u8, mut len: usize) {
+    while len > 0 {
+        let n = unsafe { write(fd, p.cast(), len) };
+        if n > 0 {
+            let w = n as usize;
+            p = unsafe { p.add(w) };
+            len -= w;
+        } else if n < 0 && unsafe { *errno_ptr() } == EINTR {
+            continue;
+        } else {
+            return;
+        }
+    }
+}
+
+/// Formats an unsigned magnitude in base 10 into the tail of `buf`; returns the start index.
+fn fmt_u64(mut v: u64, buf: &mut [u8; 24]) -> usize {
+    let mut i = 24usize;
+    let p = buf.as_mut_ptr();
+    loop {
+        i -= 1;
+        unsafe { *p.add(i) = b'0' + (v % 10) as u8 };
+        v /= 10;
+        if v == 0 {
+            return i;
+        }
+    }
+}
+
+fn out_i64(val: i64) {
+    let mut buf = [0u8; 24];
+    let mut i = fmt_u64(val.unsigned_abs(), &mut buf);
+    if val < 0 {
+        i -= 1;
+        unsafe { *buf.as_mut_ptr().add(i) = b'-' };
+    }
+    out_line(unsafe { core::slice::from_raw_parts(buf.as_ptr().add(i), 24 - i) });
+}
+
+/// Renders a `Decimal` exactly like `impl Display for Decimal` (sign only for a non-zero
+/// magnitude, `0.` plus leading zeros when `digits <= scale`), straight from the ABI value.
+/// Invalid ABI values (scale above `MAX_PRECISION`, magnitude above `MAX_MANTISSA`) render as
+/// `0`, matching `AbiDecimal::to_decimal`. Panic-free: raw pointer writes into an 88-byte buffer
+/// (worst case `-` + 39 digits + `.` + 38 zeros).
+fn out_dec(d: &AbiDecimal) {
+    let mut mag = (d.lo as u128) | ((d.hi as u128) << 64);
+    let mut scale = d.scale as usize;
+    if d.scale > velo_rt_decimal::MAX_PRECISION as u32 || mag > velo_rt_decimal::MAX_MANTISSA_U128 {
+        mag = 0;
+        scale = 0;
+    }
+    let neg = d.neg != 0 && mag != 0;
+    let mut rev = [0u8; 40];
+    let rp = rev.as_mut_ptr();
+    let mut len = 0usize;
+    if mag == 0 {
+        unsafe { *rp = b'0' };
+        len = 1;
+    } else {
+        while mag > 0 && len < 40 {
+            unsafe { *rp.add(len) = b'0' + (mag % 10) as u8 };
+            mag /= 10;
+            len += 1;
+        }
+    }
+    let mut out = [0u8; 88];
+    let op = out.as_mut_ptr();
+    let mut o = 0usize;
+    let mut put = |b: u8| {
+        if o < 88 {
+            unsafe { *op.add(o) = b };
+            o += 1;
+        }
+    };
+    if neg {
+        put(b'-');
+    }
+    if scale == 0 {
+        for k in (0..len).rev() {
+            put(unsafe { *rp.add(k) });
+        }
+    } else if len <= scale {
+        put(b'0');
+        put(b'.');
+        for _ in 0..(scale - len) {
+            put(b'0');
+        }
+        for k in (0..len).rev() {
+            put(unsafe { *rp.add(k) });
+        }
+    } else {
+        let split = len - scale;
+        for (i, k) in (0..len).rev().enumerate() {
+            if i == split {
+                put(b'.');
+            }
+            put(unsafe { *rp.add(k) });
+        }
+    }
+    out_line(unsafe { core::slice::from_raw_parts(op, o) });
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn velo_abi_v0_1_print_str(ptr: *const u8, len: u64) {
     if ptr.is_null() {
-        println!();
+        out_line(b"");
         return;
     }
     let bytes = unsafe { slice::from_raw_parts(ptr, len as usize) };
-    let mut out = io::stdout().lock();
-    let _ = out.write_all(bytes);
-    let _ = out.write_all(b"\n");
+    out_line(bytes);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn velo_abi_v0_1_print_i64(val: i64) {
-    println!("{val}");
+    out_i64(val);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn velo_abi_v0_1_print_bool(val: i32) {
-    if val != 0 {
-        println!("true");
-    } else {
-        println!("false");
-    }
+    out_line(if val != 0 { b"true" } else { b"false" });
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn velo_abi_v0_1_print_dec(dec: *const AbiDecimal) {
-    let d = unsafe { (*dec).to_decimal() };
-    println!("{d}");
+    out_dec(unsafe { &*dec });
 }
 
 #[unsafe(no_mangle)]
@@ -1067,8 +1258,9 @@ pub unsafe extern "C" fn velo_abi_v0_3_map_values(m: *const AbiHashMap) -> *mut 
 /// Prints an unsigned 64-bit integer followed by `\n` to stdout (`VELO_ABI_V0_4`).
 #[unsafe(no_mangle)]
 pub extern "C" fn velo_abi_v0_4_print_u64(v: u64) {
-    let mut stdout = io::stdout().lock();
-    let _ = writeln!(stdout, "{v}");
+    let mut buf = [0u8; 24];
+    let i = fmt_u64(v, &mut buf);
+    out_line(unsafe { core::slice::from_raw_parts(buf.as_ptr().add(i), 24 - i) });
 }
 
 /// Copies a string's exact UTF-8 bytes into a newly allocated `Bytes` (`Vec<UInt8>`, `elem_size = 1`).

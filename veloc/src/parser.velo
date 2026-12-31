@@ -167,15 +167,31 @@ struct Parser {
     pat_ctors: Vec<String>,
 }
 
+/// ASCII byte range of `s` (`[start, end)`), used to split a `.0.1` tuple-index token.
+fn byte_range_str(s: String, start: Int64, end: Int64) -> String {
+    let raw = s.as_bytes()
+    let mut buf = Bytes::new()
+    let mut i = start
+    while i < end && i < raw.len() {
+        buf.push(raw[i])
+        i = i + 1
+    }
+    return match String::from_utf8(buf) {
+        Ok(res) => res,
+        Err(_) => "",
+    }
+}
+
 fn infix_left_bp(kind: Int64) -> Int64 {
     if kind == TK_DOT_DOT { return 2 }
+    // Same order as Stage 0 `infix_op`: bitwise operators bind tighter than comparisons.
     if kind == TK_PIPE_PIPE { return 4 }
     if kind == TK_AMP_AMP { return 6 }
-    if kind == TK_PIPE { return 8 }
-    if kind == TK_CARET { return 10 }
-    if kind == TK_AMP { return 12 }
-    if kind == TK_EQ_EQ || kind == TK_BANG_EQ { return 14 }
-    if kind == TK_LT || kind == TK_LT_EQ || kind == TK_GT || kind == TK_GT_EQ { return 16 }
+    if kind == TK_EQ_EQ || kind == TK_BANG_EQ { return 8 }
+    if kind == TK_LT || kind == TK_LT_EQ || kind == TK_GT || kind == TK_GT_EQ { return 10 }
+    if kind == TK_PIPE { return 12 }
+    if kind == TK_CARET { return 14 }
+    if kind == TK_AMP { return 16 }
     if kind == TK_SHL || kind == TK_SHR { return 18 }
     if kind == TK_PLUS || kind == TK_MINUS { return 20 }
     if kind == TK_STAR || kind == TK_SLASH || kind == TK_PERCENT { return 22 }
@@ -357,7 +373,7 @@ impl Parser {
             self.skip_separators()
             if self.pos == before && self.peek_kind() != TK_EOF {
                 let bad_tok = token_kind_name(self.peek_kind())
-                self.err_here("E0102", "unexpected token `" + bad_tok + "` at top level")
+                self.err_here("E0101", "unexpected token `" + bad_tok + "` at top level")
                 self.pos = self.pos + 1
                 self.sync_to_item()
                 self.skip_separators()
@@ -389,6 +405,12 @@ impl Parser {
                 let _ = self.expect(TK_RPAREN)
             }
             let _ = self.expect(TK_RBRACKET)
+            // Stage 0 accepts only `#[repr(C)]` (VELO-SPEC-019).
+            if attr_name != "repr" {
+                self.err_here("E0602", "unsupported attribute `#[" + attr_name + "]` (only `#[repr(C)]` is supported in VELO v0.3)")
+            } else if inner != "C" {
+                self.err_here("E0602", "unsupported `#[repr(" + inner + ")]` layout (only `#[repr(C)]` is supported)")
+            }
             if attrs != "" {
                 attrs = attrs + ";"
             }
@@ -412,6 +434,9 @@ impl Parser {
         }
 
         let k = self.peek_kind()
+        if attrs != "" && k != TK_KW_STRUCT {
+            self.err_here("E0602", "`#[repr(C)]` attribute is only valid on `struct` declarations")
+        }
         if k == TK_KW_IMPORT {
             self.parse_import(line, col)
         } else if k == TK_KW_EXTERN {
@@ -432,7 +457,7 @@ impl Parser {
             self.parse_type_alias(is_pub, line, col)
         } else {
             self.err_here(
-            "E0103",
+            "E0101",
             "expected top-level declaration (`fn`, `struct`, `enum`, `trait`, `impl`, `import`, `const`, `type`, `extern`), found `" + token_kind_name(k) + "`",
             )
             self.sync_to_item()
@@ -504,7 +529,7 @@ impl Parser {
                     let _ = self.parse_fn_decl(f_pub, abi + "", "", f_line, f_col, false)
                     count = count + 1
                 } else {
-                    self.err_here("E0103", "expected `fn` inside `extern` block")
+                    self.err_here("E0101", "expected `fn` inside `extern` block")
                     self.sync_to_stmt()
                 }
                 self.skip_separators()
@@ -793,7 +818,7 @@ impl Parser {
                     let _ = self.parse_fn_decl(false, "", "", ml, mc, false)
                     method_count = method_count + 1
                 } else {
-                    self.err_here("E0103", "expected `fn` signature inside `trait` body")
+                    self.err_here("E0101", "expected `fn` signature inside `trait` body")
                     self.sync_to_stmt()
                 }
                 self.skip_separators()
@@ -832,7 +857,7 @@ impl Parser {
                     let _ = self.parse_fn_decl(m_pub, "", owner_ty + "", ml, mc, true)
                     method_count = method_count + 1
                 } else {
-                    self.err_here("E0103", "expected `fn` method inside `impl` block")
+                    self.err_here("E0101", "expected `fn` method inside `impl` block")
                     self.sync_to_stmt()
                 }
                 self.skip_separators()
@@ -1292,7 +1317,7 @@ impl Parser {
             }
             return "ctor:" + full
         }
-        self.err_here("E0103", "expected match pattern, found `" + token_kind_name(k) + "`")
+        self.err_here("E0101", "expected match pattern, found `" + token_kind_name(k) + "`")
         let _ = self.bump()
         return "_"
     }
@@ -1652,7 +1677,7 @@ impl Parser {
             return self.ast.add_expr(EXPR_IDENT, path, "", -1, -1, line, col)
         }
 
-        self.err_here("E0103", "expected expression, found `" + token_kind_name(k) + "`")
+        self.err_here("E0102", "expected expression, found `" + token_kind_name(k) + "`")
         if k != TK_EOF && k != TK_RBRACE && k != TK_RPAREN && k != TK_NEWLINE {
             let _ = self.bump()
         }
@@ -1662,6 +1687,17 @@ impl Parser {
     fn parse_postfix(&mut self, init_lhs: Int64) -> Int64 {
         let mut lhs = init_lhs
         while true {
+            // Method chains may continue on the next line with a leading `.` (as in Stage 0).
+            if self.pending_gt == 0 && self.peek_kind() == TK_NEWLINE {
+                let mut la = self.pos
+                let tn = self.ts.len()
+                while la < tn && self.ts.kinds[la] == TK_NEWLINE {
+                    la = la + 1
+                }
+                if la < tn && self.ts.kinds[la] == TK_DOT {
+                    self.pos = la
+                }
+            }
             let line = self.cur_line()
             let col = self.cur_col()
             let k = self.peek_kind()
@@ -1705,9 +1741,26 @@ impl Parser {
                 if nk == TK_INT_LIT || nk == TK_DEC_LIT {
                     let idx_txt = self.cur_text()
                     let _ = self.bump()
-                    lhs = self.ast.add_expr(EXPR_TUPLE_INDEX, idx_txt, "", lhs, -1, line, col)
+                    let ib = idx_txt.as_bytes()
+                    let mut dot = -1
+                    let mut q = 0
+                    while q < ib.len() && dot < 0 {
+                        if ib[q] == 46u8 { dot = q }
+                        q = q + 1
+                    }
+                    if nk == TK_DEC_LIT && dot > 0 && dot + 1 < ib.len() {
+                        let first = self.ast.add_expr(EXPR_TUPLE_INDEX, byte_range_str(idx_txt + "", 0, dot), "", lhs, -1, line, col)
+                        lhs = self.ast.add_expr(EXPR_TUPLE_INDEX, byte_range_str(idx_txt + "", dot + 1, ib.len()), "", first, -1, line, col)
+                    } else {
+                        lhs = self.ast.add_expr(EXPR_TUPLE_INDEX, idx_txt, "", lhs, -1, line, col)
+                    }
                 } else {
-                    let member = self.expect_ident("field or method name")
+                    let member = if nk == TK_KW_DISCARD {
+                        let _ = self.bump()
+                        "discard"
+                    } else {
+                        self.expect_ident("field or method name")
+                    }
                     let mut m_targs = ""
                     if self.peek_kind() == TK_COLON_COLON && self.peek_raw_kind(1) == TK_LT {
                         let _ = self.bump()

@@ -2,7 +2,7 @@
 
 - **ID:** `VELO-SPEC-038`
 - **Versión:** `0.8.0-dev`
-- **Estado:** `SPECIFIED` (implementación parcial: `E0402` y `E0309`; `E0403`/`E0404` y demás brechas pendientes)
+- **Estado:** `VERIFIED` (`AT-42a..d` cumplidos: el corpus diferencial de 305 programas no tiene ninguna divergencia entre Stage 0 y `veloc`)
 - **Dependencias:** `VELO-SPEC-008` (ownership/borrowing), `VELO-SPEC-011` (`match` exhaustivo), `VELO-SPEC-012` (módulos), `VELO-SPEC-032`, `VELO-SPEC-037`
 
 ## 1. Propósito
@@ -56,6 +56,78 @@ Por función: solo se siguen las locales no `Copy` (índice denso); predecesores
 
 `veloc check` baja a IR y ejecuta el comprobador cuando el verificador de tipos no encontró errores; también expone `E0309` (índice de tupla fuera de rango) detectado durante la bajada, en lugar de abortar.
 
+Casos añadidos a `E0402`:
+- `Box::into_inner` y `TaskGroup::run` mueven un receptor local.
+- `*x` sobre `Box<T>` o una referencia con `T` no `Copy` se rechaza en la bajada, como hace la fase semántica de Stage 0, y `veloc check` lo expone.
+- Corrección de `strip_mod_qualifier`: un literal con *turbofish* (`Pair::<String, Decimal> { .. }`) perdía el nombre del struct. La bajada fallaba y, en modo `check`, el comprobador no se ejecutaba.
+
+### 3.2 Algoritmo implementado (`E0403`, `E0404`)
+
+Como la IR borra los préstamos, la bajada registra **préstamos por local**, igual que la procedencia `local_borrows` de Stage 0:
+- `local_loan_roots` / `local_loan_muts`: la local dueña y si el préstamo es mutable.
+- Fuentes del préstamo: `&x` / `&mut x` (también sobre campos e índices); el rebanado `x[a..b]`; `as_slice` / `as_ref` (compartidos); `as_mut_slice` / `slice_mut` / `as_mut` / `alloc_bytes` / `alloc_raw` (mutables).
+- El préstamo pasa a través de `?`, `unwrap` y `expect`, y de copias de una local que ya tiene uno; también a la local oculta de `for x in xs`.
+- El resultado de una llamada nunca transporta préstamos, como en Stage 0.
+- Los receptores de métodos `&mut self` y de los *builtins* que Stage 0 baja con `lower_mut_borrowed_base` (`push`, `pop`, `insert`, `remove`, `set`, `reset`, `alloc_bytes`…) se clasifican como préstamo mutable (`own kind 3`). Las asignaciones `x = …` se marcan como acceso de usuario.
+
+`check_fn_borrows` (por función):
+1. **Liveness hacia atrás** por CFG, a punto fijo, solo sobre las locales con préstamo (índice denso; las funciones sin préstamos se omiten).
+2. **Pasada de diagnóstico.** Recorre cada bloque hacia atrás con el conjunto vivo tras cada instrucción. Un acceso de usuario al dueño `x`, mientras un préstamo sobre `x` está vivo, produce `E0403` con las reglas de la fase D de Stage 0:
+   - préstamo mutable: conflicto con cualquier préstamo activo;
+   - préstamo compartido: conflicto con un préstamo mutable activo;
+   - movimiento de un tipo no `Copy`: conflicto con cualquier préstamo;
+   - uso de un tipo `Copy`: conflicto con un préstamo mutable;
+   - asignación: conflicto con cualquier préstamo.
+3. **Argumentos de llamada:** `f(&mut x, &mut x)`, `f(&x, &mut x)` y `f(&mut x, x)` (el primer préstamo sigue vivo al evaluar el siguiente).
+
+`E0404`: en un `return`, si el valor transporta un préstamo cuya dueña es una local propia de la función (no un parámetro referencia o *slice*), se rechaza.
+
+Coste: `veloc check checker.velo` sin cambio medible (~46 ms). El *bootstrap* nativo pasa de ~397 ms a ~423 ms.
+
+### 3.3 Declaraciones, tipos escritos y `match` (resto de brechas)
+
+Reglas de la pasada 1b de Stage 0 portadas a `checker.velo`:
+- **Tipos escritos** (`check_type_text`): en parámetros, retornos, anotaciones de `let` y tipos *turbofish* (`HashMap::<Float64, Int64>::new`).
+  - `E0312`: `Box<&T>` y puntero crudo a referencia o *slice*. También `Box::new(&x)`.
+  - `E0313`: clave de `HashMap` o elemento de `HashSet` que no es `String`, entero, `Bool` ni `Decimal`. La regla es conservadora: solo rechaza tipos cuya invalidez se conoce (flotantes, `Unit`, referencias, tuplas, punteros, contenedores y tipos nominales propios). Un parámetro de tipo se acepta.
+- **Declaraciones** (`check_decls`):
+  - `E0312`: referencias en campos de struct o en cargas de variantes (`contains_ref_type`).
+  - `E0311`: ciclo nominal de tamaño infinito. Atraviesa tuplas, `Option` y `Result`, pero no `Box` ni `Vec`. Primero los structs y luego los enums.
+  - `E0602`: `#[repr(C)]` con parámetros genéricos, sin campos o con un campo no FFI-safe. En `extern "C"` solo valen `Int64`, `Float64`, `Bool`, `Decimal` y structs `#[repr(C)]`.
+- **Parser:** `E0602` para un atributo distinto de `repr`, un `repr(X)` con `X ≠ C` o un atributo sobre algo que no es un struct.
+- **`E0310`:** exhaustividad de `match` sobre enums (también los monomorfizados), `Option`, `Result` y `Bool`. Un dominio abierto (enteros, `String`, `Decimal`, flotantes) exige `_`. Cuentan como comodín `_` y una variable de nivel superior.
+- **`E0309`:**
+  - en literales de struct: campo duplicado, campo desconocido y campo que falta;
+  - en accesos: campo inexistente.
+- **Casos aislados:**
+  - `E0401`: llamar a un método `&mut self` sobre una variable inmutable;
+  - `E0301`: llamar a `.run()` a través de una referencia;
+  - `E0203`: tipo nominal no declarado en una firma.
+
+Coste: `veloc check checker.velo` sigue en ~46–60 ms.
+
+### 3.4 Paridad de códigos (cuando ambos rechazan)
+
+- **Fases:**
+  - Con errores léxicos o sintácticos, el comprobador no se ejecuta, igual que Stage 0.
+  - Los diagnósticos *Default Deny* (`E0501` y `E0502`) se emiten solo si las demás comprobaciones pasan, como `check_effects` en Stage 0. Ownership se ejecuta aunque haya errores de efectos.
+  - `E0502` se aplica solo a los efectos declarados: un efecto de sistemas no declarado ya es `E0501`.
+  - `E0203` para un límite genérico sin trait declarado detiene la comprobación, como la monomorfización de Stage 0.
+- **Parser:**
+  - Numeración de Stage 0: `E0102` solo para "expected expression", `E0103` solo para "expected type expression" y `E0101` para el resto.
+  - Las cadenas de métodos pueden continuar en la línea siguiente empezando por `.`.
+  - `.discard()` es válido como nombre de método.
+  - `x.0.1` llega del lexer como literal decimal y se divide en dos índices de tupla.
+  - La precedencia sigue `infix_op` de Stage 0: los operadores de bits (`|`, `^`, `&`) van antes que las comparaciones.
+- **Literales:**
+  - `E0308` para un entero que no cabe en su tipo. `-128` cuenta como un solo literal negativo.
+  - `E0308` para un decimal que no cabe exactamente en `Decimal<P, S>`.
+  - `E0307` para parámetros `Decimal<P, S>` no válidos.
+  - El límite de 38 dígitos de un decimal se aplica después de quitar, sin pérdida, los ceros fraccionarios finales.
+- **Inferencia (`E0301`):** `let x = Vec::new()`, `HashSet::new()`, `HashMap::new()`, `TaskGroup::new()` y `[]` sin anotación ni *turbofish*. Una anotación que no se puede resolver deja al inicializador sin tipo esperado.
+- **Duplicados:** junto al `E0322`, cada método de la implementación duplicada recibe un `E0202`.
+- **`Self`:** se sustituye por el tipo destino en el retorno de los métodos de `impl` y en la comparación con la firma del trait.
+
 ## 4. Criterios de Aceptación (`AT-42a..d`)
 
 - `AT-42a` (**Arnés diferencial**): `differential_diagnostics` pasa con la línea base fijada; el corpus tiene más de 250 programas.
@@ -69,5 +141,8 @@ Por función: solo se siguen las locales no `Copy` (índice denso); predecesores
 |---|---|---:|
 | Inicio M35 | Arnés y corpus | 107 divergencias |
 | 2026-12-30 | `E0402` en `veloc` (10 programas resueltos, 0 falsos positivos) y `E0309` en tuplas | 96 divergencias |
+| 2026-12-30 | `E0403` (10 programas), `E0404` (5) y los 4 `E0402` restantes (`Box::into_inner`, `*Box<T>` no `Copy`, *turbofish*, `TaskGroup::run`); 0 falsos positivos | 77 divergencias |
+| 2026-12-30 | Las 26 brechas restantes (`E0310` ×6, `E0311` ×4, `E0312` ×4, `E0602` ×3, `E0309` ×3, `E0313` ×3, `E0301` ×2, `E0401`, `E0203`); 0 falsos positivos; `AT-42c` cumplido | 52 divergencias (0 brechas) |
+| 2026-12-30 | Paridad de fases y códigos (§3.4): parser, efectos diferidos, literales, inferencia, `E0202`, `Self`; los 6 rechazos solo de `veloc` eran fallos del parser o del comprobador y quedan corregidos | **0 divergencias** |
 
-Pendiente: 4 casos de `E0402` (movimientos a través de `Box`, *mut slices* duplicados, genéricos monomorfizados y `TaskGroup`), `E0403`, `E0404` y el resto de brechas de la sección 2.1.
+La línea base `tests/differential/divergences.tsv` está vacía. Cualquier divergencia nueva hace fallar `differential_diagnostics`.
