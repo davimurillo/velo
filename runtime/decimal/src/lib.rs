@@ -535,8 +535,8 @@ impl Decimal {
         };
 
         if let Some((num_u, den_u)) = fast_pair {
-            let mut q = num_u / den_u;
-            let rem = num_u % den_u;
+            let mut q = num_u.checked_div(den_u).ok_or(DecimalError::DivisionByZero)?;
+            let rem = num_u.checked_rem(den_u).ok_or(DecimalError::DivisionByZero)?;
             if rem != 0 && should_round_up_u128(q, rem, den_u, neg, mode) {
                 q = q.checked_add(1).ok_or(DecimalError::Overflow)?;
             }
@@ -697,10 +697,12 @@ impl Decimal {
         let mut b = BigU512::from_u128(rhs.mantissa.unsigned_abs());
 
         if self.scale < rhs.scale {
-            let diff = (rhs.scale - self.scale) as usize;
+            // Valid scales are 0..=38; the clamp lets the bounds check fold away (panic-free
+            // runtime, VELO-SPEC-039 §2.4) without changing results for any valid `Decimal`.
+            let diff = ((rhs.scale - self.scale) as usize).min(MAX_PRECISION as usize);
             a = a.mul_u128_wide(POW10_U128[diff]);
         } else if rhs.scale < self.scale {
-            let diff = (self.scale - rhs.scale) as usize;
+            let diff = ((self.scale - rhs.scale) as usize).min(MAX_PRECISION as usize);
             b = b.mul_u128_wide(POW10_U128[diff]);
         }
 
@@ -898,13 +900,20 @@ fn should_round_up(
     }
 }
 
+/// `10^n` without a bounds-check panic (VELO-SPEC-039 §2.4): valid scales are `0..=38`, so the
+/// `Err` is unreachable for validated `Decimal`s but keeps the native runtime panic-free.
+#[inline]
+fn pow10(n: usize) -> Result<u128, DecimalError> {
+    POW10_U128.get(n).copied().ok_or(DecimalError::InvalidScale)
+}
+
 fn align_exact(a: Decimal, b: Decimal) -> Result<(i128, i128, u8), DecimalError> {
     if a.scale == b.scale {
         return Ok((a.mantissa, b.mantissa, a.scale));
     }
     if a.scale < b.scale {
         let diff = (b.scale - a.scale) as usize;
-        if let Some(scaled) = a.mantissa.checked_mul(POW10_U128[diff] as i128)
+        if let Some(scaled) = a.mantissa.checked_mul(pow10(diff)? as i128)
             && scaled.unsigned_abs() <= MAX_MANTISSA_U128
         {
             return Ok((scaled, b.mantissa, b.scale));
@@ -915,14 +924,14 @@ fn align_exact(a: Decimal, b: Decimal) -> Result<(i128, i128, u8), DecimalError>
             let d = (nb.scale - na.scale) as usize;
             let scaled = na
                 .mantissa
-                .checked_mul(POW10_U128[d] as i128)
+                .checked_mul(pow10(d)? as i128)
                 .ok_or(DecimalError::Overflow)?;
             Ok((scaled, nb.mantissa, nb.scale))
         } else {
             let d = (na.scale - nb.scale) as usize;
             let scaled = nb
                 .mantissa
-                .checked_mul(POW10_U128[d] as i128)
+                .checked_mul(pow10(d)? as i128)
                 .ok_or(DecimalError::Overflow)?;
             Ok((na.mantissa, scaled, na.scale))
         }
@@ -938,10 +947,10 @@ fn signed_add_big(a: Decimal, b: Decimal, _sub: bool) -> Result<Decimal, Decimal
     let mut bm = BigU512::from_u128(b.mantissa.unsigned_abs());
 
     if a.scale < scale {
-        am = am.mul_u128_wide(POW10_U128[(scale - a.scale) as usize]);
+        am = am.mul_u128_wide(pow10((scale - a.scale) as usize)?);
     }
     if b.scale < scale {
-        bm = bm.mul_u128_wide(POW10_U128[(scale - b.scale) as usize]);
+        bm = bm.mul_u128_wide(pow10((scale - b.scale) as usize)?);
     }
 
     let a_neg = a.mantissa < 0;

@@ -558,6 +558,14 @@ pub fn link_llvm_ir_to_native_with_links(
         for extra in extra_links {
             cmd.arg(extra);
         }
+        // VELO-SPEC-039 §2.4: on macOS ld64 resolves an undefined symbol from the first library
+        // on the command line that defines it. Naming libSystem before the runtime archive makes
+        // the 128-bit division builtins (`___divti3`, `___udivti3`, ...) come from libSystem's
+        // compiler-rt rather than Rust's `compiler_builtins`, whose divide-by-zero check reaches
+        // the precompiled std panic/backtrace machinery (~390 KB, ~0.25 ms of start-up).
+        if cfg!(target_os = "macos") {
+            cmd.arg("-lSystem").arg("-Wl,-no_warn_duplicate_libraries");
+        }
         cmd.arg(&rt_lib).arg("-o").arg(out_path);
         // Drop unreferenced runtime sections (VELO-SPEC-039): ~1.57 MB -> ~0.47 MB for hello world.
         if cfg!(target_os = "macos") {
