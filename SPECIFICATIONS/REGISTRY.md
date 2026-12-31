@@ -75,6 +75,7 @@
 | `VELO-SPEC-037` | 0.7.0 | Lanzamiento Oficial `VELO v0.7.0`: Compilador *Self-Hosting* `veloc` Completo y Benchmark 6 de Bootstrap (Hito M34) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-037-v0-7-release-and-self-hosting-bootstrap.md` |
 | `VELO-SPEC-038` | 0.8.0-dev | Paridad de Seguridad Diagnóstica Stage 0 ↔ `veloc`: Arnés Diferencial con Trinquete y Ownership/Borrowing en VELO Puro (Hito M35) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-038-veloc-diagnostic-safety-parity.md` |
 | `VELO-SPEC-039` | 0.8.0-dev | Motor `Decimal` Nativo en Línea: Caminos Rápidos, `div_round`, Especialización por Escala, Binarios Nativos Compactos (`-dead_strip`) y Runtime sin Pánicos | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-039-native-decimal-fast-paths.md` |
+| `VELO-SPEC-040` | 0.8.0-dev | Distribución Binaria e Instalador (`install.sh`): paquetes macOS/Linux con `wasmtime` y runtime nativo incluidos, publicación por tag | `IMPLEMENTED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-040-binary-distribution.md` |
 
 ---
 

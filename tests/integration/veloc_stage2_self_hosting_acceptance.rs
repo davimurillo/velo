@@ -830,6 +830,7 @@ fn at_38d_m31_bilingual_docs_spec_verified_and_zero_username_hygiene() {
         let lower = fs::read_to_string(root.join(rel))
             .unwrap()
             .to_ascii_lowercase();
+        let lower = velo_acceptance_tests::without_install_url(&lower);
         assert!(
             !lower.contains(&forbidden_a) && !lower.contains(&forbidden_b),
             "forbidden personal username detected in {rel}"

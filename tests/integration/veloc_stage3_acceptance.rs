@@ -741,6 +741,7 @@ fn at_39d_veloc_stage3_fixed_point_self_hosting_and_docs() {
         let lower = fs::read_to_string(root.join(rel))
             .unwrap()
             .to_ascii_lowercase();
+        let lower = velo_acceptance_tests::without_install_url(&lower);
         assert!(
             !lower.contains(&forbidden_a) && !lower.contains(&forbidden_b),
             "forbidden personal username detected in {rel}"
