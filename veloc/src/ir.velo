@@ -579,20 +579,107 @@ fn strip_ref_prefix(raw: String) -> String {
     return t
 }
 
+/// Mirrors Stage 0 `IrModule::is_type_copy` over veloc's `(ty, sub)` encoding.
+pub fn ir_type_is_copy(ir: &IrModule, ty: Int64, sub: Int64, depth: Int64) -> Bool {
+    if depth > 32 {
+        return false
+    }
+    if ty == IR_TY_STR || ty == IR_TY_VEC || ty == IR_TY_MAP || ty == IR_TY_SET || ty == IR_TY_BOX || ty == IR_TY_ARENA || ty == IR_TY_TASK_GROUP || ty == IR_TY_TASK_REPORT {
+        return false
+    }
+    if ty == IR_TY_OPTION || ty == IR_TY_RESULT {
+        if sub < 0 || sub >= ir.td_p0.len() {
+            return true
+        }
+        let a = ir_type_is_copy(ir, ir.td_p0[sub], ir.td_s0[sub], depth + 1)
+        if ty == IR_TY_OPTION {
+            return a
+        }
+        return a && ir_type_is_copy(ir, ir.td_p1[sub], ir.td_s1[sub], depth + 1)
+    }
+    if ty == IR_TY_TUPLE {
+        if sub < 0 || sub >= ir.tuple_starts.len() {
+            return true
+        }
+        let st = ir.tuple_starts[sub]
+        let n = ir.tuple_counts[sub]
+        let mut i = 0
+        while i < n {
+            if !ir_type_is_copy(ir, ir.tuple_elem_tys[st + i], ir.tuple_elem_subs[st + i], depth + 1) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+    if ty == IR_TY_STRUCT {
+        if sub < 0 || sub >= ir.struct_f_starts.len() {
+            return true
+        }
+        let st = ir.struct_f_starts[sub]
+        let n = ir.struct_f_counts[sub]
+        let mut i = 0
+        while i < n {
+            if !ir_type_is_copy(ir, ir.struct_f_tys[st + i], ir.struct_f_subs[st + i], depth + 1) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+    if ty == IR_TY_ENUM {
+        if sub < 0 || sub >= ir.enum_v_starts.len() {
+            return true
+        }
+        let vst = ir.enum_v_starts[sub]
+        let vn = ir.enum_v_counts[sub]
+        let mut v = 0
+        while v < vn {
+            let pst = ir.enum_v_p_starts[vst + v]
+            let pn = ir.enum_v_p_counts[vst + v]
+            let mut j = 0
+            while j < pn {
+                if !ir_type_is_copy(ir, ir.enum_p_tys[pst + j], ir.enum_p_subs[pst + j], depth + 1) {
+                    return false
+                }
+                j = j + 1
+            }
+            v = v + 1
+        }
+        return true
+    }
+    return true
+}
+
 fn strip_mod_qualifier(raw: String) -> String {
+    // Only `::` before the first `<` qualifies a module path; a turbofish `Name::<T>` keeps its
+    // name (`Pair::<String, Decimal>` -> `Pair<String, Decimal>`, not `<String, Decimal>`).
     let b = raw.as_bytes()
+    let mut lt = b.len()
+    let mut k = 0
+    while k < b.len() && lt == b.len() {
+        if b[k] == 60u8 {
+            lt = k
+        }
+        k = k + 1
+    }
+    let mut name_end = lt
+    if lt >= 2 && lt < b.len() && b[lt - 1] == 58u8 && b[lt - 2] == 58u8 {
+        name_end = lt - 2
+    }
     let mut last = -1
     let mut i = 0
-    while i + 1 < b.len() {
+    while i + 1 < name_end {
         if b[i] == 58u8 && b[i + 1] == 58u8 {
             last = i + 2
         }
         i = i + 1
     }
-    if last >= 0 {
-        return sub_str(raw + "", last, b.len())
+    let start = if last >= 0 { last } else { 0 }
+    if start == 0 && name_end == lt {
+        return raw
     }
-    return raw
+    return sub_str(raw + "", start, name_end) + sub_str(raw + "", lt, b.len())
 }
 
 fn op_to_cmp(op: String) -> Int64 {
@@ -722,6 +809,15 @@ pub struct IrModule {
     //            2 = user shared borrow, 3 = user mutable borrow.
     pub local_names: Vec<String>,
     pub local_ref_kinds: Vec<Int64>,
+    // Loans (E0403): a local that holds a reference records the owner local it borrows
+    // (`-1` = none) and whether the loan is mutable (Stage 0 `local_borrows` provenance).
+    pub local_loan_roots: Vec<Int64>,
+    pub local_loan_muts: Vec<Int64>,
+    // `return` of a reference to an owned local (E0404): function, local, position.
+    pub dangling_fns: Vec<Int64>,
+    pub dangling_locals: Vec<Int64>,
+    pub dangling_lines: Vec<Int64>,
+    pub dangling_cols: Vec<Int64>,
     pub param_ref_kinds: Vec<Int64>,
     pub inst_own_kinds: Vec<Int64>,
     pub inst_lines: Vec<Int64>,
@@ -806,6 +902,12 @@ impl IrModule {
             local_names: Vec::<String>::new(),
             local_ref_kinds: Vec::<Int64>::new(),
             param_ref_kinds: Vec::<Int64>::new(),
+            local_loan_roots: Vec::<Int64>::new(),
+            local_loan_muts: Vec::<Int64>::new(),
+            dangling_fns: Vec::<Int64>::new(),
+            dangling_locals: Vec::<Int64>::new(),
+            dangling_lines: Vec::<Int64>::new(),
+            dangling_cols: Vec::<Int64>::new(),
             inst_own_kinds: Vec::<Int64>::new(),
             inst_lines: Vec::<Int64>::new(),
             inst_cols: Vec::<Int64>::new(),
@@ -1530,6 +1632,8 @@ impl IrBuilder {
         self.mod_ir.local_subs.push(sub_ty)
         self.mod_ir.local_names.push(name + "")
         self.mod_ir.local_ref_kinds.push(0)
+        self.mod_ir.local_loan_roots.push(-1)
+        self.mod_ir.local_loan_muts.push(0)
         let f_id = self.cur_fn
         let sl = self.mod_ir.fn_local_counts.as_mut_slice()
         sl[f_id] = sl[f_id] + 1
@@ -1630,6 +1734,118 @@ impl IrBuilder {
         return 0
     }
 
+    /// Local at the root of a place expression (`x`, `x.f.g`, `x[i]`, `x.0`), or `-1`.
+    fn place_base_local(&self, cur_ast: &Ast, eid: Int64) -> Int64 {
+        let mut e = eid
+        let mut guard = 0
+        while e >= 0 && e < cur_ast.expr_kinds.len() && guard < 64 {
+            let k = cur_ast.expr_kinds[e]
+            if k == EXPR_IDENT {
+                return self.lookup_local(cur_ast.expr_texts[e] + "")
+            }
+            if k == EXPR_FIELD || k == EXPR_INDEX || k == EXPR_TUPLE_INDEX {
+                e = cur_ast.expr_lhs[e]
+            } else {
+                return -1
+            }
+            guard = guard + 1
+        }
+        return -1
+    }
+
+    /// Source position of the root identifier of a place expression (`(-1, -1)` if none).
+    fn place_base_pos(&self, cur_ast: &Ast, eid: Int64) -> (Int64, Int64) {
+        let mut e = eid
+        let mut guard = 0
+        while e >= 0 && e < cur_ast.expr_kinds.len() && guard < 64 {
+            let k = cur_ast.expr_kinds[e]
+            if k == EXPR_IDENT {
+                return (cur_ast.expr_lines[e], cur_ast.expr_cols[e])
+            }
+            if k == EXPR_FIELD || k == EXPR_INDEX || k == EXPR_TUPLE_INDEX {
+                e = cur_ast.expr_lhs[e]
+            } else {
+                return (-1, -1)
+            }
+            guard = guard + 1
+        }
+        return (-1, -1)
+    }
+
+    /// Owner borrowed through place `eid` (mutable when `mt` is 1). Borrowing a local that
+    /// already holds a loan re-borrows its owner, as Stage 0 propagates `local_borrows`.
+    fn loan_through_place(&self, cur_ast: &Ast, eid: Int64, mt: Int64) -> (Int64, Int64) {
+        let l = self.place_base_local(cur_ast, eid)
+        if l < 0 {
+            return (-1, 0)
+        }
+        if self.mod_ir.local_loan_roots[l] >= 0 {
+            return (self.mod_ir.local_loan_roots[l], self.mod_ir.local_loan_muts[l])
+        }
+        return (l, mt)
+    }
+
+    /// Loan carried by an initializer (Stage 0 borrow provenance): `&x`/`&mut x`, slicing
+    /// `x[a..b]`, `as_slice`/`as_ref` (shared), `as_mut_slice`/`slice_mut`/`as_mut`,
+    /// `alloc_bytes`/`alloc_raw` (mutable), through `?`/`unwrap`/`expect`, or a copy of a
+    /// local that already holds a loan. Call results never carry loans, as in Stage 0.
+    fn loan_root_of(&self, cur_ast: &Ast, eid: Int64) -> (Int64, Int64) {
+        if eid < 0 || eid >= cur_ast.expr_kinds.len() {
+            return (-1, 0)
+        }
+        let k = cur_ast.expr_kinds[eid]
+        if k == EXPR_UNARY {
+            let op = cur_ast.expr_ops[eid]
+            if op == "&" {
+                return self.loan_through_place(cur_ast, cur_ast.expr_lhs[eid], 0)
+            }
+            if op == "&mut" {
+                return self.loan_through_place(cur_ast, cur_ast.expr_lhs[eid], 1)
+            }
+            return (-1, 0)
+        }
+        if k == EXPR_SLICE {
+            return self.loan_through_place(cur_ast, cur_ast.expr_lhs[eid], 0)
+        }
+        if k == EXPR_TRY {
+            return self.loan_root_of(cur_ast, cur_ast.expr_lhs[eid])
+        }
+        if k == EXPR_METHOD {
+            let mn = cur_ast.expr_texts[eid]
+            let recv = cur_ast.expr_lhs[eid]
+            if mn == "as_slice" || mn == "as_ref" {
+                return self.loan_through_place(cur_ast, recv, 0)
+            }
+            if mn == "as_mut_slice" || mn == "slice_mut" || mn == "as_mut" || mn == "alloc_bytes" || mn == "alloc_raw" {
+                return self.loan_through_place(cur_ast, recv, 1)
+            }
+            if mn == "unwrap" || mn == "expect" {
+                return self.loan_root_of(cur_ast, recv)
+            }
+            return (-1, 0)
+        }
+        if k == EXPR_IDENT {
+            let l = self.lookup_local(cur_ast.expr_texts[eid] + "")
+            if l >= 0 && self.mod_ir.local_loan_roots[l] >= 0 {
+                return (self.mod_ir.local_loan_roots[l], self.mod_ir.local_loan_muts[l])
+            }
+        }
+        return (-1, 0)
+    }
+
+    /// Records that `loc` holds the loan `lr` (no-op when `lr` carries none).
+    fn set_loan(&mut self, loc: Int64, lr: (Int64, Int64)) -> Unit {
+        if lr.0 < 0 || lr.0 == loc {
+            return
+        }
+        let rs = self.mod_ir.local_loan_roots.as_mut_slice()
+        rs[loc] = lr.0
+        let ms = self.mod_ir.local_loan_muts.as_mut_slice()
+        if lr.1 == 1 {
+            ms[loc] = 1
+        }
+    }
+
     /// Builtin collection/string methods that take their first argument by reference in
     /// Stage 0 (`lower_borrowed_base`): `get`, `contains`, `contains_key`, `remove`,
     /// `starts_with`, `ends_with`, `split`. User methods (lowered to `CALL`) keep move semantics.
@@ -1650,8 +1866,39 @@ impl IrBuilder {
                         self.reclassify_read(st, end, cur_ast.expr_lines[recv_id], cur_ast.expr_cols[recv_id], 2, 1)
                     }
                 }
+                // `&mut self` methods borrow the receiver place mutably (Stage 0 `RefMut`).
+                if target >= 0 && target < self.mod_ir.fn_p_starts.len() && self.mod_ir.fn_p_counts[target] > 0 && recv_id >= 0 {
+                    let p0m = self.mod_ir.fn_p_starts[target]
+                    if p0m < self.mod_ir.param_ref_kinds.len() && self.mod_ir.param_ref_kinds[p0m] == 2 {
+                        let rp = self.place_base_pos(cur_ast, recv_id)
+                        if rp.0 >= 0 {
+                            self.reclassify_read(st, end, rp.0, rp.1, 2, 3)
+                        }
+                    }
+                }
             }
             return
+        }
+        // `Box::into_inner` and `TaskGroup::run` consume (move) a local receiver in Stage 0.
+        if mname == "into_inner" || mname == "run" {
+            let rid = cur_ast.expr_lhs[eid]
+            if rid >= 0 && cur_ast.expr_kinds[rid] == EXPR_IDENT {
+                let rl = self.lookup_local(cur_ast.expr_texts[rid] + "")
+                if rl >= 0 {
+                    let rty = self.mod_ir.local_types[rl]
+                    if (mname == "into_inner" && rty == IR_TY_BOX) || (mname == "run" && rty == IR_TY_TASK_GROUP) {
+                        self.reclassify_read(st, end, cur_ast.expr_lines[rid], cur_ast.expr_cols[rid], 2, 1)
+                    }
+                }
+            }
+        }
+        // Builtins whose receiver Stage 0 lowers with `lower_mut_borrowed_base` (or `insert` /
+        // `remove` on maps and sets) borrow the receiver place mutably.
+        if mname == "push" || mname == "pop" || mname == "as_mut_slice" || mname == "slice_mut" || mname == "swap" || mname == "as_mut_ptr" || mname == "as_mut" || mname == "set" || mname == "reset" || mname == "reset_zeroize" || mname == "alloc_bytes" || mname == "alloc_raw" || mname == "insert" || mname == "remove" || mname == "cancel" || mname == "spawn" || mname == "spawn_with_cleanup" {
+            let rp = self.place_base_pos(cur_ast, cur_ast.expr_lhs[eid])
+            if rp.0 >= 0 {
+                self.reclassify_read(st, end, rp.0, rp.1, 2, 3)
+            }
         }
         if !(mname == "get" || mname == "contains" || mname == "contains_key" || mname == "remove" || mname == "starts_with" || mname == "ends_with" || mname == "split") {
             return
@@ -3826,6 +4073,8 @@ impl IrBuilder {
             let ann_rk = ref_kind_of_type(ann + "")
             let rk = if ann_rk != 0 { ann_rk } else { self.value_ref_kind(cur_ast, init_id, val) }
             self.set_local_ref_kind(loc_id, rk)
+            let lr = self.loan_root_of(cur_ast, init_id)
+            self.set_loan(loc_id, lr)
             let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, val, 0)
             return
         }
@@ -3844,7 +4093,11 @@ impl IrBuilder {
                 let l_sub = self.mod_ir.local_subs[loc_id]
                 let r_val = self.lower_expr(cur_ast, cur_mod, deps, root_ast, rhs_id, l_ty, l_sub)
                 if !self.cur_terminated {
-                    let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, r_val, 0)
+                    let lr = self.loan_root_of(cur_ast, rhs_id)
+                    self.set_loan(loc_id, lr)
+                    let sv = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, loc_id, r_val, 0)
+                    // A user assignment (own kind 1) conflicts with live loans on `loc_id` (E0403).
+                    self.mark_user_read(sv, 1, cur_ast.expr_lines[lhs_id], cur_ast.expr_cols[lhs_id])
                 }
                 return
             }
@@ -3897,6 +4150,18 @@ impl IrBuilder {
                 self.lower_expr(cur_ast, cur_mod, deps, root_ast, expr_id, ret_ty, ret_sub)
             }
             if !self.cur_terminated {
+                // E0404: the returned value borrows a local the function owns (Stage 0 skips
+                // only reference / slice parameters).
+                if expr_id >= 0 {
+                    let lr = self.loan_root_of(cur_ast, expr_id)
+                    if lr.0 >= 0 && self.mod_ir.local_ref_kinds[lr.0] == 0 {
+                        let f_id = self.cur_fn
+                        self.mod_ir.dangling_fns.push(f_id)
+                        self.mod_ir.dangling_locals.push(lr.0)
+                        self.mod_ir.dangling_lines.push(line)
+                        self.mod_ir.dangling_cols.push(col)
+                    }
+                }
                 self.finish_bb(IR_TERM_RETURN, val, -1, -1)
             }
             return
@@ -4006,6 +4271,12 @@ impl IrBuilder {
 
             self.push_scope()
             let col_loc = self.bind_local("", col_ty, col_sub)
+            // The hidden collection local keeps the iterated place borrowed for the whole loop.
+            let mut col_lr = self.loan_root_of(cur_ast, iter_id)
+            if col_lr.0 < 0 {
+                col_lr = self.loan_through_place(cur_ast, iter_id, 0)
+            }
+            self.set_loan(col_loc, col_lr)
             let idx_loc = self.bind_local("", IR_TY_I64, IR_TY_UNIT)
             let end_loc = self.bind_local("", IR_TY_I64, IR_TY_UNIT)
             let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, IR_TY_UNIT, col_loc, col_v, 0)
@@ -4485,6 +4756,27 @@ impl IrBuilder {
                 return iv
             }
             if op == "*" {
+                // Stage 0 (semantic): `*x` on `Box<T>` / `&T` with non-Copy `T` would move out of
+                // the box or reference (E0402).
+                let mut d_ty = IR_TY_INVALID
+                let mut d_sub = 0
+                if ity == IR_TY_BOX {
+                    let dbs = self.mod_ir.inst_subs[iv]
+                    if dbs >= 0 && dbs < self.mod_ir.td_p0.len() {
+                        d_ty = self.mod_ir.td_p0[dbs]
+                        d_sub = self.mod_ir.td_s0[dbs]
+                    }
+                } else if inn_id >= 0 && cur_ast.expr_kinds[inn_id] == EXPR_IDENT {
+                    let dl = self.lookup_local(cur_ast.expr_texts[inn_id] + "")
+                    if dl >= 0 && self.mod_ir.local_ref_kinds[dl] != 0 {
+                        d_ty = ity
+                        d_sub = self.mod_ir.inst_subs[iv]
+                    }
+                }
+                if d_ty != IR_TY_INVALID && !ir_type_is_copy(&self.mod_ir, d_ty, d_sub, 0) {
+                    let d_name = self.ir_type_to_str(d_ty, d_sub)
+                    self.diags.error("E0402", "cannot move non-Copy type `" + d_name + "` out of a reference or `Box`", line, col, 0, 0)
+                }
                 if ity == IR_TY_BOX {
                     let bx_s = self.mod_ir.inst_subs[iv]
                     let pt = if bx_s >= 0 && bx_s < self.mod_ir.td_p0.len() { self.mod_ir.td_p0[bx_s] } else { IR_TY_I64 }

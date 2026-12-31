@@ -269,8 +269,8 @@ fn ownership_diags(src: String, lower_deps: &[Ast], lang_profile: String) -> Dia
     let n = lowered.diags.codes.len()
     let mut i = 0
     while i < n {
-        if lowered.diags.codes[i] == "E0309" {
-            out.error("E0309", lowered.diags.messages[i] + "", lowered.diags.lines[i], lowered.diags.cols[i], 0, 0)
+        if lowered.diags.codes[i] == "E0309" || lowered.diags.codes[i] == "E0402" {
+            out.error(lowered.diags.codes[i] + "", lowered.diags.messages[i] + "", lowered.diags.lines[i], lowered.diags.cols[i], 0, 0)
         }
         i = i + 1
     }

@@ -2,7 +2,7 @@
 
 - **ID:** `VELO-SPEC-038`
 - **Versión:** `0.8.0-dev`
-- **Estado:** `SPECIFIED` (implementación parcial: `E0402` y `E0309`; `E0403`/`E0404` y demás brechas pendientes)
+- **Estado:** `SPECIFIED` (ownership completo: `E0402`, `E0403` y `E0404` sin divergencias en el corpus; quedan 26 brechas de seguridad de otras categorías)
 - **Dependencias:** `VELO-SPEC-008` (ownership/borrowing), `VELO-SPEC-011` (`match` exhaustivo), `VELO-SPEC-012` (módulos), `VELO-SPEC-032`, `VELO-SPEC-037`
 
 ## 1. Propósito
@@ -56,6 +56,34 @@ Por función: solo se siguen las locales no `Copy` (índice denso); predecesores
 
 `veloc check` baja a IR y ejecuta el comprobador cuando el verificador de tipos no encontró errores; también expone `E0309` (índice de tupla fuera de rango) detectado durante la bajada, en lugar de abortar.
 
+Casos añadidos a `E0402`:
+- `Box::into_inner` y `TaskGroup::run` mueven un receptor local.
+- `*x` sobre `Box<T>` o una referencia con `T` no `Copy` se rechaza en la bajada, como hace la fase semántica de Stage 0, y `veloc check` lo expone.
+- Corrección de `strip_mod_qualifier`: un literal con *turbofish* (`Pair::<String, Decimal> { .. }`) perdía el nombre del struct. La bajada fallaba y, en modo `check`, el comprobador no se ejecutaba.
+
+### 3.2 Algoritmo implementado (`E0403`, `E0404`)
+
+Como la IR borra los préstamos, la bajada registra **préstamos por local**, igual que la procedencia `local_borrows` de Stage 0:
+- `local_loan_roots` / `local_loan_muts`: la local dueña y si el préstamo es mutable.
+- Fuentes del préstamo: `&x` / `&mut x` (también sobre campos e índices); el rebanado `x[a..b]`; `as_slice` / `as_ref` (compartidos); `as_mut_slice` / `slice_mut` / `as_mut` / `alloc_bytes` / `alloc_raw` (mutables).
+- El préstamo pasa a través de `?`, `unwrap` y `expect`, y de copias de una local que ya tiene uno; también a la local oculta de `for x in xs`.
+- El resultado de una llamada nunca transporta préstamos, como en Stage 0.
+- Los receptores de métodos `&mut self` y de los *builtins* que Stage 0 baja con `lower_mut_borrowed_base` (`push`, `pop`, `insert`, `remove`, `set`, `reset`, `alloc_bytes`…) se clasifican como préstamo mutable (`own kind 3`). Las asignaciones `x = …` se marcan como acceso de usuario.
+
+`check_fn_borrows` (por función):
+1. **Liveness hacia atrás** por CFG, a punto fijo, solo sobre las locales con préstamo (índice denso; las funciones sin préstamos se omiten).
+2. **Pasada de diagnóstico.** Recorre cada bloque hacia atrás con el conjunto vivo tras cada instrucción. Un acceso de usuario al dueño `x`, mientras un préstamo sobre `x` está vivo, produce `E0403` con las reglas de la fase D de Stage 0:
+   - préstamo mutable: conflicto con cualquier préstamo activo;
+   - préstamo compartido: conflicto con un préstamo mutable activo;
+   - movimiento de un tipo no `Copy`: conflicto con cualquier préstamo;
+   - uso de un tipo `Copy`: conflicto con un préstamo mutable;
+   - asignación: conflicto con cualquier préstamo.
+3. **Argumentos de llamada:** `f(&mut x, &mut x)`, `f(&x, &mut x)` y `f(&mut x, x)` (el primer préstamo sigue vivo al evaluar el siguiente).
+
+`E0404`: en un `return`, si el valor transporta un préstamo cuya dueña es una local propia de la función (no un parámetro referencia o *slice*), se rechaza.
+
+Coste: `veloc check checker.velo` sin cambio medible (~46 ms). El *bootstrap* nativo pasa de ~397 ms a ~423 ms.
+
 ## 4. Criterios de Aceptación (`AT-42a..d`)
 
 - `AT-42a` (**Arnés diferencial**): `differential_diagnostics` pasa con la línea base fijada; el corpus tiene más de 250 programas.
@@ -69,5 +97,6 @@ Por función: solo se siguen las locales no `Copy` (índice denso); predecesores
 |---|---|---:|
 | Inicio M35 | Arnés y corpus | 107 divergencias |
 | 2026-12-30 | `E0402` en `veloc` (10 programas resueltos, 0 falsos positivos) y `E0309` en tuplas | 96 divergencias |
+| 2026-12-30 | `E0403` (10 programas), `E0404` (5) y los 4 `E0402` restantes (`Box::into_inner`, `*Box<T>` no `Copy`, *turbofish*, `TaskGroup::run`); 0 falsos positivos | 77 divergencias |
 
-Pendiente: 4 casos de `E0402` (movimientos a través de `Box`, *mut slices* duplicados, genéricos monomorfizados y `TaskGroup`), `E0403`, `E0404` y el resto de brechas de la sección 2.1.
+Pendiente: 26 brechas de seguridad fuera de ownership (`E0310` ×6, `E0311` ×4, `E0312` ×4, `E0602` ×3, `E0309` ×3, `E0313` ×3, `E0301` ×2, `E0401`, `E0203`), los programas con error de sintaxis y las diferencias de código cuando ambos rechazan.

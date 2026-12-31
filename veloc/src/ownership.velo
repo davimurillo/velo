@@ -8,27 +8,21 @@
 // Implemented:
 // - `E0402`: use / borrow of a moved non-Copy value, across branches and loop back-edges
 //   (forward CFG move-state fixpoint; `Moved` dominates the join).
+// - `E0403`: aliasing XOR mutability with NLL lifetimes. A loan lives in a local that holds a
+//   reference (`local_loan_roots`) and is active while that local is live (backward CFG
+//   liveness); conflicting accesses to the owner while it is active are rejected, as are
+//   `f(&mut x, &mut x)`-style call arguments.
+// - `E0404`: `return` of a reference whose loan points to a local the function owns.
 
 import diag { DiagBag }
 import ir {
     IrModule,
+    ir_type_is_copy,
+    IR_OP_CALL,
     IR_OP_LOCAL_GET,
     IR_OP_LOCAL_SET,
     IR_TERM_BRANCH,
     IR_TERM_JUMP,
-    IR_TY_ARENA,
-    IR_TY_BOX,
-    IR_TY_ENUM,
-    IR_TY_MAP,
-    IR_TY_OPTION,
-    IR_TY_RESULT,
-    IR_TY_SET,
-    IR_TY_STR,
-    IR_TY_STRUCT,
-    IR_TY_TASK_GROUP,
-    IR_TY_TASK_REPORT,
-    IR_TY_TUPLE,
-    IR_TY_VEC,
 }
 
 /// Move states (Stage 0 `MoveState`).
@@ -41,78 +35,6 @@ pub const OWN_INTERNAL: Int64 = 0
 pub const OWN_MOVE: Int64 = 1
 pub const OWN_BORROW: Int64 = 2
 pub const OWN_BORROW_MUT: Int64 = 3
-
-/// Mirrors Stage 0 `IrModule::is_type_copy` over veloc's `(ty, sub)` encoding.
-pub fn ir_type_is_copy(ir: &IrModule, ty: Int64, sub: Int64, depth: Int64) -> Bool {
-    if depth > 32 {
-        return false
-    }
-    if ty == IR_TY_STR || ty == IR_TY_VEC || ty == IR_TY_MAP || ty == IR_TY_SET || ty == IR_TY_BOX || ty == IR_TY_ARENA || ty == IR_TY_TASK_GROUP || ty == IR_TY_TASK_REPORT {
-        return false
-    }
-    if ty == IR_TY_OPTION || ty == IR_TY_RESULT {
-        if sub < 0 || sub >= ir.td_p0.len() {
-            return true
-        }
-        let a = ir_type_is_copy(ir, ir.td_p0[sub], ir.td_s0[sub], depth + 1)
-        if ty == IR_TY_OPTION {
-            return a
-        }
-        return a && ir_type_is_copy(ir, ir.td_p1[sub], ir.td_s1[sub], depth + 1)
-    }
-    if ty == IR_TY_TUPLE {
-        if sub < 0 || sub >= ir.tuple_starts.len() {
-            return true
-        }
-        let st = ir.tuple_starts[sub]
-        let n = ir.tuple_counts[sub]
-        let mut i = 0
-        while i < n {
-            if !ir_type_is_copy(ir, ir.tuple_elem_tys[st + i], ir.tuple_elem_subs[st + i], depth + 1) {
-                return false
-            }
-            i = i + 1
-        }
-        return true
-    }
-    if ty == IR_TY_STRUCT {
-        if sub < 0 || sub >= ir.struct_f_starts.len() {
-            return true
-        }
-        let st = ir.struct_f_starts[sub]
-        let n = ir.struct_f_counts[sub]
-        let mut i = 0
-        while i < n {
-            if !ir_type_is_copy(ir, ir.struct_f_tys[st + i], ir.struct_f_subs[st + i], depth + 1) {
-                return false
-            }
-            i = i + 1
-        }
-        return true
-    }
-    if ty == IR_TY_ENUM {
-        if sub < 0 || sub >= ir.enum_v_starts.len() {
-            return true
-        }
-        let vst = ir.enum_v_starts[sub]
-        let vn = ir.enum_v_counts[sub]
-        let mut v = 0
-        while v < vn {
-            let pst = ir.enum_v_p_starts[vst + v]
-            let pn = ir.enum_v_p_counts[vst + v]
-            let mut j = 0
-            while j < pn {
-                if !ir_type_is_copy(ir, ir.enum_p_tys[pst + j], ir.enum_p_subs[pst + j], depth + 1) {
-                    return false
-                }
-                j = j + 1
-            }
-            v = v + 1
-        }
-        return true
-    }
-    return true
-}
 
 /// A local is Copy when it holds `&T`, or an owned value of a Copy type; `&mut T` never is.
 fn local_is_copy(ir: &IrModule, lid: Int64) -> Bool {
@@ -137,6 +59,22 @@ pub fn check_ownership(ir: &IrModule, diags: &mut DiagBag) -> Unit {
         while i < n {
             diags.error(found.codes[i] + "", found.messages[i] + "", found.lines[i], found.cols[i], 0, 0)
             i = i + 1
+        }
+        let found_b = check_fn_borrows(ir, fi)
+        let nb2 = found_b.codes.len()
+        i = 0
+        while i < nb2 {
+            diags.error(found_b.codes[i] + "", found_b.messages[i] + "", found_b.lines[i], found_b.cols[i], 0, 0)
+            i = i + 1
+        }
+        let mut d = 0
+        while d < ir.dangling_fns.len() {
+            if ir.dangling_fns[d] == fi {
+                let lname = ir.local_names[ir.dangling_locals[d]] + ""
+                let msg = "cannot return reference to local variable `" + lname + "`: reference would dangle after `" + ir.fn_names[fi] + "` returns"
+                diags.error("E0404", msg, ir.dangling_lines[d], ir.dangling_cols[d], 0, 0)
+            }
+            d = d + 1
         }
         fi = fi + 1
     }
@@ -430,5 +368,295 @@ diags: &mut DiagBag,
             }
         }
         i = i + 1
+    }
+}
+
+// =============================================================================
+// E0403: aliasing XOR mutability (Stage 0 phases B and D)
+// =============================================================================
+
+/// Conflict message for a user access of `kind` to `name` while a loan (`loan_mut`) is active,
+/// or `""` when the access is compatible (Stage 0 phase D rules).
+fn conflict_message(kind: Int64, name: String, owner_copy: Bool, loan_mut: Bool, is_assign: Bool) -> String {
+    if is_assign {
+        return "cannot assign to `" + name + "` because it is borrowed"
+    }
+    if kind == OWN_BORROW_MUT {
+        if loan_mut {
+            return "cannot borrow `" + name + "` as mutable because it is already mutably borrowed"
+        }
+        return "cannot borrow `" + name + "` as mutable because it is already borrowed as immutable"
+    }
+    if kind == OWN_BORROW {
+        if loan_mut {
+            return "cannot borrow `" + name + "` as immutable because it is also borrowed as mutable"
+        }
+        return ""
+    }
+    if kind == OWN_MOVE {
+        if !owner_copy {
+            return "cannot move out of `" + name + "` because it is borrowed"
+        }
+        if loan_mut {
+            return "cannot use `" + name + "` because it was mutably borrowed"
+        }
+    }
+    return ""
+}
+
+fn check_fn_borrows(ir: &IrModule, fi: Int64) -> DiagBag {
+    let mut diags = DiagBag::new()
+    let bs = ir.fn_bb_starts[fi]
+    let nb = ir.fn_bb_counts[fi]
+    let ls = ir.fn_local_starts[fi]
+    let nl = ir.fn_local_counts[fi]
+    if nb == 0 || nl == 0 {
+        return diags
+    }
+
+    // Call arguments: `f(&mut x, &mut x)`, `f(&x, &mut x)`, `f(&mut x, x)` (the first borrow is
+    // still live when the later argument is evaluated).
+    let ist = ir.bb_inst_starts[bs]
+    let ilast = ir.bb_inst_starts[bs + nb - 1] + ir.bb_inst_counts[bs + nb - 1]
+    let mut ii = ist
+    while ii < ilast {
+        if ir.inst_ops[ii] == IR_OP_CALL {
+            let a0 = ir.inst_rhs[ii]
+            let argc = ir.inst_extra[ii]
+            let mut found = false
+            let mut i = 0
+            while i < argc && !found {
+                let vi = ir.call_args[a0 + i]
+                if vi >= 0 && vi < ir.inst_ops.len() && ir.inst_ops[vi] == IR_OP_LOCAL_GET && ir.inst_own_kinds[vi] >= OWN_BORROW {
+                    let mut j = i + 1
+                    while j < argc && !found {
+                        let vj = ir.call_args[a0 + j]
+                        if vj >= 0 && vj < ir.inst_ops.len() && ir.inst_ops[vj] == IR_OP_LOCAL_GET && ir.inst_lhs[vj] == ir.inst_lhs[vi] && ir.inst_own_kinds[vj] != OWN_INTERNAL {
+                            let ki = ir.inst_own_kinds[vi]
+                            let kj = ir.inst_own_kinds[vj]
+                            if ki == OWN_BORROW_MUT || kj == OWN_BORROW_MUT {
+                                let name = ir.local_names[ir.inst_lhs[vj]] + ""
+                                let msg = conflict_message(kj, name, local_is_copy(ir, ir.inst_lhs[vj]), ki == OWN_BORROW_MUT, false)
+                                if msg != "" {
+                                    diags.error("E0403", msg, ir.inst_lines[vj], ir.inst_cols[vj], 0, 0)
+                                    found = true
+                                }
+                            }
+                        }
+                        j = j + 1
+                    }
+                }
+                i = i + 1
+            }
+        }
+        ii = ii + 1
+    }
+
+    // Loan holders of this function, densely indexed (`hdense[l]`, -1 = not a holder).
+    let mut hdense = Vec::<Int64>::new()
+    let mut hlocal = Vec::<Int64>::new()
+    let mut is_owner = Vec::<Bool>::new()
+    let mut li = 0
+    while li < nl {
+        is_owner.push(false)
+        li = li + 1
+    }
+    li = 0
+    while li < nl {
+        let root = ir.local_loan_roots[ls + li]
+        if root >= ls && root < ls + nl {
+            hdense.push(hlocal.len())
+            hlocal.push(li)
+            let os = is_owner.as_mut_slice()
+            os[root - ls] = true
+        } else {
+            hdense.push(-1)
+        }
+        li = li + 1
+    }
+    let nh = hlocal.len()
+    if nh == 0 {
+        return diags
+    }
+
+    // Successors and reachability.
+    let mut succ_a = Vec::<Int64>::new()
+    let mut succ_b = Vec::<Int64>::new()
+    let mut b = 0
+    while b < nb {
+        let gb = bs + b
+        let tk = ir.bb_term_kinds[gb]
+        let mut sa = -1
+        let mut sb = -1
+        if tk == IR_TERM_JUMP || tk == IR_TERM_BRANCH {
+            let t = ir.bb_term_then[gb] - bs
+            if t >= 0 && t < nb {
+                sa = t
+            }
+            if tk == IR_TERM_BRANCH {
+                let e = ir.bb_term_else[gb] - bs
+                if e >= 0 && e < nb && e != t {
+                    sb = e
+                }
+            }
+        }
+        succ_a.push(sa)
+        succ_b.push(sb)
+        b = b + 1
+    }
+    let mut reach = Vec::<Bool>::new()
+    b = 0
+    while b < nb {
+        reach.push(false)
+        b = b + 1
+    }
+    let mut stack = Vec::<Int64>::new()
+    stack.push(0)
+    {
+        let rs = reach.as_mut_slice()
+        rs[0] = true
+    }
+    while stack.len() > 0 {
+        let x = stack.pop().unwrap()
+        let mut w = 0
+        while w < 2 {
+            let t = if w == 0 { succ_a[x] } else { succ_b[x] }
+            if t >= 0 && !reach[t] {
+                let rs = reach.as_mut_slice()
+                rs[t] = true
+                stack.push(t)
+            }
+            w = w + 1
+        }
+    }
+
+    // Backward liveness of holders to a fixpoint: `live_in[block * nh + h]`.
+    let mut live_in = Vec::<Bool>::new()
+    let total = nb * nh
+    let mut k = 0
+    while k < total {
+        live_in.push(false)
+        k = k + 1
+    }
+    let mut cur = Vec::<Bool>::new()
+    k = 0
+    while k < nh {
+        cur.push(false)
+        k = k + 1
+    }
+    let mut changed = true
+    let mut rounds = 0
+    while changed && rounds < 10000 {
+        changed = false
+        b = nb - 1
+        while b >= 0 {
+            live_out_of(&live_in, &succ_a, &succ_b, b, nh, &mut cur)
+            let gb = bs + b
+            let st = ir.bb_inst_starts[gb]
+            let mut i = ir.bb_inst_counts[gb] - 1
+            while i >= 0 {
+                live_step(ir, st + i, ls, nl, &hdense, &mut cur)
+                i = i - 1
+            }
+            let base = b * nh
+            let mut h = 0
+            while h < nh {
+                if live_in[base + h] != cur[h] {
+                    let lv = live_in.as_mut_slice()
+                    lv[base + h] = cur[h]
+                    changed = true
+                }
+                h = h + 1
+            }
+            b = b - 1
+        }
+        rounds = rounds + 1
+    }
+
+    // Diagnostic pass: walk each block backward with the live-after set; report conflicting
+    // user accesses to an owner while one of its loans is live (first conflict per access).
+    b = 0
+    while b < nb {
+        if reach[b] {
+            live_out_of(&live_in, &succ_a, &succ_b, b, nh, &mut cur)
+            let gb = bs + b
+            let st = ir.bb_inst_starts[gb]
+            let mut codes_l = Vec::<Int64>::new()
+            let mut msgs = Vec::<String>::new()
+            let mut i = ir.bb_inst_counts[gb] - 1
+            while i >= 0 {
+                let ix = st + i
+                let op = ir.inst_ops[ix]
+                let kind = ir.inst_own_kinds[ix]
+                let is_get = op == IR_OP_LOCAL_GET && kind != OWN_INTERNAL
+                let is_assign = op == IR_OP_LOCAL_SET && kind == OWN_MOVE
+                if is_get || is_assign {
+                    let o = ir.inst_lhs[ix] - ls
+                    if o >= 0 && o < nl && is_owner[o] {
+                        let mut h = 0
+                        let mut done = false
+                        while h < nh && !done {
+                            let hl = hlocal[h]
+                            if cur[h] && hl != o && ir.local_loan_roots[ls + hl] == ls + o {
+                                let msg = conflict_message(kind, ir.local_names[ls + o] + "", local_is_copy(ir, ls + o), ir.local_loan_muts[ls + hl] == 1, is_assign)
+                                if msg != "" {
+                                    codes_l.push(ix)
+                                    msgs.push(msg)
+                                    done = true
+                                }
+                            }
+                            h = h + 1
+                        }
+                    }
+                }
+                live_step(ir, ix, ls, nl, &hdense, &mut cur)
+                i = i - 1
+            }
+            let mut r = codes_l.len() - 1
+            while r >= 0 {
+                let at = codes_l[r]
+                diags.error("E0403", msgs[r] + "", ir.inst_lines[at], ir.inst_cols[at], 0, 0)
+                r = r - 1
+            }
+        }
+        b = b + 1
+    }
+    return diags
+}
+
+/// `cur := OR of live_in over the successors of block `b``.
+fn live_out_of(live_in: &Vec<Bool>, succ_a: &Vec<Int64>, succ_b: &Vec<Int64>, b: Int64, nh: Int64, cur: &mut Vec<Bool>) -> Unit {
+    let cs = cur.as_mut_slice()
+    let mut h = 0
+    while h < nh {
+        cs[h] = false
+        h = h + 1
+    }
+    let mut w = 0
+    while w < 2 {
+        let t = if w == 0 { succ_a[b] } else { succ_b[b] }
+        if t >= 0 {
+            let base = t * nh
+            h = 0
+            while h < nh {
+                if live_in[base + h] {
+                    cs[h] = true
+                }
+                h = h + 1
+            }
+        }
+        w = w + 1
+    }
+}
+
+/// Backward liveness transfer of one instruction for holder locals.
+fn live_step(ir: &IrModule, ix: Int64, ls: Int64, nl: Int64, hdense: &Vec<Int64>, cur: &mut Vec<Bool>) -> Unit {
+    let op = ir.inst_ops[ix]
+    if op == IR_OP_LOCAL_SET || op == IR_OP_LOCAL_GET {
+        let l = ir.inst_lhs[ix] - ls
+        if l >= 0 && l < nl && hdense[l] >= 0 {
+            let cs = cur.as_mut_slice()
+            cs[hdense[l]] = op == IR_OP_LOCAL_GET
+        }
     }
 }
