@@ -655,7 +655,8 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::UnsafeEffectBarrier
         | InstKind::PtrNull
         | InstKind::IoReadLineBytes
-        | InstKind::EnvArgs => Vec::new(),
+        | InstKind::EnvArgs
+        | InstKind::ClockNowMs => Vec::new(),
 
         InstKind::LocalSet(_, v)
         | InstKind::FieldGet { base: v, .. }

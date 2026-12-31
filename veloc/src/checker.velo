@@ -1433,6 +1433,12 @@ impl Checker {
             if sym == "abs_dec" { self.register_sig(bind_name, ["Decimal"], "Decimal", ""); return true }
             if sym == "min_dec" || sym == "max_dec" { self.register_sig(bind_name, ["Decimal", "Decimal"], "Decimal", ""); return true }
             if sym == "clamp_dec" { self.register_sig(bind_name, ["Decimal", "Decimal", "Decimal"], "Decimal", ""); return true }
+        } else if mod_path == "std::time" {
+            if sym == "Date" || sym == "DateTime" { self.known_types.insert(bind_name, 1); return true }
+            if sym == "now" { self.register_sig0(bind_name, "Result<DateTime, Error>", "clock.read"); return true }
+            if sym == "today" { self.register_sig0(bind_name, "Result<Date, Error>", "clock.read"); return true }
+            if sym == "is_leap_year" { self.register_sig(bind_name, ["Int64"], "Bool", ""); return true }
+            if sym == "days_in_month" { self.register_sig(bind_name, ["Int64", "Int64"], "Int64", ""); return true }
         } else if mod_path == "std::random" {
             if sym == "Random" { self.known_types.insert(bind_name, 1); return true }
             if sym == "random_int" { self.register_sig(bind_name, ["Int64", "Int64"], "Result<Int64, Error>", "crypto.random"); return true }

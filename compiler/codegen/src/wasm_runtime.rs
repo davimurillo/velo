@@ -140,6 +140,7 @@ pub struct StaticData {
     pub sandbox_key: (i32, i32),
     pub allow_env_key: (i32, i32),
     pub allow_random_key: (i32, i32),
+    pub allow_clock_key: (i32, i32),
     pub mock_random_seed_key: (i32, i32),
     pub velo_prefix: (i32, i32),
 }
@@ -166,6 +167,7 @@ impl StaticData {
             sandbox_key: (0, 0),
             allow_env_key: (0, 0),
             allow_random_key: (0, 0),
+            allow_clock_key: (0, 0),
             mock_random_seed_key: (0, 0),
             velo_prefix: (0, 0),
         };
@@ -175,6 +177,7 @@ impl StaticData {
         s.sandbox_key = s.intern(module, b"__VELO_SANDBOX");
         s.allow_env_key = s.intern(module, b"__VELO_ALLOW_ENV");
         s.allow_random_key = s.intern(module, b"__VELO_ALLOW_RANDOM");
+        s.allow_clock_key = s.intern(module, b"__VELO_ALLOW_CLOCK");
         s.mock_random_seed_key = s.intern(module, b"__VELO_MOCK_RANDOM_SEED");
         s.velo_prefix = s.intern(module, b"__VELO_");
         s

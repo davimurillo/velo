@@ -181,6 +181,7 @@ pub const IR_OP_STR_STARTS_WITH: Int64 = 54
 pub const IR_OP_STR_ENDS_WITH: Int64 = 55
 pub const IR_OP_STR_TRIM: Int64 = 56
 pub const IR_OP_TO_STR: Int64 = 177
+pub const IR_OP_CLOCK_NOW: Int64 = 178
 pub const IR_OP_STR_TO_UPPER: Int64 = 57
 pub const IR_OP_STR_TO_LOWER: Int64 = 58
 pub const IR_OP_STR_SPLIT: Int64 = 59
@@ -3194,6 +3195,10 @@ impl IrBuilder {
         if qname == "std::process::exit" && argc == 1 {
             let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I32, 0)
             return self.emit(IR_OP_PROC_EXIT, IR_TY_UNIT, IR_TY_UNIT, v0, 0, 0)
+        }
+        if qname == "__velo_clock_now_ms" && argc == 0 {
+            let res_td = self.mod_ir.add_td(IR_TY_I64, 0, IR_TY_ERR, 0)
+            return self.emit(IR_OP_CLOCK_NOW, IR_TY_RESULT, res_td, 0, 0, 0)
         }
         if qname == "std::crypto::random_bytes" && argc == 1 {
             let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I64, 0)

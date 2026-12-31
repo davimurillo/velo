@@ -21,6 +21,7 @@ pub struct WasiImportNeeds {
     pub need_env_args: bool,
     pub need_env_var: bool,
     pub need_random: bool,
+    pub need_clock: bool,
 }
 
 impl WasiImportNeeds {
@@ -37,6 +38,7 @@ impl WasiImportNeeds {
                         InstKind::EnvArgs => needs.need_env_args = true,
                         InstKind::EnvVar(_) => needs.need_env_var = true,
                         InstKind::CryptoRandomBytes(_) => needs.need_random = true,
+                        InstKind::ClockNowMs => needs.need_clock = true,
                         _ => {}
                     }
                 }
@@ -50,7 +52,7 @@ impl WasiImportNeeds {
     }
 
     pub fn need_environ(self) -> bool {
-        self.need_env_args || self.need_env_var || self.need_random
+        self.need_env_args || self.need_env_var || self.need_random || self.need_clock
     }
 }
 
@@ -67,6 +69,7 @@ pub struct M19RuntimeFuncs {
     pub wasi_environ_sizes_get: Option<u32>,
     pub wasi_environ_get: Option<u32>,
     pub wasi_random_get: Option<u32>,
+    pub wasi_clock_time_get: Option<u32>,
 
     pub eprint_str: u32,
     pub wasi_open_path: Option<u32>,
@@ -79,6 +82,7 @@ pub struct M19RuntimeFuncs {
     pub env_args: Option<u32>,
     pub env_var: Option<u32>,
     pub crypto_random_bytes: Option<u32>,
+    pub clock_now_ms: Option<u32>,
 }
 
 /// Phase 1 (MUST run before any `reserve_func`): register only needed WASI imports.
@@ -167,6 +171,14 @@ pub(crate) fn register_m19_wasi_imports(
             vec![ValType::I32],
         ));
     }
+    if needs.need_clock {
+        f.wasi_clock_time_get = Some(m.add_import_func(
+            "wasi_snapshot_preview1",
+            "clock_time_get",
+            vec![ValType::I32, ValType::I64, ValType::I32],
+            vec![ValType::I32],
+        ));
+    }
     f
 }
 
@@ -203,6 +215,9 @@ pub(crate) fn reserve_m19_funcs(
     if needs.need_random {
         f.crypto_random_bytes = Some(m.reserve_func(vec![ValType::I64], vec![ValType::I32]));
     }
+    if needs.need_clock {
+        f.clock_now_ms = Some(m.reserve_func(vec![], vec![ValType::I32]));
+    }
 }
 
 /// Phase 3: emit function bodies for all reserved M19 helpers.
@@ -234,6 +249,9 @@ pub(crate) fn emit_m19_runtime(
     }
     if needs.need_random {
         build_crypto_random_bytes(m, rt, data);
+    }
+    if needs.need_clock {
+        build_clock_now_ms(m, rt, data);
     }
 }
 
@@ -1803,4 +1821,39 @@ fn build_crypto_random_bytes(m: &mut WasmModule, rt: &RuntimeFuncs, data: &Stati
     b.i64_extend_i32_u();
     b.call(rt.res_ok);
     m.set_func_body(rt.m19.crypto_random_bytes.unwrap(), b);
+}
+
+fn build_clock_now_ms(m: &mut WasmModule, rt: &RuntimeFuncs, data: &StaticData) {
+    // -> Result<Int64, Error> (i32)
+    let mut b = FuncBody::new();
+    let ptr = b.add_local(ValType::I32);
+    b.i32_const(data.allow_clock_key.0);
+    b.i32_const(data.allow_clock_key.1);
+    b.call(rt.m19.wasi_sandbox_allows.unwrap());
+    b.i32_eqz();
+    b.if_(BlockType::Empty);
+    b.i32_const(AbiStatus::PermissionDenied as i32);
+    b.call(rt.res_err);
+    b.return_();
+    b.end();
+
+    b.i32_const(8);
+    b.call(rt.alloc);
+    b.local_set(ptr);
+    b.i32_const(0); // CLOCK_REALTIME
+    b.i64_const(1_000_000); // 1 ms precision
+    b.local_get(ptr);
+    b.call(rt.m19.wasi_clock_time_get.unwrap());
+    b.if_(BlockType::Empty);
+    b.i32_const(AbiStatus::IoError as i32);
+    b.call(rt.res_err);
+    b.return_();
+    b.end();
+
+    b.local_get(ptr);
+    b.i64_load(3, 0);
+    b.i64_const(1_000_000);
+    b.i64_div_u();
+    b.call(rt.res_ok);
+    m.set_func_body(rt.m19.clock_now_ms.unwrap(), b);
 }

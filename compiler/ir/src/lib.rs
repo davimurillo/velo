@@ -878,6 +878,8 @@ pub enum InstKind {
     EnvVar(ValueId),
     ProcessExit(ValueId),
     CryptoRandomBytes(ValueId),
+    /// Milliseconds since 1970-01-01T00:00Z from the system clock: `Result<Int64, Error>`.
+    ClockNowMs,
     UnsafeEffectBarrier,
     PtrNull,
     PtrOf(ValueId),
@@ -948,6 +950,7 @@ impl InstKind {
             | Self::MakeNone
             | Self::IoReadLineBytes
             | Self::EnvArgs
+            | Self::ClockNowMs
             | Self::UnsafeEffectBarrier
             | Self::PtrNull => {}
             Self::LocalSet(_, a)
@@ -2441,6 +2444,9 @@ impl<'a> FnLowerer<'a> {
                                     InstKind::ProcessExit(arg_vals[0]),
                                     expr.span,
                                 );
+                            }
+                            "__velo_clock_now_ms" => {
+                                return self.emit(ir_ty, InstKind::ClockNowMs, expr.span);
                             }
                             "__velo_crypto_random_bytes" => {
                                 return self.emit(

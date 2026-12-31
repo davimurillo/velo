@@ -2377,6 +2377,16 @@ impl<'a> Checker<'a> {
                         }
                         return Type::Unit;
                     }
+                    "__velo_clock_now_ms" => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 0 arguments, found {}", args.len()),
+                                span,
+                            ));
+                        }
+                        return Type::Result(Box::new(Type::Int(IntType::I64)), Box::new(Type::Error));
+                    }
                     "__velo_crypto_random_bytes" => {
                         let i64_ty = Type::Int(IntType::I64);
                         if args.len() != 1 {

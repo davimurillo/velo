@@ -1790,6 +1790,23 @@ fn try_fill_mock_random(buf: &mut [u8]) -> bool {
     true
 }
 
+/// Milliseconds since 1970-01-01T00:00Z (`VELO_ABI_V0_9`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_9_clock_now_ms(out: *mut i64) -> u32 {
+    if sandbox_active()
+        && std::env::var_os("__VELO_ALLOW_CLOCK").as_deref() != Some(OsStr::new("1"))
+    {
+        return AbiStatus::PermissionDenied as u32;
+    }
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => {
+            unsafe { *out = d.as_millis() as i64 };
+            AbiStatus::Ok as u32
+        }
+        Err(_) => AbiStatus::IoError as u32,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn velo_abi_v0_4_crypto_random_bytes(
     len: i64,

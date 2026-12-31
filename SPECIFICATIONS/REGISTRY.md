@@ -79,6 +79,7 @@
 | `VELO-SPEC-041` | 0.9.0 | `Decimal` Desempaquetado en WASM: Constantes Estáticas, Mantisas `i64` con Escala Estática o Dinámica y Desoptimización al Motor Exacto | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-041-wasm-unboxed-decimal.md` |
 | `VELO-SPEC-042` | 0.9.0 | Regiones de Memoria por Llamada en WASM: liberación de lo reservado por una función al retornar | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-042-wasm-call-regions.md` |
 | `VELO-SPEC-043` | 0.9.0 | `.to_string()`, `std::math` ampliado (`sqrt`, `pow`, `average`…) y `std::random` | `TESTED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-043-to-string-math-random.md` |
+| `VELO-SPEC-044` | 0.9.0 | `std::time`: `Date`, `DateTime` UTC y reloj del sistema con `clock.read` / `--allow-clock` | `TESTED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-044-std-time.md` |
 
 ---
 

@@ -177,6 +177,10 @@ name = "std_random_to_string_acceptance"
 path = "semantics/std_random_to_string_acceptance.rs"
 
 [[test]]
+name = "std_time_acceptance"
+path = "semantics/std_time_acceptance.rs"
+
+[[test]]
 name = "wasm_unboxed_decimal_acceptance"
 path = "precision/wasm_unboxed_decimal_acceptance.rs"
 

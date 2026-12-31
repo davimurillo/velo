@@ -1,0 +1,22 @@
+// Monthly installments with their due dates: run with `velo run --allow-clock examples/due_dates.velo`
+
+import std::finance { split_exact }
+import std::text { format_thousands, pad_left }
+import std::time { Date, today }
+
+fn main() -> Result<Unit, Error> effects [io.stdout, clock.read] {
+    let start = Date::new(2026, 1, 31)?
+    let parts = split_exact(10000.00, 4, 2).unwrap()
+    let mut i = 0
+    while i < parts.len() {
+        // Always add to the first date: January 31, February 28, March 31...
+        let due = start.add_months(i + 1)?.next_weekday()?
+        print(due.to_string() + pad_left(format_thousands(parts[i]), 12, " "))
+        i = i + 1
+    }
+
+    let now = today()?
+    print("Today is " + now.to_string())
+    print("Days since the first date: " + start.days_until(&now).to_string())
+    return Ok(())
+}

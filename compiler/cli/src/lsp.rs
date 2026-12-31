@@ -511,6 +511,7 @@ impl LspServer {
                 ("finance", "Exact financial formulas (tax, interest, discounts)"),
                 ("random", "Random numbers, shuffle and choice (not for secrets)"),
                 ("text", "CSV and deterministic text utilities"),
+                ("time", "Dates, due dates and the current time (UTC)"),
                 ("hash", "Pure-VELO FIPS 180-4 SHA-256"),
                 ("sha3", "Pure-VELO NIST FIPS 202 SHA-3 & SHAKE"),
                 ("testing", "Property-based testing (Rng, shrinking, test_seed)"),

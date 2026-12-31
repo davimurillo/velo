@@ -36,6 +36,10 @@
 - `replace`, `index_of`, `substring`, `repeat`, `pad_left`, `pad_right` and `char_count`, safe with accents and emoji.
 - `format_thousands(1234.50)` gives `1,234.50`, and `format_number(x, ".", ",")` gives `1.234,50`.
 
+### Dates and Time: `std::time` (`VELO-SPEC-044`)
+- `Date` validates dates and calculates due dates, days between dates and weekdays. January 31 plus one month is the last day of February.
+- `now()` and `today()` give the current UTC time. They need the new `clock.read` effect and `--allow-clock`.
+
 ### Fixed
 - Integer methods such as `wrapping_add` failed with `E0901` through a reference (`&Int64`).
 - **Wrong `Decimal` results in native `v0.8.0`:** adding or subtracting values whose scales differ by 20 digits or more could be silently wrong (`0.01 + 0.000000000000000000000000000002`), and a product with more than 38 decimals could return a wrong value such as `0` instead of an error. WASM was not affected.

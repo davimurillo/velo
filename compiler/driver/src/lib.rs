@@ -642,6 +642,8 @@ pub struct RunCapabilities {
     pub env_vars: Vec<(String, String)>,
     /// Grant access to OS/WASI CSPRNG (`--allow-random`).
     pub allow_random: bool,
+    /// Grant access to the system clock (`--allow-clock`).
+    pub allow_clock: bool,
     /// Optional deterministic SplitMix64 test CSPRNG seed (`velo test --mock-random`). Never exposed in `velo run`.
     pub mock_random_seed: Option<u64>,
     /// User program arguments passed after `--` (`argv[1..]`).
@@ -747,6 +749,10 @@ pub fn run_wasm_with_caps(wasm_path: &Path, caps: &RunCapabilities) -> Result<Ou
         cmd.arg("--env").arg("__VELO_ALLOW_RANDOM=1");
     }
 
+    if caps.allow_clock {
+        cmd.arg("--env").arg("__VELO_ALLOW_CLOCK=1");
+    }
+
     cmd.arg("--").arg(wasm_path);
     cmd.args(&caps.program_args);
 
@@ -788,6 +794,10 @@ pub fn run_native_with_caps(bin_path: &Path, caps: &RunCapabilities) -> Result<O
         cmd.env("__VELO_MOCK_RANDOM_SEED", seed.to_string());
     } else if caps.allow_random {
         cmd.env("__VELO_ALLOW_RANDOM", "1");
+    }
+
+    if caps.allow_clock {
+        cmd.env("__VELO_ALLOW_CLOCK", "1");
     }
 
     cmd.args(&caps.program_args);

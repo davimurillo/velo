@@ -2630,6 +2630,10 @@ fn emit_inst(
             b.i32_const(0);
             b.local_set(dst);
         }
+        InstKind::ClockNowMs => {
+            b.call(rt.m19.clock_now_ms.unwrap());
+            b.local_set(dst);
+        }
         InstKind::CryptoRandomBytes(len) => {
             b.local_get(get(*len));
             b.call(rt.m19.crypto_random_bytes.unwrap());

@@ -312,7 +312,8 @@ assert(!tags.insert("core"))
 ## 13. E/S Real OS/WASI y Entropía Criptográfica (`VELO-SPEC-022`)
 
 - **Módulos estándar:** `std::fs` (`read_bytes`, `read_to_string`, `write_bytes`, `write_string`, `exists`), `std::io` (`eprint`, `read_line`), `std::env` (`args`, `var`), `std::process` (`exit`) y `std::crypto` (`random_bytes`).
-- **Doble barrera *Default Deny*:** Cada operación exige efectos declarados en compilación (`fs.read`, `fs.write`, `io.stderr`, `io.stdin`, `env.read`, `process.exit`, `crypto.random` → `E0501`) Y capacidades explícitas en `velo run` (`--allow-fs <dir>`, `--allow-env`, `--env K=V`, `--allow-random`, `-- <args>`), retornando `AbiStatus::PermissionDenied (14)` en caso contrario tanto en WASM/WASI como en LLVM Nativo.
+- **Doble barrera *Default Deny*:** Cada operación exige efectos declarados en compilación (`fs.read`, `fs.write`, `io.stderr`, `io.stdin`, `env.read`, `process.exit`, `crypto.random`, `clock.read` → `E0501`) Y capacidades explícitas en `velo run` (`--allow-fs <dir>`, `--allow-env`, `--env K=V`, `--allow-random`, `--allow-clock`, `-- <args>`), retornando `AbiStatus::PermissionDenied (14)` en caso contrario tanto en WASM/WASI como en LLVM Nativo.
+- **Fechas (`std::time`):** `Date` resuelve años bisiestos, finales de mes y vencimientos sin ningún permiso. `now()` y `today()` leen el reloj (UTC) y exigen `clock.read` y `--allow-clock` (`VELO-SPEC-044`, [`examples/due_dates.velo`](../examples/due_dates.velo)).
 
 ```velo
 import std::fs { write_string, read_to_string }

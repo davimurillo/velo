@@ -161,6 +161,7 @@ import ir {
     IR_OP_ENV_VAR,
     IR_OP_PROC_EXIT,
     IR_OP_CRYPTO_RANDOM,
+    IR_OP_CLOCK_NOW,
     IR_OP_CRYPTO_ZEROIZE,
     IR_OP_CRYPTO_CT_EQ,
     IR_OP_CRYPTO_CT_SELECT,
@@ -2470,6 +2471,7 @@ fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
     let mut need_env_var = false
     let mut need_eprint = false
     let mut need_random = false
+    let mut need_clock = false
     let n = ir.inst_ops.len()
     let mut i = 0
     while i < n {
@@ -2480,6 +2482,7 @@ fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
         else if op == IR_OP_ENV_ARGS { need_env_args = true }
         else if op == IR_OP_ENV_VAR { need_env_var = true }
         else if op == IR_OP_CRYPTO_RANDOM { need_random = true }
+        else if op == IR_OP_CLOCK_NOW { need_clock = true }
         i = i + 1
     }
     return WasiNeeds {
@@ -2489,6 +2492,7 @@ fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
         need_env_var: need_env_var,
         need_eprint: need_eprint,
         need_random: need_random,
+        need_clock: need_clock,
     }
 }
 
@@ -3239,6 +3243,11 @@ dst: Int64,
     let rhs = ir.inst_rhs[ii]
     let extra = ir.inst_extra[ii]
 
+    if op == IR_OP_CLOCK_NOW {
+        b.call(wasi.clock_now_ms)
+        b.local_set(dst)
+        return true
+    }
     if op == IR_OP_CRYPTO_RANDOM {
         b.local_get(val_slots[lhs])
         b.call(wasi.crypto_random_bytes)
@@ -4093,6 +4102,7 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     let sb_k = intern_static_bytes(&mut m, &mut pool, "__VELO_SANDBOX".as_bytes().as_slice())
     let ae_k = intern_static_bytes(&mut m, &mut pool, "__VELO_ALLOW_ENV".as_bytes().as_slice())
     let ar_k = intern_static_bytes(&mut m, &mut pool, "__VELO_ALLOW_RANDOM".as_bytes().as_slice())
+    let ac_k = intern_static_bytes(&mut m, &mut pool, "__VELO_ALLOW_CLOCK".as_bytes().as_slice())
     let vp_k = intern_static_bytes(&mut m, &mut pool, "__VELO".as_bytes().as_slice())
     let ff_s = intern_static_bytes(&mut m, &mut pool, "fail_fast".as_bytes().as_slice())
     let ca_s = intern_static_bytes(&mut m, &mut pool, "collect_all".as_bytes().as_slice())
@@ -4111,7 +4121,7 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     let pe_r = Vec::<Int64>::new()
     let fd_write_idx = m.add_import_func("wasi_snapshot_preview1", "fd_write", fw_p.as_slice(), fw_r.as_slice())
     let proc_exit_idx = m.add_import_func("wasi_snapshot_preview1", "proc_exit", pe_p.as_slice(), pe_r.as_slice())
-    let mut wasi = init_wasi_rt(&mut m, &needs, sb_k.0, sb_k.1, ae_k.0, ae_k.1, ar_k.0, ar_k.1, vp_k.0, vp_k.1)
+    let mut wasi = init_wasi_rt(&mut m, &needs, sb_k.0, sb_k.1, ae_k.0, ae_k.1, ar_k.0, ar_k.1, ac_k.0, ac_k.1, vp_k.0, vp_k.1)
     let nf = ir.fn_names.len()
     let mut import_wasm_idx = Vec::<Int64>::new()
     let mut fi = 0

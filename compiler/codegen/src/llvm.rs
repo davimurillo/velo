@@ -642,6 +642,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare i32 @velo_abi_v0_4_env_var(ptr, i64, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_4_process_exit(i32)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_4_crypto_random_bytes(i64, ptr)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_9_clock_now_ms(ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_4_crypto_zeroize(ptr, i64)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_4_crypto_ct_eq(ptr, i64, ptr, i64)").unwrap();
     writeln!(out, "declare i64 @velo_abi_v0_4_crypto_ct_select_u64(i32, i64, i64)").unwrap();
@@ -3414,6 +3415,19 @@ fn emit_function(
                     writeln!(out, "  %t{c} = load i32, ptr %val_{}", code.0).unwrap();
                     writeln!(out, "  call void @velo_abi_v0_4_process_exit(i32 %t{c})").unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ClockNowMs => {
+                    let [out_v, st, is_err, tag, ms, r1, r2, r3] = std::array::from_fn(|_| next_tmp());
+                    writeln!(out, "  %t{out_v} = alloca i64").unwrap();
+                    writeln!(out, "  store i64 0, ptr %t{out_v}").unwrap();
+                    writeln!(out, "  %t{st} = call i32 @velo_abi_v0_9_clock_now_ms(ptr %t{out_v})").unwrap();
+                    writeln!(out, "  %t{is_err} = icmp ne i32 %t{st}, 0").unwrap();
+                    writeln!(out, "  %t{tag} = zext i1 %t{is_err} to i32").unwrap();
+                    writeln!(out, "  %t{ms} = load i64, ptr %t{out_v}").unwrap();
+                    writeln!(out, "  %t{r1} = insertvalue {dst_ty} zeroinitializer, i32 %t{tag}, 0").unwrap();
+                    writeln!(out, "  %t{r2} = insertvalue {dst_ty} %t{r1}, i32 %t{st}, 1").unwrap();
+                    writeln!(out, "  %t{r3} = insertvalue {dst_ty} %t{r2}, i64 %t{ms}, 2").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{r3}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::CryptoRandomBytes(len) => {
                     let lv = next_tmp();
