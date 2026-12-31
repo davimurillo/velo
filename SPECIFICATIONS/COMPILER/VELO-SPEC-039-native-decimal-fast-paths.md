@@ -91,11 +91,11 @@ Al quedar en línea, LLVM elimina comprobaciones redundantes dentro de los bucle
 
 | Medición | `v0.7.0` | `v0.8.0-dev` | C | Rust |
 |---|---:|---:|---:|---:|
-| Benchmark 2b, 5M tx (nativo) | `187 ms` | `7.80 ms`⁷ | `3.73 ms`¹ | `6.62 ms` |
-| Benchmark 3b, 2M cuotas (nativo) | `62.8 ms`² | `7.69 ms`⁶ | `8.80 ms` | `10.61 ms` |
-| Benchmark 2, 50k tx (nativo)³ | `8.34 ms` | `3.14 ms` | `3.92 ms` | `3.50 ms` |
-| Benchmark 3, 20k cuotas (nativo)³ | `6.50 ms` | `3.30 ms` | `3.98 ms` | `3.64 ms` |
-| Benchmark 4, suite poscuántica (nativo) | — | `9.00 ms` | `5.42 ms`⁵ | — |
+| Benchmark 2b, 5M tx (nativo) | `187 ms` | `7.71 ms`⁷ | `3.50 ms`¹ | `6.06 ms` |
+| Benchmark 3b, 2M cuotas (nativo) | `62.8 ms`² | `7.75 ms`⁶ | `8.62 ms` | `10.75 ms` |
+| Benchmark 2, 50k tx (nativo)³ | `8.34 ms` | `2.90 ms` | `3.81 ms` | `3.22 ms` |
+| Benchmark 3, 20k cuotas (nativo)³ | `6.50 ms` | `2.96 ms` | `3.68 ms` | `3.46 ms` |
+| Benchmark 4, suite poscuántica (nativo) | — | `5.94 ms`⁸ | `6.28 ms`⁵ | — |
 | Binario nativo mínimo | `1,569,448 B` | `33,656 B`⁴ | `33,432 B` | — |
 | Binario nativo de los benchmarks `Decimal` | `~1.57 MB` | `34,808–35,024 B`⁴ | — | — |
 | Arranque de `hello world` nativo (mediana, 200 ejecuciones) | — | igual que C⁴ (antes `+~0.25 ms`) | `~2.2–2.5 ms` | — |
@@ -107,6 +107,7 @@ Al quedar en línea, LLVM elimina comprobaciones redundantes dentro de los bucle
 ⁵ OpenSSL 3.6.2 (`libcrypto` estática, rutinas en ensamblador), mismo checksum que VELO; incluye la carga de *providers*.
 ⁴ Con el runtime sin pánicos (§2.4); con solo `-dead_strip` eran `469,080 B`.
 ⁷ Con el desempaquetado (§2.5); antes `15.76 ms`. Medición aislada (31 ejecuciones): `15.06 ms` → `7.1 ms`, Rust `5.7 ms`.
+⁸ Con el acceso en línea (§2.6); antes `9.00 ms`. Las dos filas están dentro del ruido entre sí: en la medición aislada VELO tarda `5.60 ms` y OpenSSL `5.38 ms`.
 ⁶ Con la especialización de `div_round` (§2.2) y el desempaquetado de `total`/`amount` (§2.5); antes `14.93 ms`. Medición aislada (31 ejecuciones): `12.3 ms` → `8.9 ms`, Rust `10.2 ms`.
 
 ## 4. Pendiente
