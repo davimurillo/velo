@@ -971,6 +971,12 @@ fn dec_spec_callee(
     specs: &mut BTreeSet<(u8, u8, u8, u8)>,
 ) -> Option<String> {
     let (sa, sb) = (*hints.get(&l)?, *hints.get(&r)?);
+    // Same limits as the generic fast path: beyond them the scale factor overflows `u64`, or the
+    // product needs the engine to normalize its scale.
+    let fits = if op == 2 { sa as u16 + sb as u16 <= 38 } else { sa.abs_diff(sb) <= 18 };
+    if !fits {
+        return None;
+    }
     specs.insert((op, sa, sb, 0));
     let name = ["add", "sub", "mul"][op as usize];
     Some(format!("velo_dec_{name}_k{sa}_{sb}"))
