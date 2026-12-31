@@ -559,6 +559,12 @@ pub fn link_llvm_ir_to_native_with_links(
             cmd.arg(extra);
         }
         cmd.arg(&rt_lib).arg("-o").arg(out_path);
+        // Drop unreferenced runtime sections (VELO-SPEC-039): ~1.57 MB -> ~0.47 MB for hello world.
+        if cfg!(target_os = "macos") {
+            cmd.arg("-Wl,-dead_strip");
+        } else if cfg!(target_os = "linux") {
+            cmd.arg("-Wl,--gc-sections");
+        }
     }
 
     let output = cmd
