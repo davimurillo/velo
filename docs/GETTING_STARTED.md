@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
 </p>
 
-# Getting Started — VELO (*Versatile Engineering Language & Operations*, `v0.6.0`)
+# Getting Started — VELO (*Versatile Engineering Language & Operations*, `v0.7.0`)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`GETTING_STARTED.es.md`)](GETTING_STARTED.es.md)
 
@@ -167,7 +167,7 @@ python3 -m http.server 8080 --directory examples/web
 ## 7. Regression Suite & Reproducible Benchmarks
 
 ```zsh
-# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, fixed-width ints/Bytes/SHA-256, Box/&mut [T]/HashSet, Default-Deny OS/WASI I/O & CSPRNG, VELO SYSTEMS (unsafe/raw ptrs/Arena/zeroize/ct_*), self-hosting mini-compiler, post-quantum std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / VPQ envelopes / ML-DSA-65 signatures & live OpenSSL 3.6.2 interop, velo lsp, velo test v2 (std::testing property shrinking + mockable effects), pure-VELO self-hosting veloc Stage 1–Stage 3 fixed-point bootstrap (`veloc2.wasm == veloc3.wasm`), parity, and VPM test suite (`AT-01..AT-39`)
+# Full compiler, runtime, ownership, effects, modules, collections, generics/traits, closures/slices, hashmap/std::text, structured concurrency, Level-1/2 C/WASM interop, velo doc, fixed-width ints/Bytes/SHA-256, Box/&mut [T]/HashSet, Default-Deny OS/WASI I/O & CSPRNG, VELO SYSTEMS (unsafe/raw ptrs/Arena/zeroize/ct_*), self-hosting mini-compiler, post-quantum std::sha3 / ML-KEM-768 / ChaCha20-Poly1305 AEAD / VPQ envelopes / ML-DSA-65 signatures & live OpenSSL 3.6.2 interop, velo lsp, velo test v2 (std::testing property shrinking + mockable effects), pure-VELO self-hosting veloc Stage 1–Stage 3 fixed-point bootstrap (`veloc2.wasm == veloc3.wasm`), parity, and VPM test suite (`AT-01..AT-41`)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 

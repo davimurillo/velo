@@ -1,7 +1,7 @@
 # VELO-SPEC-035: Compilador *Self-Hosting* `veloc` Etapa 3 (Parte 1: Generics & Traits Monomorfizados, Closures & Combinadores, `Box<T>` y Perfil `VELO SYSTEMS` en VELO Puro)
 
 - **ID:** `VELO-SPEC-035`
-- **Versión:** `0.7.0-dev`
+- **Versión:** `0.7.0`
 - **Estado:** `VERIFIED`
 - **Dependencias:** `VELO-ADR-007`, `VELO-SPEC-015`, `VELO-SPEC-016`, `VELO-SPEC-021`, `VELO-SPEC-023`, `VELO-SPEC-031`, `VELO-SPEC-032`, `VELO-SPEC-033`, `VELO-SPEC-034`
 

@@ -293,7 +293,10 @@ fn at_36c_v0_6_cli_abi_preservation_fmt_doc_test() {
     let ver = Command::new(&bin).arg("--version").output().unwrap();
     assert!(ver.status.success());
     let ver_s = String::from_utf8_lossy(&ver.stdout);
-    assert!(ver_s.contains("velo 0.6.0"), "unexpected --version: {ver_s}");
+    assert!(
+        ver_s.contains(&format!("velo {}", env!("CARGO_PKG_VERSION"))),
+        "unexpected --version: {ver_s}"
+    );
     assert!(
         ver_s.contains("ABI v0.4.0") && ver_s.contains("0x00000400"),
         "expected preserved additive ABI v0.4.0: {ver_s}"
@@ -303,7 +306,10 @@ fn at_36c_v0_6_cli_abi_preservation_fmt_doc_test() {
     let doc = Command::new(&bin).arg("doctor").output().unwrap();
     assert!(doc.status.success());
     let doc_s = String::from_utf8_lossy(&doc.stdout);
-    assert!(doc_s.contains("velo 0.6.0"), "unexpected doctor: {doc_s}");
+    assert!(
+        doc_s.contains(&format!("velo {}", env!("CARGO_PKG_VERSION"))),
+        "unexpected doctor: {doc_s}"
+    );
     assert!(doc_s.contains("v0.4.0 (0x00000400)"), "{doc_s}");
 
     // 3. `velo fmt --check veloc/src` passes canonically
@@ -355,19 +361,21 @@ fn at_36d_v0_6_benchmarks_docs_spec_and_clean_repo_metadata() {
     assert!(root.join("benchmarks/veloc_self_parse/bench_sample.velo").exists());
     for bench_doc in ["benchmarks/RESULTS.md", "benchmarks/RESULTS.es.md"] {
         let content = fs::read_to_string(root.join(bench_doc)).unwrap();
-        assert!(content.contains("v0.6.0"), "{bench_doc} missing v0.6.0");
+        assert!(content.contains("v0.6"), "{bench_doc} missing v0.6 history");
         assert!(content.contains("Benchmark 5"), "{bench_doc} missing Benchmark 5");
         assert!(content.contains("veloc/src/checker.velo"), "{bench_doc} missing self-check bench");
     }
 
     // 3. Bilingual docs & CHANGELOG synchronized to v0.6.0 and M29 / VELO-SPEC-032
+    // Living docs track the current workspace release; the CHANGELOG keeps v0.6.0 history.
+    let cur = env!("CARGO_PKG_VERSION");
     let doc_checks = [
-        ("README.md", &["0.6.0", "veloc"][..]),
-        ("README.es.md", &["0.6.0", "veloc"][..]),
-        ("docs/GETTING_STARTED.md", &["0.6.0", "veloc"][..]),
-        ("docs/GETTING_STARTED.es.md", &["0.6.0", "veloc"][..]),
-        ("docs/LANGUAGE_TOUR.md", &["0.6.0"][..]),
-        ("docs/LANGUAGE_TOUR.es.md", &["0.6.0"][..]),
+        ("README.md", &[cur, "veloc"][..]),
+        ("README.es.md", &[cur, "veloc"][..]),
+        ("docs/GETTING_STARTED.md", &[cur, "veloc"][..]),
+        ("docs/GETTING_STARTED.es.md", &[cur, "veloc"][..]),
+        ("docs/LANGUAGE_TOUR.md", &[cur][..]),
+        ("docs/LANGUAGE_TOUR.es.md", &[cur][..]),
         ("CHANGELOG.md", &["0.6.0", "VELO-SPEC-032"][..]),
         ("CHANGELOG.es.md", &["0.6.0", "VELO-SPEC-032"][..]),
         ("SPECIFICATIONS/REGISTRY.md", &["VELO-SPEC-032", "VERIFIED"][..]),

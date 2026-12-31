@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Reproducible benchmark runner for VELO v0.6 vs C, Rust, Node.js, Bun, Python,
+Reproducible benchmark runner for VELO v0.7 vs C, Rust, Node.js, Bun, Python,
 plus optional auto-detection for Blood (anomalyco/blood) and Rattle (anthropics/rattle).
 
 Measures:
@@ -232,8 +232,8 @@ def main():
     b1_rows = [
         bench_command("C (Apple clang -O3)", [str(int_c_bin)], expected_int),
         bench_command("Rust (rustc -O)", [str(int_rs_bin)], expected_int),
-        bench_command("VELO v0.6 (LLVM Nativo --target native)", [str(int_native)], expected_int),
-        bench_command("VELO v0.6 (WASM/WASI + Wasmtime)", [WASMTIME, "run", str(int_wasm)], expected_int),
+        bench_command("VELO v0.7 (LLVM Nativo --target native)", [str(int_native)], expected_int),
+        bench_command("VELO v0.7 (WASM/WASI + Wasmtime)", [WASMTIME, "run", str(int_wasm)], expected_int),
         bench_command("Node.js v24 (V8 JIT)", [NODE, str(BENCH_DIR / "int_loop/bench.js")], expected_int),
         bench_command("Bun 1.4.4 (JSC JIT)", [BUN, str(BENCH_DIR / "int_loop/bench.js")], expected_int),
         bench_command("Python 3.12 (CPython)", [PYTHON, str(BENCH_DIR / "int_loop/bench.py")], expected_int),
@@ -251,8 +251,8 @@ def main():
     print(f"\n[Benchmark 2] Expected exact output: {expected_ledger}")
     b2_rows = [
         bench_command("C (-O3, __int128 escala fija manual)", [str(dec_c_bin)], expected_ledger),
-        bench_command("VELO v0.6 (LLVM Nativo --target native)", [str(ledger_native)], expected_ledger),
-        bench_command("VELO v0.6 (WASM/WASI, Decimal nativo 128b)", [WASMTIME, "run", str(ledger_wasm)], expected_ledger),
+        bench_command("VELO v0.7 (LLVM Nativo --target native)", [str(ledger_native)], expected_ledger),
+        bench_command("VELO v0.7 (WASM/WASI, Decimal nativo 128b)", [WASMTIME, "run", str(ledger_wasm)], expected_ledger),
         bench_command("Bun 1.4.4 (BigInt escala fija manual)", [BUN, str(BENCH_DIR / "decimal_ledger/bench.js")], expected_ledger),
         bench_command("Python 3.12 (decimal.Decimal C libmpdec)", [PYTHON, str(BENCH_DIR / "decimal_ledger/bench.py")], expected_ledger),
         bench_command("Node.js v24 (BigInt escala fija manual)", [NODE, str(BENCH_DIR / "decimal_ledger/bench.js")], expected_ledger),
@@ -269,8 +269,8 @@ def main():
     expected_round = run_cmd([PYTHON, str(BENCH_DIR / "decimal_rounding/bench.py")])
     print(f"\n[Benchmark 3] Expected exact output: {expected_round}")
     b3_rows = [
-        bench_command("VELO v0.6 (LLVM Nativo --target native)", [str(round_native)], expected_round),
-        bench_command("VELO v0.6 (WASM/WASI, div_round HALF_EVEN)", [WASMTIME, "run", str(round_wasm)], expected_round),
+        bench_command("VELO v0.7 (LLVM Nativo --target native)", [str(round_native)], expected_round),
+        bench_command("VELO v0.7 (WASM/WASI, div_round HALF_EVEN)", [WASMTIME, "run", str(round_wasm)], expected_round),
         bench_command("Bun 1.4.4 (BigInt HALF_EVEN manual)", [BUN, str(BENCH_DIR / "decimal_rounding/bench.js")], expected_round),
         bench_command("Python 3.12 (decimal.Decimal ROUND_HALF_EVEN)", [PYTHON, str(BENCH_DIR / "decimal_rounding/bench.py")], expected_round),
         bench_command("Node.js v24 (BigInt HALF_EVEN manual)", [NODE, str(BENCH_DIR / "decimal_rounding/bench.js")], expected_round),
@@ -283,8 +283,8 @@ def main():
     expected_pqc = run_cmd([str(pqc_native)])
     print(f"\n[Benchmark 4] Expected exact SHA3-256 checksum: {expected_pqc}")
     b4_rows = [
-        bench_command("VELO v0.6 Puro (LLVM Nativo --target native)", [str(pqc_native)], expected_pqc),
-        bench_command("VELO v0.6 Puro (WASM/WASI + Wasmtime)", [WASMTIME, "run", str(pqc_wasm)], expected_pqc),
+        bench_command("VELO v0.7 Puro (LLVM Nativo --target native)", [str(pqc_native)], expected_pqc),
+        bench_command("VELO v0.7 Puro (WASM/WASI + Wasmtime)", [WASMTIME, "run", str(pqc_wasm)], expected_pqc),
     ]
     print_table("Benchmark 4 — Suite Poscuántica en VELO Puro (ML-KEM-768 + AEAD 1KB + ML-DSA-65)", b4_rows)
 
@@ -301,8 +301,8 @@ def main():
     expected_sample = run_cmd([str(veloc_native), "check", sample_rel])
     assert '"ok":true' in expected_sample and '"error_count":0' in expected_sample, expected_sample
     b5a_rows = [
-        bench_command("veloc v0.6 (LLVM Nativo --target native) check sample", [str(veloc_native), "check", sample_rel], expected_sample),
-        bench_command("veloc v0.6 (WASM/WASI + Wasmtime) check sample", [WASMTIME, "run", "--dir=.", str(veloc_wasm), "check", sample_rel], expected_sample),
+        bench_command("veloc v0.7 (LLVM Nativo --target native) check sample", [str(veloc_native), "check", sample_rel], expected_sample),
+        bench_command("veloc v0.7 (WASM/WASI + Wasmtime) check sample", [WASMTIME, "run", "--dir=.", str(veloc_wasm), "check", sample_rel], expected_sample),
     ]
     print_table("Benchmark 5a — Compilador Self-Hosting veloc (check bench_sample.velo)", b5a_rows)
 
@@ -310,10 +310,45 @@ def main():
     expected_self = run_cmd([str(veloc_native), "check", self_rel])
     assert '"ok":true' in expected_self and '"error_count":0' in expected_self, expected_self
     b5b_rows = [
-        bench_command("veloc v0.6 (LLVM Nativo --target native) check checker.velo", [str(veloc_native), "check", self_rel], expected_self),
-        bench_command("veloc v0.6 (WASM/WASI + Wasmtime) check checker.velo", [WASMTIME, "run", "--dir=.", str(veloc_wasm), "check", self_rel], expected_self),
+        bench_command("veloc v0.7 (LLVM Nativo --target native) check checker.velo", [str(veloc_native), "check", self_rel], expected_self),
+        bench_command("veloc v0.7 (WASM/WASI + Wasmtime) check checker.velo", [WASMTIME, "run", "--dir=.", str(veloc_wasm), "check", self_rel], expected_self),
     ]
     print_table("Benchmark 5b — Auto-verificación veloc sobre sí mismo (check veloc/src/checker.velo — 7,295 exprs)", b5b_rows)
+
+    # -------------------------------------------------------------------------
+    # Benchmark 6: Self-hosting bootstrap — compiling `veloc/src/main.velo` itself
+    #   Stage 0 (Rust `velo build`) vs `veloc` (WASM/WASI + Wasmtime) vs `veloc` (LLVM Native)
+    #   Verifies the bit-for-bit fixed point veloc2.wasm == veloc3.wasm == veloc_native output.
+    # -------------------------------------------------------------------------
+    print("\n[Benchmark 6] Self-hosting bootstrap (veloc compiling veloc/src/main.velo)")
+    main_rel = "veloc/src/main.velo"
+    stage0_out = OUT_DIR / "veloc_stage0_b6.wasm"
+    veloc2 = OUT_DIR / "veloc2.wasm"
+    veloc3 = OUT_DIR / "veloc3.wasm"
+    veloc_n_out = OUT_DIR / "veloc_native_b6.wasm"
+    out_dir_flag = f"--dir={OUT_DIR}"
+
+    # veloc1 (built by Stage 0 above as `veloc_wasm`) -> veloc2 -> veloc3
+    run_cmd([WASMTIME, "run", "--dir=.", out_dir_flag, str(veloc_wasm), "build", main_rel, "-o", str(veloc2)])
+    run_cmd([WASMTIME, "run", "--dir=.", out_dir_flag, str(veloc2), "build", main_rel, "-o", str(veloc3)])
+    run_cmd([str(veloc_native), "build", main_rel, "-o", str(veloc_n_out)])
+    v2, v3, vn = veloc2.read_bytes(), veloc3.read_bytes(), veloc_n_out.read_bytes()
+    if not (v2 == v3 == vn):
+        raise AssertionError("Fixed point broken: veloc2.wasm, veloc3.wasm and veloc_native output differ")
+    print(
+        f"Fixed point OK: veloc2.wasm == veloc3.wasm == veloc_native output ({len(v2)} B); "
+        f"Stage 0 veloc1.wasm = {veloc_wasm.stat().st_size} B"
+    )
+
+    expected_stage0 = run_cmd([str(VELO), "build", main_rel, "-o", str(stage0_out)])
+    expected_v2 = run_cmd([WASMTIME, "run", "--dir=.", out_dir_flag, str(veloc2), "build", main_rel, "-o", str(veloc3)])
+    expected_vn = run_cmd([str(veloc_native), "build", main_rel, "-o", str(veloc_n_out)])
+    b6_rows = [
+        bench_command("Stage 0 (Rust `velo build`) -> veloc1.wasm", [str(VELO), "build", main_rel, "-o", str(stage0_out)], expected_stage0),
+        bench_command("veloc v0.7 (WASM/WASI + Wasmtime) -> veloc3.wasm", [WASMTIME, "run", "--dir=.", out_dir_flag, str(veloc2), "build", main_rel, "-o", str(veloc3)], expected_v2),
+        bench_command("veloc v0.7 (LLVM Nativo --target native) -> .wasm", [str(veloc_native), "build", main_rel, "-o", str(veloc_n_out)], expected_vn),
+    ]
+    print_table("Benchmark 6 — Bootstrap self-hosting: compilar veloc/src/main.velo a .wasm", b6_rows)
 
     print("\n### External Languages Host Availability (`Blood` & `Rattle`)")
     for label, status in external_status:
