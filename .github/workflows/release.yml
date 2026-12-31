@@ -73,5 +73,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes \
-            --title "VELO $GITHUB_REF_NAME"
+          # The release may already exist: created by hand, or by an earlier attempt of this job.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes \
+              --title "VELO $GITHUB_REF_NAME"
+          fi
