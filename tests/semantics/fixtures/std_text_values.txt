@@ -1,0 +1,464 @@
+[€ababbb 😀]
+0
+[none]
+[€ababbb 😀]
+[€ababbb 😀]
+9
+[€ababbb 😀€ababbb 😀€ababbb 😀€ababbb 😀]
+[b😀ñ😀ñb]
+0
+[none]
+[000000000b😀ñ😀ñb]
+[b😀ñ😀ñb000000000]
+6
+[b😀ñ😀ñbb😀ñ😀ñbb😀ñ😀ñbb😀ñ😀ñb]
+[ 😀aabb😀]
+0
+[none]
+[ 😀aabb😀]
+[ 😀aabb😀]
+7
+[]
+[😀añ]
+0
+[none]
+[000000000😀añ]
+[😀añ000000000]
+3
+[😀añ😀añ😀añ]
+[]
+0
+[none]
+[]
+[]
+0
+[]
+[a€a€ñ€bñ]
+0
+[none]
+[a€a€ñ€bñ]
+[a€a€ñ€bñ]
+8
+[]
+[€😀€ ]
+0
+[none]
+[ñññññññ€😀€ ]
+[€😀€ ñññññññ]
+4
+[]
+[€a😀ab 😀€€€]
+-1
+[ab]
+[ñññ€a😀ab 😀€€€]
+[€a😀ab 😀€€€ñññ]
+10
+[€a😀ab 😀€€€€a😀ab 😀€€€]
+[€😀a]
+-1
+[none]
+[€😀a]
+[€😀a]
+3
+[€😀a]
+[ aab😀ab]
+0
+[none]
+[ aab😀ab]
+[ aab😀ab]
+7
+[ aab😀ab]
+[ b€😀añ😀ba ñ]
+-1
+[none]
+[ b€😀añ😀ba ñ]
+[ b€😀añ😀ba ñ]
+11
+[]
+[bba€baaañb ]
+1
+[a€]
+[babba€baaañb ]
+[babba€baaañb ]
+13
+[babba€baaañb babba€baaañb babba€baaañb ]
+[ba€]
+2
+[none]
+[ñññññññññba😀€]
+[ba😀€ñññññññññ]
+4
+[ba😀€ba😀€ba😀€ba😀€]
+[abaaabaañ€abaab😀😀]
+0
+[none]
+[  ñ€ b😀😀]
+[  ñ€ b😀😀]
+8
+[  ñ€ b😀😀  ñ€ b😀😀  ñ€ b😀😀  ñ€ b😀😀]
+[b]
+0
+[none]
+[b]
+[b]
+1
+[bbb]
+[€ñab€ñ€ab]
+-1
+[none]
+[€ñab€ñ€ab]
+[€ñab€ñ€ab]
+9
+[€ñab€ñ€ab€ñab€ñ€ab€ñab€ñ€ab€ñab€ñ€ab]
+[€aba😀b😀baa]
+-1
+[none]
+[€aba😀b😀baa]
+[€aba😀b😀baa]
+10
+[]
+[bab 😀€€ñ]
+0
+[none]
+[bab 😀€€ñ]
+[bab 😀€€ñ]
+8
+[bab 😀€€ñbab 😀€€ñ]
+[aaba€ baa]
+0
+[none]
+[00000aaba€ baa]
+[aaba€ baa00000]
+9
+[aaba€ baaaaba€ baaaaba€ baaaaba€ baa]
+[aaba abaññ€bññ]
+0
+[ a]
+[aaba abaññ€bññ]
+[aaba abaññ€bññ]
+14
+[]
+[aaa]
+0
+[none]
+[aaa]
+[aaa]
+3
+[aaaaaa]
+[€bab 😀abaab ]
+-1
+[ ]
+[€bab 😀abaab ]
+[€bab 😀abaab ]
+12
+[€bab 😀abaab €bab 😀abaab €bab 😀abaab ]
+[ñaaa ñ aa € a 😀a😀]
+4
+[none]
+[ñaabñ ab€ b😀a😀]
+[ñaabñ ab€ b😀a😀]
+14
+[ñaabñ ab€ b😀a😀]
+[a]
+-1
+[none]
+[*************a]
+[a*************]
+1
+[aa]
+[baababññ]
+-1
+[none]
+[0baababññ]
+[baababññ0]
+8
+[]
+[€abb😀]
+6
+[none]
+[€abb😀]
+[€abb😀]
+5
+[]
+[€ abaa😀€ññb ]
+-1
+[none]
+[€ abaa😀€ññb ]
+[€ abaa😀€ññb ]
+12
+[]
+[aaba]
+0
+[a]
+[aaba]
+[aaba]
+4
+[aabaaabaaabaaaba]
+[ñ€€ b€]
+-1
+[none]
+[ñ€€ b€]
+[ñ€€ b€]
+6
+[]
+[😀aabñ]
+-1
+[none]
+[😀aabñ]
+[😀aabñ]
+5
+[😀aabñ😀aabñ]
+[bbabb😀😀ab😀€a]
+-1
+[none]
+[bbabb😀😀ab😀€a]
+[bbabb😀😀ab😀€a]
+12
+[]
+[b😀€bñ]
+0
+[none]
+[b😀€bñ]
+[b😀€bñ]
+5
+[b😀€bñb😀€bñb😀€bñb😀€bñ]
+[😀😀babaab ]
+0
+[none]
+[ñabaab ]
+[ñabaab ]
+7
+[ñabaab ]
+[b ñ€]
+0
+[none]
+[ññb ñ€]
+[b ñ€ññ]
+4
+[]
+[]
+-1
+[none]
+[***]
+[***]
+0
+[]
+[aa  b]
+2
+[]
+[aañ  b]
+[aañ  b]
+6
+[aañ  baañ  baañ  baañ  b]
+[ €€ñ   €b ]
+-1
+[none]
+[ €€ñ   €b ]
+[ €€ñ   €b ]
+10
+[ €€ñ   €b  €€ñ   €b  €€ñ   €b ]
+[abab ]
+4
+[none]
+[abab€ ]
+[abab€ ]
+6
+[abab€ ]
+[b]
+0
+[none]
+[*******b]
+[b*******]
+1
+[]
+[]
+0
+[none]
+[0000]
+[0000]
+0
+[]
+[baabaabñabab]
+7
+[baabaab 😀]
+[baabaab 😀ñabab]
+[baabaab 😀ñabab]
+14
+[]
+[€b€]
+-1
+[none]
+[€b€]
+[€b€]
+3
+[]
+[€ab]
+-1
+[none]
+[€ab]
+[€ab]
+3
+[€ab]
+[😀ñababñaba ñ]
+4
+[😀😀b]
+[😀😀bñababñaba ñ]
+[😀😀bñababñaba ñ]
+14
+[]
+[ñañab]
+0
+[none]
+[ñañab]
+[ñañab]
+5
+[ñañabñañabñañab]
+[abñ€añ€ab😀]
+0
+[añ€ab]
+[abñ€añ€ab😀]
+[abñ€añ€ab😀]
+10
+[abñ€añ€ab😀abñ€añ€ab😀abñ€añ€ab😀abñ€añ€ab😀]
+[bbabñab😀]
+-1
+[none]
+[000000bbabñab😀]
+[bbabñab😀000000]
+8
+[]
+[   😀a😀a]
+8
+[none]
+[0000000   😀aba]
+[   😀aba0000000]
+7
+[   😀aba   😀aba   😀aba]
+[aabñ😀€a ]
+1
+[none]
+[a😀abñ😀€a ]
+[a😀abñ😀€a ]
+9
+[a😀abñ😀€a a😀abñ😀€a a😀abñ😀€a ]
+[abab bb😀ab😀😀ababñ]
+0
+[abab bb]
+[abab bb😀ab😀😀ababñ]
+[abab bb😀ab😀😀ababñ]
+17
+[abab bb😀ab😀😀ababñabab bb😀ab😀😀ababñabab bb😀ab😀😀ababñ]
+[ ñañ€añb]
+4
+[none]
+[ ñaabñb]
+[ ñaabñb]
+7
+[]
+[ ]
+-1
+[none]
+[ ]
+[ ]
+1
+[    ]
+[b ]
+0
+[none]
+[********b ]
+[b ********]
+2
+[]
+[😀😀😀]
+-1
+[none]
+[😀😀😀]
+[😀😀😀]
+3
+[😀😀😀😀😀😀😀😀😀😀😀😀]
+[a ]
+1
+[none]
+[ab]
+[ab]
+2
+[abab]
+[€]
+0
+[none]
+[*****€]
+[€*****]
+1
+[]
+[€😀aaa]
+0
+[none]
+[00000000€😀aaa]
+[€😀aaa00000000]
+5
+[€😀aaa€😀aaa€😀aaa€😀aaa]
+[ab😀€abbaba]
+-1
+[none]
+[0ab😀€abbaba]
+[ab😀€abbaba0]
+10
+[]
+[€b ]
+0
+[none]
+[€b ]
+[€b ]
+3
+[€b €b €b €b ]
+[😀ab€😀ñañbaba😀]
+-1
+[none]
+[😀ab€😀ñañbaba😀]
+[😀ab€😀ñañbaba😀]
+13
+[]
+0.0
+0,0
+0.0
+1.5
+1,5
+1.5
+12.0
+12,0
+12.0
+123.45
+123,45
+123.45
+1,234.5
+1.234,5
+1234.5
+12,345.60
+12.345,60
+12345.60
+123,456.0
+123.456,0
+123456.0
+1,234,567.891
+1.234.567,891
+1234567.891
+-1.0
+-1,0
+-1.0
+-123.0
+-123,0
+-123.0
+-1,234.50
+-1.234,50
+-1234.50
+-999,999.99
+-999.999,99
+-999999.99
+1,000,000,000,000.01
+1.000.000.000.000,01
+1000000000000.01
+0.001
+0,001
+0.001
+1,234,567
+-100

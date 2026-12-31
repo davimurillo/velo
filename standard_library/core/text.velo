@@ -101,3 +101,169 @@ pub fn parse_decimal_csv(line: String) -> Result<Vec<Decimal>, Error> {
     }
     return Ok(out)
 }
+
+// Positions and lengths are in bytes, like `.len()` and `.byte_at()`; widths are in characters.
+
+fn matches_at(bytes: &[UInt8], pattern: &[UInt8], at: Int64) -> Bool {
+    let m = pattern.len()
+    if at + m > bytes.len() {
+        return false
+    }
+    let mut i = 0
+    while i < m {
+        if bytes[at + i] != pattern[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+/// `true` if the byte continues a UTF-8 character instead of starting one.
+fn is_continuation(b: UInt8) -> Bool {
+    return (b & 0xC0u8) == 0x80u8
+}
+
+/// Position of the first `needle` in `text`, or `None`. An empty `needle` is at `0`.
+pub fn index_of(text: String, needle: String) -> Option<Int64> {
+    let bytes = text.as_bytes()
+    let pattern = needle.as_bytes()
+    let last = bytes.len() - pattern.len()
+    let mut i = 0
+    while i <= last {
+        if matches_at(bytes.as_slice(), pattern.as_slice(), i) {
+            return Some(i)
+        }
+        i = i + 1
+    }
+    return None
+}
+
+/// Text from position `start` up to, but not including, `end`. `None` if the range is not valid
+/// or cuts a character such as `ñ` in half.
+pub fn substring(text: String, start: Int64, end: Int64) -> Option<String> {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    if start < 0 || end < start || end > n {
+        return None
+    }
+    if (start < n && is_continuation(bytes[start])) || (end < n && is_continuation(bytes[end])) {
+        return None
+    }
+    let mut out = Bytes::new()
+    let mut i = start
+    while i < end {
+        out.push(bytes[i])
+        i = i + 1
+    }
+    return Some(String::from_utf8(out).unwrap())
+}
+
+/// `text` with every `from` changed to `to`, left to right. An empty `from` changes nothing.
+pub fn replace(text: String, from: String, to: String) -> String {
+    let bytes = text.as_bytes()
+    let pattern = from.as_bytes()
+    let new = to.as_bytes()
+    let mut out = Bytes::new()
+    let mut i = 0
+    while i < bytes.len() {
+        if pattern.len() > 0 && matches_at(bytes.as_slice(), pattern.as_slice(), i) {
+            let mut k = 0
+            while k < new.len() {
+                out.push(new[k])
+                k = k + 1
+            }
+            i = i + pattern.len()
+        } else {
+            out.push(bytes[i])
+            i = i + 1
+        }
+    }
+    return String::from_utf8(out).unwrap()
+}
+
+/// `text` written `times` times in a row (empty if `times` is not positive).
+pub fn repeat(text: String, times: Int64) -> String {
+    let bytes = text.as_bytes()
+    let mut out = Bytes::new()
+    let mut t = 0
+    while t < times {
+        let mut i = 0
+        while i < bytes.len() {
+            out.push(bytes[i])
+            i = i + 1
+        }
+        t = t + 1
+    }
+    return String::from_utf8(out).unwrap()
+}
+
+/// Number of characters (`char_count("año")` is `3`, while `"año".len()` is `4`).
+pub fn char_count(text: String) -> Int64 {
+    let bytes = text.as_bytes()
+    let mut count = 0
+    let mut i = 0
+    while i < bytes.len() {
+        if !is_continuation(bytes[i]) {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
+}
+
+fn padding(text: String, width: Int64, fill: String) -> String {
+    let bytes = fill.as_bytes()
+    if bytes.len() == 0 {
+        return ""
+    }
+    let mut end = 1
+    while end < bytes.len() && is_continuation(bytes[end]) {
+        end = end + 1
+    }
+    return repeat(substring(fill, 0, end).unwrap(), width - char_count(text))
+}
+
+/// `text` with `fill` added at the start up to `width` characters: `pad_left("7", 3, "0")` is
+/// `007`. Only the first character of `fill` is used. Longer texts are not cut.
+pub fn pad_left(text: String, width: Int64, fill: String) -> String {
+    return padding(text + "", width, fill) + text
+}
+
+/// `text` with `fill` added at the end up to `width` characters. See `pad_left`.
+pub fn pad_right(text: String, width: Int64, fill: String) -> String {
+    return text + padding(text + "", width, fill)
+}
+
+/// `x` with `group` between thousands and `point` before the decimals:
+/// `format_number(1234.50, ".", ",")` is `1.234,50`. Round `x` first to choose the decimals.
+pub fn format_number(x: Decimal, group: String, point: String) -> String {
+    let plain = x.to_string()
+    let bytes = plain.as_bytes()
+    let n = bytes.len()
+    let start = if bytes[0] == 0x2Du8 { 1 } else { 0 }
+    let dot = match index_of(plain + "", ".") {
+        Some(p) => p,
+        None => n,
+    }
+    let mut out = substring(plain + "", 0, start).unwrap()
+    let mut i = start
+    while i < dot {
+        let left = (dot - i) % 3
+        let end = if left == 0 { i + 3 } else { i + left }
+        if i > start {
+            out = out + group
+        }
+        out = out + substring(plain + "", i, end).unwrap()
+        i = end
+    }
+    if dot < n {
+        out = out + point + substring(plain + "", dot + 1, n).unwrap()
+    }
+    return out
+}
+
+/// `x` with commas between thousands: `1234567.50` is `1,234,567.50`.
+pub fn format_thousands(x: Decimal) -> String {
+    return format_number(x, ",", ".")
+}

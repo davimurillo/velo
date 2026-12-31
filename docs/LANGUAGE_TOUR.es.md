@@ -225,7 +225,7 @@ assert(total == 295.0000)
 ## 9. `HashMap<K, V>` Determinista, Primitivas de `String`, Parsing Seguro y `std::text` (`VELO-SPEC-017`)
 
 - **`HashMap<K, V>` determinista en orden de inserción:** Utiliza hash FNV-1a de 64 bits idéntico en WASM y LLVM Nativo sobre claves `String`, `Int64`, `Bool` y `Decimal` canónico (`1.0 == 1.00`), rechazando estáticamente claves no soportadas como `Float64` (`E0313`). `.keys()` y `.values()` preservan siempre el orden exacto de inserción tras rehashes.
-- **Parsing explícito seguro y `std::text`:** `Decimal::parse(s)` e `Int64::parse(s)` retornan `Result<T, Error>` (`AbiStatus::InvalidFormat` / `Overflow`) sin conversiones silenciosas; `std::text` provee utilidades en VELO puro (`parse_decimal`, `parse_i64`, `normalize_code`, `join`, `split_csv_line`, `parse_decimal_csv`) sobre `.trim()`, `.to_upper()`, `.to_lower()`, `.starts_with()`, `.ends_with()` y `.split()`.
+- **Parsing explícito seguro y `std::text`:** `Decimal::parse(s)` e `Int64::parse(s)` retornan `Result<T, Error>` (`AbiStatus::InvalidFormat` / `Overflow`) sin conversiones silenciosas; `std::text` provee utilidades en VELO puro (`parse_decimal`, `parse_i64`, `normalize_code`, `join`, `split_csv_line`, `parse_decimal_csv`, `replace`, `index_of`, `substring`, `pad_left`, `format_thousands`…) sobre `.trim()`, `.to_upper()`, `.to_lower()`, `.starts_with()`, `.ends_with()` y `.split()`.
 
 ```velo
 import std::text { parse_decimal, normalize_code, join }

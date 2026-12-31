@@ -1441,6 +1441,14 @@ impl Checker {
         } else if mod_path == "std::text" {
             if sym == "parse_decimal" { self.register_sig(bind_name, ["String"], "Result<Decimal, Error>", ""); return true }
             if sym == "parse_i64" { self.register_sig(bind_name, ["String"], "Result<Int64, Error>", ""); return true }
+            if sym == "index_of" { self.register_sig(bind_name, ["String", "String"], "Option<Int64>", ""); return true }
+            if sym == "substring" { self.register_sig(bind_name, ["String", "Int64", "Int64"], "Option<String>", ""); return true }
+            if sym == "replace" { self.register_sig(bind_name, ["String", "String", "String"], "String", ""); return true }
+            if sym == "repeat" { self.register_sig(bind_name, ["String", "Int64"], "String", ""); return true }
+            if sym == "char_count" { self.register_sig(bind_name, ["String"], "Int64", ""); return true }
+            if sym == "pad_left" || sym == "pad_right" { self.register_sig(bind_name, ["String", "Int64", "String"], "String", ""); return true }
+            if sym == "format_number" { self.register_sig(bind_name, ["Decimal", "String", "String"], "String", ""); return true }
+            if sym == "format_thousands" { self.register_sig(bind_name, ["Decimal"], "String", ""); return true }
             if sym == "is_blank" { self.register_sig(bind_name, ["String"], "Bool", ""); return true }
             if sym == "normalize_code" { self.register_sig(bind_name, ["String"], "String", ""); return true }
             if sym == "join" { self.register_sig(bind_name, ["&[String]", "String"], "String", ""); return true }

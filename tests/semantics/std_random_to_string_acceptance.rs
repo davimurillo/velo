@@ -1,5 +1,5 @@
 //! Acceptance tests for `.to_string()`, the wider `std::math` and `std::random` (`VELO-SPEC-043`).
-//! Expected `std::math` values were computed with Python's `decimal` module, not with VELO.
+//! Expected `std::math` and `std::text` values were computed with Python, not with VELO.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,9 @@ use velo_driver::{CompileOptions, RunCapabilities, run_wasm_with_caps};
 
 const MATH: &str = include_str!("fixtures/std_math_values.velo");
 const MATH_OUTPUT: &str = include_str!("fixtures/std_math_values.txt");
+
+const TEXT: &str = include_str!("fixtures/std_text_values.velo");
+const TEXT_OUTPUT: &str = include_str!("fixtures/std_text_values.txt");
 
 const RANDOM: &str = r#"import std::random { Random, choice, random_int, shuffle }
 
@@ -99,9 +102,11 @@ fn random_allowed() -> RunCapabilities {
 }
 
 #[test]
-fn math_and_to_string_match_reference_values() {
+fn math_text_and_to_string_match_reference_values() {
     let out = assert_wasm_and_native_parity("std_math_values", MATH, CompileOptions::default());
     assert_eq!(String::from_utf8_lossy(&out.stdout), MATH_OUTPUT);
+    let out = assert_wasm_and_native_parity("std_text_values", TEXT, CompileOptions::default());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), TEXT_OUTPUT);
     let out = assert_wasm_and_native_parity("std_names", NAMES, CompileOptions::default());
     assert_eq!(String::from_utf8_lossy(&out.stdout), NAMES_OUTPUT);
 }
@@ -142,7 +147,7 @@ fn veloc_compiles_the_same_programs_with_the_same_output() {
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
 
     for (i, (src, expected)) in
-        [(MATH, MATH_OUTPUT), (RANDOM, RANDOM_OUTPUT), (NAMES, NAMES_OUTPUT)].into_iter().enumerate()
+        [(MATH, MATH_OUTPUT), (TEXT, TEXT_OUTPUT), (RANDOM, RANDOM_OUTPUT), (NAMES, NAMES_OUTPUT)].into_iter().enumerate()
     {
         let input = dir.join(format!("p{i}.velo"));
         let output = dir.join(format!("p{i}.wasm"));

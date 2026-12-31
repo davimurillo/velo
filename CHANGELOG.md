@@ -32,6 +32,10 @@
 - New `std::random`: `random_int(1, 6)`, `shuffle`, `choice` and a `Random` generator that is repeatable with a seed. It is not meant for secrets.
 - `T` is inferred for `&[T]` parameters; `f::<Int64>(...)` is no longer needed.
 
+### More Text Functions in `std::text`
+- `replace`, `index_of`, `substring`, `repeat`, `pad_left`, `pad_right` and `char_count`, safe with accents and emoji.
+- `format_thousands(1234.50)` gives `1,234.50`, and `format_number(x, ".", ",")` gives `1.234,50`.
+
 ### Fixed
 - Integer methods such as `wrapping_add` failed with `E0901` through a reference (`&Int64`).
 - **Wrong `Decimal` results in native `v0.8.0`:** adding or subtracting values whose scales differ by 20 digits or more could be silently wrong (`0.01 + 0.000000000000000000000000000002`), and a product with more than 38 decimals could return a wrong value such as `0` instead of an error. WASM was not affected.

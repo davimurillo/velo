@@ -2,6 +2,7 @@
 
 import std::math { average, pow_rounded, sqrt }
 import std::random { Random, choice, random_int, shuffle }
+import std::text { format_number, format_thousands, pad_left }
 
 fn main() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
     // Different on every run
@@ -19,5 +20,7 @@ fn main() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
     print("Square root of 2: " + sqrt(2.0, 10, RoundingMode::HALF_EVEN).unwrap().to_string())
     print("1000 at 0.5% for 12 months: " + (1000.00 * pow_rounded(1.005, 12, 10, RoundingMode::HALF_EVEN).unwrap()).round(2, RoundingMode::HALF_EVEN).unwrap().to_string())
     print("Average: " + average([7.5, 9.0, 8.25].as_slice(), 2, RoundingMode::HALF_EVEN).unwrap().to_string())
+    print("Invoice " + pad_left(42.to_string(), 6, "0") + ": " + format_thousands(1234567.50))
+    print("In Spanish: " + format_number(1234567.50, ".", ","))
     return Ok(())
 }
