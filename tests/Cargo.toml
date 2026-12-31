@@ -157,6 +157,10 @@ name = "differential_diagnostics"
 path = "integration/differential_diagnostics.rs"
 
 [[test]]
+name = "std_finance_acceptance"
+path = "precision/std_finance_acceptance.rs"
+
+[[test]]
 name = "wasm_unboxed_decimal_acceptance"
 path = "precision/wasm_unboxed_decimal_acceptance.rs"
 

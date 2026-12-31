@@ -20,9 +20,16 @@ fn main() -> Result<Unit, Error> effects [io.stdout] {
     assert(incl.tax == 18.00)
     print(incl.net)
 
-    let cuota = fin::split_installment(excl.gross, 3, RoundingMode::HALF_EVEN).unwrap()
-    assert(cuota == 39.33)
-    print(cuota)
+    // One rounded installment (39.33) times 3 loses a cent; `split_exact` always adds up
+    let installment = fin::split_installment(excl.gross, 3, RoundingMode::HALF_EVEN).unwrap()
+    assert(installment == 39.33)
+    let parts = fin::split_exact(excl.gross, 3, 2).unwrap()
+    let mut paid = 0.00
+    for part in parts {
+        print(part)
+        paid = paid + part
+    }
+    assert(paid == excl.gross)
 
     return Ok(())
 }

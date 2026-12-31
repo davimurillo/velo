@@ -84,6 +84,15 @@ pub struct CheckOutput {
 // String & Canonical Type Utilities (Zero `Float64`)
 // =============================================================================
 
+fn is_known_variant(path: String, owner: String, variants: Vec<String>) -> Bool {
+    for v in variants {
+        if path == owner + "::" + v {
+            return true
+        }
+    }
+    return false
+}
+
 fn trim_spaces(s: String) -> String {
     return s.trim()
 }
@@ -1400,6 +1409,9 @@ impl Checker {
             if sym == "TaxBreakdown" { self.known_types.insert(bind_name, 1); self.struct_fields.insert("TaxBreakdown.net", "Decimal"); self.struct_fields.insert("TaxBreakdown.tax", "Decimal"); self.struct_fields.insert("TaxBreakdown.gross", "Decimal"); return true }
             if sym == "compute_tax" { self.register_sig(bind_name, ["Decimal", "Decimal", "TaxMode", "RoundingMode"], "Result<TaxBreakdown, DecimalError>", ""); return true }
             if sym == "apply_discount" { self.register_sig(bind_name, ["Decimal", "Decimal", "RoundingMode"], "Result<Decimal, DecimalError>", ""); return true }
+            if sym == "compute_tax_scaled" { self.register_sig(bind_name, ["Decimal", "Decimal", "TaxMode", "Int64", "RoundingMode"], "Result<TaxBreakdown, DecimalError>", ""); return true }
+            if sym == "apply_discount_scaled" { self.register_sig(bind_name, ["Decimal", "Decimal", "Int64", "RoundingMode"], "Result<Decimal, DecimalError>", ""); return true }
+            if sym == "split_exact" { self.register_sig(bind_name, ["Decimal", "Int64", "Int64"], "Result<Vec<Decimal>, DecimalError>", ""); return true }
             if sym == "split_installment" { self.register_sig(bind_name, ["Decimal", "Int64", "RoundingMode"], "Result<Decimal, DecimalError>", ""); return true }
         } else if mod_path == "std::math" {
             if sym == "abs_i64" { self.register_sig(bind_name, ["Int64"], "Int64", ""); return true }
@@ -1864,12 +1876,23 @@ impl Checker {
 
     fn resolve_path_type(&mut self, full_path: String, line: Int64, col: Int64) -> String {
         if full_path.starts_with("RoundingMode::") {
+            if !is_known_variant(full_path + "", "RoundingMode", ["HALF_UP", "HALF_EVEN", "DOWN", "UP", "FLOOR", "CEILING"]) {
+                self.err_at("E0201", "unknown RoundingMode variant `" + full_path + "`", line, col)
+                return "<poison>"
+            }
             return "RoundingMode"
         }
         if full_path == "None" {
             return "Option<<unknown>>"
         }
-        if full_path == "DecimalError" || full_path.starts_with("DecimalError::") {
+        if full_path.starts_with("DecimalError::") {
+            if !is_known_variant(full_path + "", "DecimalError", ["Overflow", "DivisionByZero", "NonTerminatingDivision", "InvalidScale", "InvalidFormat", "PrecisionExceeded", "CurrencyMismatch"]) {
+                self.err_at("E0201", "unknown DecimalError variant `" + full_path + "`", line, col)
+                return "<poison>"
+            }
+            return "DecimalError"
+        }
+        if full_path == "DecimalError" {
             return "DecimalError"
         }
         if full_path == "Error" || full_path.starts_with("Error::") {

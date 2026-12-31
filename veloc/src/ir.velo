@@ -4497,8 +4497,13 @@ impl IrBuilder {
             if p == "RoundingMode::UP" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_UP, 0, 0) }
             if p == "RoundingMode::FLOOR" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_FLOOR, 0, 0) }
             if p == "RoundingMode::CEILING" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_CEILING, 0, 0) }
-            if p == "DecimalError::DivisionByZero" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 2, 0, 0) }
             if p == "DecimalError::Overflow" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 1, 0, 0) }
+            if p == "DecimalError::DivisionByZero" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 2, 0, 0) }
+            if p == "DecimalError::NonTerminatingDivision" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 3, 0, 0) }
+            if p == "DecimalError::InvalidScale" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 4, 0, 0) }
+            if p == "DecimalError::InvalidFormat" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 5, 0, 0) }
+            if p == "DecimalError::PrecisionExceeded" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 1, 0, 0) }
+            if p == "DecimalError::CurrencyMismatch" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 6, 0, 0) }
             if p == "Int64::MIN" { return self.emit(IR_OP_CONST_I64, IR_TY_I64, IR_TY_UNIT, (1u64 << 63u32).wrapping_to_i64(), 0, 0) }
             if p == "Int64::MAX" { return self.emit(IR_OP_CONST_I64, IR_TY_I64, IR_TY_UNIT, 9223372036854775807, 0, 0) }
             match self.enum_ctor_eid.get(p + "") {

@@ -6,7 +6,7 @@ use std::fmt;
 use velo_ast as ast;
 use velo_resolve::{Resolution, SymbolId};
 use velo_rt_abi::AbiStatus;
-use velo_rt_decimal::{Decimal, RoundingMode};
+use velo_rt_decimal::{Decimal, DecimalError, RoundingMode};
 use velo_semantic::CheckedProgram;
 use velo_span::Span;
 use velo_types::{IntType, MethodReceiver, Type};
@@ -2056,6 +2056,16 @@ impl<'a> FnLowerer<'a> {
                     return self.emit(
                         IrType::RoundingMode,
                         InstKind::ConstRoundingMode(mode),
+                        expr.span,
+                    );
+                }
+                if segments.len() == 2
+                    && segments[0].name == "DecimalError"
+                    && let Some(e) = DecimalError::from_name(&segments[1].name)
+                {
+                    return self.emit(
+                        IrType::DecimalError,
+                        InstKind::ConstError(e.to_abi_status() as i32),
                         expr.span,
                     );
                 }

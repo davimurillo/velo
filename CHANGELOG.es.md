@@ -14,7 +14,13 @@
 - Los `Decimal` intermedios en WASM viven en registros y no en memoria: la contabilidad de 5 millones pasa de `195 ms` a `23 ms`, y de `489 MB` a `9 MB`. Los resultados nunca cambian: lo que sale del rango rápido lo vuelve a ejecutar el motor exacto.
 - Las constantes `Decimal` son datos estáticos y ya no reservan memoria.
 
+### Cuotas Exactas y `std::finance` más Seguro
+- Nueva `split_exact(total, count, scale)`: cuotas que siempre suman el total (`100.00` en 3 es `33.34, 33.33, 33.33`). `split_installment` devuelve una sola cuota redondeada, y 3 × `33.33` pierde un centavo.
+- Nuevas `compute_tax_scaled` y `apply_discount_scaled`, que permiten elegir los decimales (0 para JPY, 3 para KWD).
+- **Cambio de comportamiento:** `compute_tax` y `apply_discount` redondean primero `amount` a la escala, así que `net + tax == gross` sin decimales de más. Los impuestos negativos, los descuentos fuera de `0..=1` y las cuotas negativas devuelven ahora `Err`.
+
 ### Corregido
+- `DecimalError::<Variante>` se compilaba con el código `0`; ahora lleva su código real (`InvalidFormat` es `5`). Las variantes desconocidas de `DecimalError` se rechazan con `E0201`, y `veloc` rechaza también las de `RoundingMode`.
 - Los bucles `Decimal` largos en WASM podían agotar la memoria y abortar (por ejemplo, una contabilidad de 30 millones de iteraciones). Ahora usan memoria constante mientras los intermedios quepan en `±(2^62 − 1)` unidades de su escala.
 
 ## `v0.8.0`

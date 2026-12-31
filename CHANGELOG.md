@@ -14,7 +14,13 @@
 - Intermediate `Decimal`s in WASM live in registers instead of memory: the 5-million ledger goes from `195 ms` to `23 ms`, and from `489 MB` to `9 MB`. Results never change: anything out of the fast range is re-executed by the exact engine.
 - `Decimal` constants are static data and no longer allocate.
 
+### Exact Installments and Safer `std::finance`
+- New `split_exact(total, count, scale)`: installments that always add up to the total (`100.00` in 3 is `33.34, 33.33, 33.33`). `split_installment` returns a single rounded installment, and 3 × `33.33` loses a cent.
+- New `compute_tax_scaled` and `apply_discount_scaled` choose the number of decimals (0 for JPY, 3 for KWD).
+- **Behavior change:** `compute_tax` and `apply_discount` round `amount` to the scale first, so `net + tax == gross` has no extra decimals. Negative tax rates, discounts outside `0..=1` and negative installment counts now return `Err`.
+
 ### Fixed
+- `DecimalError::<Variant>` compiled to status `0`; it now carries its real code (`InvalidFormat` is `5`). Unknown variants of `DecimalError` are rejected with `E0201`, and `veloc` also rejects unknown `RoundingMode` variants.
 - Long `Decimal` loops in WASM could exhaust memory and abort (for example, a 30-million-iteration ledger). They now run in constant memory while intermediates fit in `±(2^62 − 1)` units of their scale.
 
 ## `v0.8.0`

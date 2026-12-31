@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use velo_ast::*;
 use velo_diagnostics::{Diagnostic, DiagnosticBag};
 use velo_resolve::{Resolution, SymbolId, SymbolKind};
-use velo_rt_decimal::{Decimal, RoundingMode};
+use velo_rt_decimal::{Decimal, DecimalError, RoundingMode};
 use velo_span::Span;
 use velo_types::{
     CurrencySym, EnumInfo, EnumVariantInfo, FnSignature, IntType, MethodReceiver, MethodSignature,
@@ -1939,7 +1939,15 @@ impl<'a> Checker<'a> {
             return Type::Poison;
         }
         if segments.len() == 2 && segments[0].name == "DecimalError" {
-            return Type::DecimalError;
+            if DecimalError::from_name(&segments[1].name).is_some() {
+                return Type::DecimalError;
+            }
+            self.diags.push(Diagnostic::error(
+                "E0201",
+                format!("unknown DecimalError variant `{}`", segments[1].name),
+                segments[1].span,
+            ));
+            return Type::Poison;
         }
         // Unit enum variant constructor (`EnumName::Variant` or `Self::Variant`)
         if segments.len() == 2 {
