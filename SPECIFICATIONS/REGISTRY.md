@@ -2,7 +2,7 @@
   <img src="../docs/assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# VELO (*Versatile Engineering Language & Operations*) — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.7.0`)
+# VELO (*Versatile Engineering Language & Operations*) — Registro Maestro de Especificaciones y Funcionalidades (`v0.1.0` → `v0.8.0`)
 
 > **Regla de gobernanza:** Ninguna funcionalidad puede marcarse como `VERIFIED` sin evidencia reproducible de pruebas unitarias, de integración y casos negativos pasando.
 
@@ -73,9 +73,9 @@
 | `VELO-SPEC-035` | 0.7.0 | Compilador *Self-Hosting* `veloc` Etapa 3 (Parte 1: Generics & Traits Monomorfizados, Closures & Combinadores, `Box<T>` y Perfil `VELO SYSTEMS`) (Hito M32) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-035-veloc-stage3-generics-closures-systems.md` |
 | `VELO-SPEC-036` | 0.7.0 | Compilador *Self-Hosting* `veloc` Etapa 3 (Parte 2: `extern "C"` FFI, Concurrencia Estructurada `TaskGroup<T>` y Paridad Completa) (Hito M33) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-036-veloc-stage3-part2-ffi-and-concurrency.md` |
 | `VELO-SPEC-037` | 0.7.0 | Lanzamiento Oficial `VELO v0.7.0`: Compilador *Self-Hosting* `veloc` Completo y Benchmark 6 de Bootstrap (Hito M34) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-037-v0-7-release-and-self-hosting-bootstrap.md` |
-| `VELO-SPEC-038` | 0.8.0-dev | Paridad de Seguridad Diagnóstica Stage 0 ↔ `veloc`: Arnés Diferencial con Trinquete y Ownership/Borrowing en VELO Puro (Hito M35) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-038-veloc-diagnostic-safety-parity.md` |
-| `VELO-SPEC-039` | 0.8.0-dev | Motor `Decimal` Nativo en Línea: Caminos Rápidos, `div_round`, Especialización por Escala, Binarios Nativos Compactos (`-dead_strip`) y Runtime sin Pánicos | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-039-native-decimal-fast-paths.md` |
-| `VELO-SPEC-040` | 0.8.0-dev | Distribución Binaria e Instalador (`install.sh`): paquetes macOS/Linux con `wasmtime` y runtime nativo incluidos, publicación por tag | `IMPLEMENTED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-040-binary-distribution.md` |
+| `VELO-SPEC-038` | 0.8.0 | Paridad de Seguridad Diagnóstica Stage 0 ↔ `veloc`: Arnés Diferencial con Trinquete y Ownership/Borrowing en VELO Puro (Hito M35) | `VERIFIED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-038-veloc-diagnostic-safety-parity.md` |
+| `VELO-SPEC-039` | 0.8.0 | Motor `Decimal` Nativo en Línea: Caminos Rápidos, `div_round`, Especialización por Escala, Binarios Nativos Compactos (`-dead_strip`) y Runtime sin Pánicos | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-039-native-decimal-fast-paths.md` |
+| `VELO-SPEC-040` | 0.8.0 | Distribución Binaria e Instalador (`install.sh`): paquetes macOS/Linux con `wasmtime` y runtime nativo incluidos, publicación por tag | `IMPLEMENTED` | `SPECIFICATIONS/TOOLCHAIN/VELO-SPEC-040-binary-distribution.md` |
 
 ---
 

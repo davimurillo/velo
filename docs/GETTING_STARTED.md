@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="VELO Programming Language Logo" width="200" />
 </p>
 
-# Getting Started — VELO (*Versatile Engineering Language & Operations*, `v0.7.0`)
+# Getting Started — VELO (*Versatile Engineering Language & Operations*, `v0.8.0`)
 
 > 🌐 **Language / Idioma:** **English** | [Español (`GETTING_STARTED.es.md`)](GETTING_STARTED.es.md)
 

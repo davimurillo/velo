@@ -1,7 +1,7 @@
 # VELO-SPEC-039: Motor `Decimal` Nativo en Línea (Caminos Rápidos, `div_round`, Especialización por Escala), Binarios Nativos Compactos y Runtime sin Pánicos
 
 - **ID:** `VELO-SPEC-039`
-- **Versión:** `0.8.0-dev`
+- **Versión:** `0.8.0`
 - **Estado:** `TESTED`
 - **Dependencias:** `VELO-SPEC-002` (motor de precisión), `VELO-SPEC-005` (VELO IR), `VELO-ADR-002` (backend LLVM), `VELO-SPEC-037`
 

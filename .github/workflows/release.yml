@@ -44,6 +44,10 @@ jobs:
             exit 1
           }
       - run: rustup target add ${{ matrix.target }}
+      # Built on an old Ubuntu so that the binaries run on older glibc; its default clang is 14.
+      - name: Install a clang supported by the native backend
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq clang-15
       - run: tools/release/package.sh ${{ matrix.target }}
       - run: tools/release/smoke.sh
       - uses: actions/upload-artifact@v7

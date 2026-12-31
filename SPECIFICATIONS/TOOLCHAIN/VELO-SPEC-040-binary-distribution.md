@@ -1,7 +1,7 @@
 # VELO-SPEC-040: Distribución Binaria e Instalador (`install.sh`)
 
 - **ID:** `VELO-SPEC-040`
-- **Versión:** `0.8.0-dev`
+- **Versión:** `0.8.0`
 - **Estado:** `IMPLEMENTED`
 - **Dependencias:** `VELO-SPEC-007`, `VELO-SPEC-009`
 
@@ -20,7 +20,7 @@ Instalar VELO con un solo comando, sin Rust ni otras herramientas previas, y que
 | `libexec/wasmtime` | Ejecutor WASI, versión y SHA-256 fijados en `tools/release/package.sh` |
 | `share/licenses/` | Licencias de VELO y de wasmtime |
 
-Targets: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`. musl y Windows no están soportados.
+Targets: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`. musl y Windows no están soportados. `--target native` usa el `clang` del sistema, versión 15 o posterior (también busca `clang-<N>`).
 
 `velo` busca `lib/` y `libexec/` junto a su propia instalación (resolviendo enlaces simbólicos) y les da prioridad sobre el sistema. En una compilación desde la fuente esas carpetas no existen y se mantiene la búsqueda anterior. `wasmtime` está en `libexec/` para no ocultar el del usuario en el `PATH`.
 

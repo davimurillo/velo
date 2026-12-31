@@ -147,7 +147,7 @@ fn cmd_doctor() -> ExitCode {
             let hint = if cfg!(target_os = "macos") {
                 "run `xcode-select --install`"
             } else {
-                "install `clang` with your package manager"
+                "install `clang` 15 or newer with your package manager"
             };
             println!("  llvm native:     MISSING (only needed by `--target native`: {hint})");
         }

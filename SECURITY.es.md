@@ -31,7 +31,7 @@ Se consideran fallos de seguridad críticos:
 
 ---
 
-## 3. Garantías Verificadas (`v0.7.0`)
+## 3. Garantías Verificadas (`v0.8.0`)
 
 - **Integridad del compilador y runtime núcleo:** cero crates Rust de terceros en los 25 crates del workspace; `#![forbid(unsafe_code)]` obligatorio en todo el compilador y crates `#![no_std]` del runtime (`velo-rt-abi`, `velo-rt-core`, `velo-rt-decimal`, `velo-rt-memory`, `velo-rt-task`, `velo-rt-io`).
 - **Seguridad de memoria en el subconjunto seguro:** verificación estática de Ownership y Borrowing sobre CFG con NLL (`E0401`–`E0404`), verificación de límites obligatoria en `Vec`, `&[T]` y `&mut [T]`, procedencia de préstamos en `Arena` y bloques `unsafe { ... }` restringidos exclusivamente a `--profile systems` + `effects [sys.unsafe]` (`E0501`–`E0503`).
