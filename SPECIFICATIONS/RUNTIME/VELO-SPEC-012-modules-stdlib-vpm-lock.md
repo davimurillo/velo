@@ -64,7 +64,7 @@ Dado un archivo raíz `entry` (con directorio base `root_dir`) y un manifiesto o
 
 ## 5. Biblioteca Estándar Inicial (`standard_library/core/`)
 
-- **`std::math`:** genéricas `abs`, `min`, `max`, `clamp` para cualquier tipo numérico; se conservan por compatibilidad `abs_i64`, `min_i64`, `max_i64`, `clamp_i64`, `abs_dec`, `min_dec`, `max_dec`, `clamp_dec`.
+- **`std::math`:** genéricas `abs`, `min`, `max`, `clamp` para cualquier tipo numérico; se conservan por compatibilidad `abs_i64`, `min_i64`, `max_i64`, `clamp_i64`, `abs_dec`, `min_dec`, `max_dec`, `clamp_dec`. El resto de `std::math` y `std::random` se especifican en `VELO-SPEC-043`.
 - **`std::finance`:** `TaxMode` (`Exclusive`, `Inclusive`), `TaxBreakdown`, `compute_tax`, `compute_tax_scaled`, `apply_discount`, `apply_discount_scaled`, `split_installment` (una cuota redondeada) y `split_exact` (cuotas que suman exactamente el total) (100% aritmética decimal exacta base-10, cero `Float64`).
 
 ## 6. Manifiesto VPM y `velo.lock` Determinista

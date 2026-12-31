@@ -4468,6 +4468,14 @@ impl<'a> Checker<'a> {
             }
         }
 
+        // `.to_string()`: same text as `print` (VELO-SPEC-043)
+        if method.name == "to_string" && matches!(deref_recv, Type::Int(_) | Type::Bool | Type::Decimal) {
+            if !args.is_empty() {
+                self.diags.push(Diagnostic::error("E0303", "`.to_string()` takes 0 arguments", span));
+            }
+            return Type::String;
+        }
+
         // Fixed-width integer methods (VELO-SPEC-020: wrapping_*, rotate_*, wrapping_to_*)
         if let Type::Int(it) = *deref_recv {
             let mname = method.name.as_str();

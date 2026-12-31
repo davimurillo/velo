@@ -1790,6 +1790,16 @@ impl<'a> Monomorphizer<'a> {
                 receiver, method, ..
             } => {
                 let rt = self.infer_expr_type(receiver, env, self_type_name)?;
+                if let "as_slice" | "as_mut_slice" = method.name.as_str()
+                    && let Some(et) = extract_vec_elem_type(deref_type_expr(&rt))
+                {
+                    let kind = if method.name == "as_slice" {
+                        ast::TypeExprKind::Slice(Box::new(et))
+                    } else {
+                        ast::TypeExprKind::MutSlice(Box::new(et))
+                    };
+                    return Some(ast::TypeExpr { id: ast::NodeId(0), kind, span: expr.span });
+                }
                 let base_name = nominal_type_name(deref_type_expr(&rt))?;
                 if let Some(mret) = self
                     .concrete_methods
@@ -1825,6 +1835,7 @@ impl<'a> Monomorphizer<'a> {
                     ("String", "trim" | "to_upper" | "to_lower") => {
                         Some(simple_type_expr("String", expr.span))
                     }
+                    (_, "to_string") => Some(simple_type_expr("String", expr.span)),
                     ("String", "split") => Some(ast::TypeExpr {
                         id: ast::NodeId(0),
                         kind: ast::TypeExprKind::Named {
@@ -2121,6 +2132,12 @@ fn unify_type_expr(
         (
             ast::TypeExprKind::Reference { inner: pi, .. },
             ast::TypeExprKind::Reference { inner: ci, .. },
+        ) => {
+            unify_type_expr(pi, ci, tp_names, mangled_to_origin, bindings);
+        }
+        (
+            ast::TypeExprKind::Slice(pi) | ast::TypeExprKind::MutSlice(pi),
+            ast::TypeExprKind::Slice(ci) | ast::TypeExprKind::MutSlice(ci),
         ) => {
             unify_type_expr(pi, ci, tp_names, mangled_to_origin, bindings);
         }

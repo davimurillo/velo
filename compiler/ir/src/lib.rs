@@ -681,6 +681,8 @@ pub enum InstKind {
     StrLen(ValueId),
     StrContains(ValueId, ValueId),
     StrTrim(ValueId),
+    /// `.to_string()` of an integer, `Bool` or `Decimal`: the text `print` writes.
+    ToStr(ValueId),
     StrStartsWith(ValueId, ValueId),
     StrEndsWith(ValueId, ValueId),
     StrToUpper(ValueId),
@@ -958,6 +960,7 @@ impl InstKind {
             | Self::BoolNot(a)
             | Self::StrLen(a)
             | Self::StrTrim(a)
+            | Self::ToStr(a)
             | Self::StrToUpper(a)
             | Self::StrToLower(a)
             | Self::StrAsBytes(a)
@@ -2829,6 +2832,15 @@ impl<'a> FnLowerer<'a> {
                     Some(Type::Ref { inner, .. }) => Some(inner.as_ref().clone()),
                     other => other.clone(),
                 };
+                if method.name == "to_string"
+                    && matches!(deref_velo_ty, Some(Type::Int(_) | Type::Bool | Type::Decimal))
+                {
+                    let mut v = self.lower_expr(receiver);
+                    if let IrType::Ref { inner, .. } = self.expr_ir_type(receiver.id) {
+                        v = self.emit(*inner, InstKind::Deref(v), receiver.span);
+                    }
+                    return self.emit(IrType::String, InstKind::ToStr(v), expr.span);
+                }
                 match deref_velo_ty {
                     Some(Type::Vec(_)) | Some(Type::Slice(_)) | Some(Type::MutSlice(_)) => {
                         let is_immut_slice = matches!(deref_velo_ty, Some(Type::Slice(_)));
@@ -3826,7 +3838,10 @@ impl<'a> FnLowerer<'a> {
                         };
                     }
                     Some(Type::Int(src_it)) => {
-                        let recv_v = self.lower_expr(receiver);
+                        let mut recv_v = self.lower_expr(receiver);
+                        if let IrType::Ref { inner, .. } = self.expr_ir_type(receiver.id) {
+                            recv_v = self.emit(*inner, InstKind::Deref(recv_v), receiver.span);
+                        }
                         let src_ty = IrType::from_int_type(src_it);
                         let arg_vals: Vec<ValueId> =
                             args.iter().map(|a| self.lower_expr(a)).collect();
@@ -6129,6 +6144,16 @@ fn verify_inst(
                         });
                     }
                 }
+            }
+        }
+        InstKind::ToStr(v) => {
+            if let Some(t) = require_val(func, *v, val_types, errors)
+                && !(t.is_int() || matches!(t, IrType::Bool | IrType::Decimal))
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("to_str expected an integer, `bool` or `decimal`, found `{t}`"),
+                });
             }
         }
         InstKind::StrLen(s)

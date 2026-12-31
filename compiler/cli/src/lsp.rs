@@ -509,6 +509,7 @@ impl LspServer {
             for (name, detail) in [
                 ("math", "Pure-VELO numeric & decimal utilities"),
                 ("finance", "Exact financial formulas (tax, interest, discounts)"),
+                ("random", "Random numbers, shuffle and choice (not for secrets)"),
                 ("text", "CSV and deterministic text utilities"),
                 ("hash", "Pure-VELO FIPS 180-4 SHA-256"),
                 ("sha3", "Pure-VELO NIST FIPS 202 SHA-3 & SHAKE"),
@@ -528,6 +529,7 @@ impl LspServer {
             for (name, detail) in [
                 ("div_round", "Exact decimal division with rounding mode"),
                 ("div_exact", "Exact terminating decimal division"),
+                ("to_string", "Text of a number or Bool, as printed"),
                 ("round", "Round Decimal to scale with RoundingMode"),
                 ("unwrap", "Unwrap Ok/Some value (traps on Err/None)"),
                 ("unwrap_or", "Unwrap value or return fallback"),

@@ -2770,6 +2770,22 @@ fn emit_inst(
             b.call(rt.m20.crypto_ct_select);
             b.local_set(dst);
         }
+        InstKind::ToStr(v) => {
+            let (vslot, vty) = &val_slots[v];
+            b.local_get(*vslot);
+            match vty {
+                IrType::Bool => b.call(rt.bool_to_str),
+                IrType::Decimal => {
+                    b.call(rt.fmt_dec);
+                    b.call(rt.fmt_to_str);
+                }
+                _ => {
+                    b.call(if vty.is_signed_int() { rt.fmt_i64 } else { rt.fmt_u64 });
+                    b.call(rt.fmt_to_str);
+                }
+            }
+            b.local_set(dst);
+        }
         InstKind::PrintInt(v) => {
             let (vslot, vty) = &val_slots[v];
             b.local_get(*vslot);

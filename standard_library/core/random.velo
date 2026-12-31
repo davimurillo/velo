@@ -1,0 +1,118 @@
+// VELO Standard Library — `std::random` (VELO-SPEC-043)
+// Random numbers for games, samples and simulations. Do not use them for keys, tokens or
+// passwords: for that, use `std::crypto::random_bytes`.
+
+import std::crypto { random_bytes }
+
+/// Random number generator (SplitMix64). The same seed always gives the same sequence.
+pub struct Random {
+    state: UInt64,
+}
+
+impl Random {
+    /// Generator with a fixed seed: repeatable results for tests and simulations.
+    pub fn from_seed(seed: UInt64) -> Random {
+        return Random { state: seed }
+    }
+
+    /// Generator started with random data from the operating system.
+    pub fn from_system() -> Result<Random, Error> effects [crypto.random] {
+        let bytes = random_bytes(8)?
+        let mut seed = 0u64
+        for b in bytes {
+            seed = (seed << 8) | UInt64::from_u8(b)
+        }
+        return Ok(Random { state: seed })
+    }
+
+    /// Next 64 random bits.
+    pub fn next_u64(&mut self) -> UInt64 {
+        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15u64)
+        let mut z = self.state
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111ebu64)
+        return z ^ (z >> 31)
+    }
+
+    /// Integer between `lo` and `hi`, both included and all equally likely. Returns `lo` if
+    /// `hi <= lo`.
+    pub fn int(&mut self, lo: Int64, hi: Int64) -> Int64 {
+        if hi <= lo {
+            return lo
+        }
+        let first = lo.wrapping_to_u64()
+        let span = hi.wrapping_to_u64().wrapping_sub(first)
+        if span == 0xffffffffffffffffu64 {
+            return self.next_u64().wrapping_to_i64()
+        }
+        // Discard the first values so that every remainder is equally likely
+        let count = span + 1u64
+        let skip = 0u64.wrapping_sub(count) % count
+        let mut r = self.next_u64()
+        while r < skip {
+            r = self.next_u64()
+        }
+        return first.wrapping_add(r % count).wrapping_to_i64()
+    }
+
+    /// `true` or `false`, equally likely.
+    pub fn bool(&mut self) -> Bool {
+        return self.int(0, 1) == 1
+    }
+
+    /// Exact `Decimal` between `lo` and `hi` with `scale` decimals (`0..=18`), both included if
+    /// they have no more decimals than that. `Err(InvalidFormat)` if the range holds no value,
+    /// `scale` is out of range or there are more than `2^63 - 1` steps between the limits.
+    pub fn decimal(&mut self, lo: Decimal, hi: Decimal, scale: Int64) -> Result<Decimal, DecimalError> {
+        if scale < 0 || scale > 18 {
+            return Err(DecimalError::InvalidFormat)
+        }
+        let first = lo.round(scale, RoundingMode::CEILING)?
+        let last = hi.round(scale, RoundingMode::FLOOR)?
+        if last < first {
+            return Err(DecimalError::InvalidFormat)
+        }
+        let mut units = 1
+        let mut i = 0
+        while i < scale {
+            units = units * 10
+            i = i + 1
+        }
+        let per_unit = Decimal::from_i64(units)
+        let width = last - first
+        if width > Decimal::from_i64(9223372036854775807).div_round(per_unit, scale, RoundingMode::DOWN)? {
+            return Err(DecimalError::InvalidFormat)
+        }
+        let steps = (width * per_unit).round(0, RoundingMode::DOWN)?
+        let count = match Int64::parse(steps.to_string()) {
+            Ok(n) => n,
+            Err(_) => { return Err(DecimalError::InvalidFormat) },
+        }
+        let step = Decimal::from_i64(self.int(0, count)).div_round(per_unit, scale, RoundingMode::DOWN)?
+        return Ok(first + step)
+    }
+}
+
+/// Integer between `lo` and `hi`, both included, from the operating system's randomness.
+/// For many numbers, create one `Random` and reuse it.
+pub fn random_int(lo: Int64, hi: Int64) -> Result<Int64, Error> effects [crypto.random] {
+    let mut rng = Random::from_system()?
+    return Ok(rng.int(lo, hi))
+}
+
+/// Puts `items` in random order; every order is equally likely.
+pub fn shuffle<T>(rng: &mut Random, items: &mut Vec<T>) -> Unit {
+    let mut i = items.len() - 1
+    while i > 0 {
+        items.swap(i, rng.int(0, i))
+        i = i - 1
+    }
+}
+
+/// Random item of `items`, or `None` if there are none.
+pub fn choice<T>(rng: &mut Random, items: &[T]) -> Option<T> {
+    if items.len() == 0 {
+        return None
+    }
+    return Some(items[rng.int(0, items.len() - 1)])
+}

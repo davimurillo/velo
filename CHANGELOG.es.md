@@ -26,7 +26,14 @@
 - `abs`, `min`, `max` y `clamp` sirven para cualquier tipo numérico. `abs_i64`, `min_dec` y los demás nombres con tipo siguen funcionando.
 - `split_csv_line` y `parse_decimal_csv` entienden comillas: `a,"b,c",d` tiene 3 campos, no 4.
 
+### Números a Texto, Más Matemáticas y `std::random` (`VELO-SPEC-043`)
+- `n.to_string()` para enteros, `Decimal` y `Bool`, con el mismo texto que `print`.
+- `std::math`: `sqrt`, `pow`, `pow_rounded`, `pow_i64`, `floor`, `ceil`, `trunc`, `sign`, `gcd`, `lcm`, `sum` y `average`.
+- Nuevo `std::random`: `random_int(1, 6)`, `shuffle`, `choice` y un generador `Random` repetible con semilla. No está pensado para secretos.
+- `T` se infiere en los parámetros `&[T]`; ya no hace falta `f::<Int64>(...)`.
+
 ### Corregido
+- Los métodos de enteros como `wrapping_add` fallaban con `E0901` a través de una referencia (`&Int64`).
 - **Resultados `Decimal` erróneos en nativo `v0.8.0`:** sumar o restar valores cuyas escalas difieren en 20 dígitos o más podía fallar sin aviso (`0.01 + 0.000000000000000000000000000002`), y un producto con más de 38 decimales podía devolver un valor erróneo como `0` en lugar de un error. WASM no estaba afectado.
 - `veloc` confundía funciones genéricas con el mismo nombre en módulos distintos y podía llamar a la equivocada sin avisar. Ahora cada módulo resuelve primero la suya.
 - `DecimalError::<Variante>` se compilaba con el código `0`; ahora lleva su código real (`InvalidFormat` es `5`). Las variantes desconocidas de `DecimalError` se rechazan con `E0201`, y `veloc` rechaza también las de `RoundingMode`.

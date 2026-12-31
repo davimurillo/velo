@@ -1418,12 +1418,26 @@ impl Checker {
             if sym == "abs" { self.register_sig(bind_name + "", ["T"], "T", ""); self.fn_tparams.insert(bind_name, "<T: __Number>"); return true }
             if sym == "min" || sym == "max" { self.register_sig(bind_name + "", ["T", "T"], "T", ""); self.fn_tparams.insert(bind_name, "<T: __Number>"); return true }
             if sym == "clamp" { self.register_sig(bind_name + "", ["T", "T", "T"], "T", ""); self.fn_tparams.insert(bind_name, "<T: __Number>"); return true }
+            if sym == "sign" { self.register_sig(bind_name + "", ["T"], "Int64", ""); self.fn_tparams.insert(bind_name, "<T: __Number>"); return true }
+            if sym == "floor" || sym == "ceil" || sym == "trunc" { self.register_sig(bind_name, ["Decimal"], "Decimal", ""); return true }
+            if sym == "pow" { self.register_sig(bind_name, ["Decimal", "Int64"], "Result<Decimal, DecimalError>", ""); return true }
+            if sym == "pow_rounded" { self.register_sig(bind_name, ["Decimal", "Int64", "Int64", "RoundingMode"], "Result<Decimal, DecimalError>", ""); return true }
+            if sym == "pow_i64" { self.register_sig(bind_name, ["Int64", "Int64"], "Result<Int64, DecimalError>", ""); return true }
+            if sym == "sqrt" { self.register_sig(bind_name, ["Decimal", "Int64", "RoundingMode"], "Result<Decimal, DecimalError>", ""); return true }
+            if sym == "gcd" || sym == "lcm" { self.register_sig(bind_name, ["Int64", "Int64"], "Int64", ""); return true }
+            if sym == "sum" { self.register_sig(bind_name, ["&[Decimal]"], "Decimal", ""); return true }
+            if sym == "average" { self.register_sig(bind_name, ["&[Decimal]", "Int64", "RoundingMode"], "Result<Decimal, DecimalError>", ""); return true }
             if sym == "abs_i64" { self.register_sig(bind_name, ["Int64"], "Int64", ""); return true }
             if sym == "min_i64" || sym == "max_i64" { self.register_sig(bind_name, ["Int64", "Int64"], "Int64", ""); return true }
             if sym == "clamp_i64" { self.register_sig(bind_name, ["Int64", "Int64", "Int64"], "Int64", ""); return true }
             if sym == "abs_dec" { self.register_sig(bind_name, ["Decimal"], "Decimal", ""); return true }
             if sym == "min_dec" || sym == "max_dec" { self.register_sig(bind_name, ["Decimal", "Decimal"], "Decimal", ""); return true }
             if sym == "clamp_dec" { self.register_sig(bind_name, ["Decimal", "Decimal", "Decimal"], "Decimal", ""); return true }
+        } else if mod_path == "std::random" {
+            if sym == "Random" { self.known_types.insert(bind_name, 1); return true }
+            if sym == "random_int" { self.register_sig(bind_name, ["Int64", "Int64"], "Result<Int64, Error>", "crypto.random"); return true }
+            if sym == "shuffle" { self.register_sig(bind_name + "", ["&mut Random", "&mut Vec<T>"], "Unit", ""); self.fn_tparams.insert(bind_name, "<T>"); return true }
+            if sym == "choice" { self.register_sig(bind_name + "", ["&mut Random", "&[T]"], "Option<T>", ""); self.fn_tparams.insert(bind_name, "<T>"); return true }
         } else if mod_path == "std::text" {
             if sym == "parse_decimal" { self.register_sig(bind_name, ["String"], "Result<Decimal, Error>", ""); return true }
             if sym == "parse_i64" { self.register_sig(bind_name, ["String"], "Result<Int64, Error>", ""); return true }
@@ -3011,6 +3025,9 @@ impl Checker {
             }
             if mname == "len" || mname == "code" || mname == "capacity" || mname == "used" || mname == "remaining" {
                 return "Int64"
+            }
+            if mname == "to_string" && (is_int_type(base_ty + "") || base_ty == "Bool" || base_ty == "Decimal") {
+                return "String"
             }
             if mname == "trim" || mname == "to_upper" || mname == "to_lower" {
                 return "String"

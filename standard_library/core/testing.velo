@@ -230,40 +230,14 @@ pub fn decimal_from_units(units: Int64, scale: Int64) -> Decimal {
     return d.div_exact(divisor).unwrap()
 }
 
-/// Formats a `UInt64` into its exact base-10 ASCII string.
+/// Same as `n.to_string()`; kept for existing programs.
 pub fn format_u64(n: UInt64) -> String {
-    if n == 0u64 {
-        return "0"
-    }
-    let mut rev = Bytes::new()
-    let mut x = n
-    while x > 0u64 {
-        let digit = (x % 10u64).wrapping_to_u8()
-        rev.push(digit + 48u8)
-        x = x / 10u64
-    }
-    let mut out = Bytes::new()
-    let mut i = rev.len() - 1
-    while i >= 0 {
-        out.push(rev[i])
-        i = i - 1
-    }
-    return match String::from_utf8(out) {
-        Ok(s) => s,
-        Err(_) => "0",
-    }
+    return n.to_string()
 }
 
-/// Formats an `Int64` into its exact base-10 ASCII string (safe for `Int64::MIN`).
+/// Same as `n.to_string()`; kept for existing programs.
 pub fn format_i64(n: Int64) -> String {
-    if n == 0 {
-        return "0"
-    }
-    if n < 0 {
-        let abs_u = 0u64.wrapping_sub(n.wrapping_to_u64())
-        return "-" + format_u64(abs_u)
-    }
-    return format_u64(n.wrapping_to_u64())
+    return n.to_string()
 }
 
 /// Formats exact scaled integer minor units (`units / 10^scale`) as base-10 text (e.g. `125, 2 -> "1.25"`).

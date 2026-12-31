@@ -667,6 +667,7 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::EnumField { base: v, .. }
         | InstKind::StrLen(v)
         | InstKind::StrTrim(v)
+        | InstKind::ToStr(v)
         | InstKind::StrToUpper(v)
         | InstKind::StrToLower(v)
         | InstKind::StrAsBytes(v)

@@ -160,7 +160,7 @@ fn parent_dir_prefix(dir_pfx: String) -> String {
 }
 
 fn append_std_modules_if_needed(entry_dir: String, root_ast: &Ast, deps: &mut Vec<Ast>) -> Unit effects [fs.read, env.read] {
-    let std_mods = ["hash", "text", "math", "finance", "sha3", "testing"]
+    let std_mods = ["hash", "text", "math", "finance", "random", "sha3", "testing"]
     let p1 = parent_dir_prefix(entry_dir + "")
     let p2 = parent_dir_prefix(p1 + "")
     let sdir = match var("VELO_STDLIB_DIR") {

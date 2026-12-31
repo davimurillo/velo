@@ -626,6 +626,10 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare ptr @velo_abi_v0_3_map_keys(ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_map_values(ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_4_print_u64(i64)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_9_i64_to_str(i64, ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_9_u64_to_str(i64, ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_9_dec_to_str(ptr, ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_9_bool_to_str(i32, ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_4_str_as_bytes(ptr, i64)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_4_str_from_utf8(ptr, ptr)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_4_str_byte_at(ptr, i64, i64, ptr)").unwrap();
@@ -3692,6 +3696,27 @@ fn emit_function(
                     .unwrap();
                     writeln!(out, "  %t{trunc} = trunc i64 %t{sel} to {dst_ty}").unwrap();
                     writeln!(out, "  store {dst_ty} %t{trunc}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ToStr(v) if val_types[v] == IrType::Decimal => {
+                    writeln!(out, "  call void @velo_abi_v0_9_dec_to_str(ptr %val_{}, ptr %val_{dst})", v.0).unwrap();
+                }
+                InstKind::ToStr(v) => {
+                    let vty = &val_types[v];
+                    let ity = llvm_type(vty);
+                    let mut t = next_tmp();
+                    writeln!(out, "  %t{t} = load {ity}, ptr %val_{}", v.0).unwrap();
+                    let (callee, aty) = if *vty == IrType::Bool {
+                        ("bool", "i32")
+                    } else {
+                        let (callee, ext) = if vty.is_signed_int() { ("i64", "sext") } else { ("u64", "zext") };
+                        if vty.int_bits().unwrap_or(64) < 64 {
+                            let wide = next_tmp();
+                            writeln!(out, "  %t{wide} = {ext} {ity} %t{t} to i64").unwrap();
+                            t = wide;
+                        }
+                        (callee, "i64")
+                    };
+                    writeln!(out, "  call void @velo_abi_v0_9_{callee}_to_str({aty} %t{t}, ptr %val_{dst})").unwrap();
                 }
                 InstKind::PrintInt(v) => {
                     let vty = &val_types[v];
