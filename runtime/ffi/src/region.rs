@@ -335,6 +335,60 @@ unsafe fn slide_in(r: *mut Region, mark: *mut u8, from: *mut u8) {
     }
 }
 
+/// A call returned the text in `slot`: releases everything it allocated from `mark` on, except that
+/// text. Unlike cloning and sliding, it copies the text at most once. Returns 0, without changing
+/// anything, if the text is not in that memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_10_region_keep_str(slot: *mut crate::AbiStr, mark: *mut u8) -> i32 {
+    unsafe {
+        let r = &mut *velo_abi_v0_10_region();
+        let (p, len) = ((*slot).ptr.cast_mut(), (*slot).len as usize);
+        if p < mark || p >= r.top {
+            return 0;
+        }
+        (*slot).ptr = keep(r, mark, p, len, len);
+        1
+    }
+}
+
+/// The same for a `Vec` whose elements hold no pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_10_region_keep_vec(
+    slot: *mut *mut crate::AbiVec,
+    mark: *mut u8,
+) -> i32 {
+    unsafe {
+        let r = &mut *velo_abi_v0_10_region();
+        let to = mark.cast::<crate::AbiVec>();
+        let after = mark.add(round(size_of::<crate::AbiVec>()));
+        let v = *slot;
+        if v.cast() < mark || v.cast() >= r.top || (*v).data < after || (*v).data >= r.top {
+            return 0;
+        }
+        let mut h = v.read();
+        let (used, size) = ((h.len * h.elem_size) as usize, (h.cap * h.elem_size) as usize);
+        // The data goes first: the new header may be where the data was.
+        h.data = keep(r, after, h.data, used, size);
+        to.write(h);
+        *slot = to;
+        1
+    }
+}
+
+/// Moves `p[..used]`, in a block of `size`, down to `to`, and releases what follows. If it would gain
+/// little, the block stays where it is.
+unsafe fn keep(r: &mut Region, to: *mut u8, p: *mut u8, used: usize, size: usize) -> *mut u8 {
+    unsafe {
+        let top = r.top;
+        let to = if (p as usize - to as usize) < used / 16 { p } else { to };
+        core::ptr::copy(p, to, used);
+        let end = to.add(size.max(1));
+        let end = end.add(round(end as usize) - end as usize).min(top);
+        slide_in(r, end, top);
+        to
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

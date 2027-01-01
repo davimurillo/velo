@@ -14,7 +14,7 @@ use crate::wasm_loop::{Loop, find_loops};
 use crate::wasm_region::{Regions, is_decimal_box, is_scalar, region_callees};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use velo_ir::{FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, ValueId};
+use velo_ir::{FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, SysOp, ValueId};
 
 pub(crate) const DECLARATIONS: &str = "\
 @velo_region_main = external global { ptr, ptr, ptr }
@@ -22,6 +22,8 @@ declare ptr @velo_abi_v0_10_region() nounwind willreturn memory(none)
 declare void @velo_abi_v0_10_region_init()
 declare ptr @velo_abi_v0_10_region_clone(ptr, i64, i64, i64)
 declare void @velo_abi_v0_10_region_slide(ptr, ptr)
+declare i32 @velo_abi_v0_10_region_keep_str(ptr, ptr)
+declare i32 @velo_abi_v0_10_region_keep_vec(ptr, ptr)
 ";
 
 /// Same release policy as in WASM (VELO-SPEC-045 §2.1). An unoptimized compiler releases as soon as
@@ -30,6 +32,8 @@ const MIN_RELEASE: i64 = if cfg!(debug_assertions) { 64 } else { 256 * 1024 };
 const MEMORY_SHIFT: i64 = if cfg!(debug_assertions) { 63 } else { 3 };
 const GROWTH_SHIFT: i64 = 1;
 const POOR_GROWTH_SHIFT: i64 = 3;
+/// Memory a call must have used for `emit_keep` to be worth a call to the runtime.
+const MIN_KEEP: i64 = if cfg!(debug_assertions) { 256 } else { 64 * 1024 };
 
 /// Instructions that take memory from the region. Missing one only means releasing less.
 fn allocates(i: &Instruction) -> bool {
@@ -41,6 +45,7 @@ fn allocates(i: &Instruction) -> bool {
             | InstKind::StrSplit { .. }
             | InstKind::StrAsBytes(_)
             | InstKind::StrFromUtf8(_)
+            | InstKind::Sys { op: SysOp::BytesAppend | SysOp::BytesZero, .. }
             | InstKind::ToStr(_)
             | InstKind::MapKeys(_)
             | InstKind::MapValues(_)
@@ -172,10 +177,78 @@ impl<'a> NativeRegions<'a> {
         writeln!(out, "  br i1 %t{used}, label %rend_{lbl}, label %rok_{lbl}").unwrap();
         writeln!(out, "rend_{lbl}:").unwrap();
         if !self.is_flat(ty) {
+            self.emit_keep(ty, mark, top, dst, lbl, out, next_tmp);
             self.emit_move(ty, &format!("%val_{dst}"), &format!("%rres_{dst}"), mark, top, out, next_tmp);
         }
         writeln!(out, "  call void @velo_abi_v0_10_region_slide(ptr %t{mark}, ptr %t{top})").unwrap();
         writeln!(out, "  br label %rok_{lbl}\nrok_{lbl}:").unwrap();
+    }
+
+    /// A call that used much memory and returns one block of it, such as the text of a file: moves
+    /// only that block, and at most once.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_keep(
+        &self,
+        ty: &IrType,
+        mark: u32,
+        top: u32,
+        dst: u32,
+        lbl: u32,
+        out: &mut String,
+        next_tmp: &mut impl FnMut() -> u32,
+    ) {
+        // Position of the value, and the tag that says that it is there.
+        let (inner, at) = match ty {
+            IrType::Option(t) => (&**t, Some((1, 1))),
+            IrType::Result(t, _) => (&**t, Some((2, 0))),
+            _ => (ty, None),
+        };
+        let kind = match inner {
+            IrType::String => "str",
+            IrType::Vec(e) if self.is_flat(e) => "vec",
+            _ => return,
+        };
+        let t = llvm_type(ty);
+        let copy = format!("%rres_{dst}");
+        let [ti, mi, used, big, v, done, ok, r] = [(); 8].map(|()| next_tmp());
+        writeln!(
+            out,
+            "  %t{ti} = ptrtoint ptr %t{top} to i64
+  %t{mi} = ptrtoint ptr %t{mark} to i64
+  %t{used} = sub i64 %t{ti}, %t{mi}
+  %t{big} = icmp ugt i64 %t{used}, {MIN_KEEP}
+  br i1 %t{big}, label %rbig_{lbl}, label %rmove_{lbl}
+rbig_{lbl}:
+  %t{v} = load {t}, ptr %val_{dst}
+  store {t} %t{v}, ptr {copy}"
+        )
+        .unwrap();
+        let mut slot = copy.clone();
+        if let Some((index, tag)) = at {
+            let [g, p, some] = [(); 3].map(|()| next_tmp());
+            writeln!(
+                out,
+                "  %t{g} = extractvalue {t} %t{v}, 0
+  %t{some} = icmp eq i32 %t{g}, {tag}
+  br i1 %t{some}, label %rsome_{lbl}, label %rmove_{lbl}
+rsome_{lbl}:
+  %t{p} = getelementptr inbounds {t}, ptr {copy}, i32 0, i32 {index}"
+            )
+            .unwrap();
+            slot = format!("%t{p}");
+        }
+        writeln!(
+            out,
+            "  %t{done} = call i32 @velo_abi_v0_10_region_keep_{kind}(ptr {slot}, ptr %t{mark})
+  %t{ok} = icmp ne i32 %t{done}, 0
+  br i1 %t{ok}, label %rkept_{lbl}, label %rmove_{lbl}
+rkept_{lbl}:
+  %t{r} = load {t}, ptr {copy}
+  store {t} %t{r}, ptr %val_{dst}
+  br label %rok_{lbl}
+rmove_{lbl}:"
+        )
+        .unwrap();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -347,15 +420,19 @@ rnext_{lbl}:"
         };
         let t = llvm_type(ty);
         match ty {
+            // The last byte decides: it may start before the mark and reach the region, since a
+            // buffer grows in place and a text can keep the memory of one.
             IrType::String => out.push_str(
                 "  %p = load ptr, ptr %slot
   %pi = ptrtoint ptr %p to i64
-  %off = sub i64 %pi, %lo
+  %lp = getelementptr inbounds i8, ptr %slot, i64 8
+  %len = load i64, ptr %lp
+  %end = add i64 %pi, %len
+  %last = sub i64 %end, 1
+  %off = sub i64 %last, %lo
   %in = icmp ult i64 %off, %size
   br i1 %in, label %copy, label %done
 copy:
-  %lp = getelementptr inbounds i8, ptr %slot, i64 8
-  %len = load i64, ptr %lp
   %q = call ptr @velo_abi_v0_10_region_clone(ptr %p, i64 %len, i64 %len, i64 %back)
   %r = getelementptr i8, ptr %q, i64 %back
   store ptr %r, ptr %slot

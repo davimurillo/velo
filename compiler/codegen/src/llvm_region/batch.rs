@@ -9,7 +9,7 @@ use crate::llvm::{llvm_type, llvm_type_size_align};
 use crate::wasm_region::is_movable;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use velo_ir::{FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, ValueId};
+use velo_ir::{FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, SysOp, ValueId};
 
 pub(crate) const DECLARATIONS: &str = "\
 declare ptr @velo_abi_v0_10_batch_start(ptr, i64, i64, i32, ptr, ptr, ptr)
@@ -155,6 +155,9 @@ fn unsafe_functions(ir: &IrModule, closures: &[(FuncId, IrType)]) -> HashSet<Fun
 }
 
 fn has_effect(i: &Instruction) -> bool {
+    if let InstKind::Sys { op, .. } = i.kind {
+        return !op.is_pure();
+    }
     matches!(
         i.kind,
         InstKind::PrintStr(_)
@@ -250,6 +253,7 @@ fn changes_shared(ir: &IrModule, f: &IrFunction, types: &Types) -> bool {
         | InstKind::MapInsert { map: t, .. }
         | InstKind::MapRemove { map: t, .. }
         | InstKind::BoxSet { boxed: t, .. } => values.contains(t),
+        InstKind::Sys { op: SysOp::BytesAppend | SysOp::BytesClear, args } => values.contains(&args[0]),
         // The callee may change what it receives unless it is borrowed immutably.
         InstKind::Call { args, .. } | InstKind::CallIndirect { args, .. } => {
             let read_only =

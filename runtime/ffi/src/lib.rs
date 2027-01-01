@@ -5,6 +5,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod files;
 #[cfg(unix)]
 mod parallel;
 #[cfg(not(unix))]
@@ -781,62 +782,6 @@ pub unsafe extern "C" fn velo_abi_v0_3_str_to_lower(p: *const u8, l: u64, out: *
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn velo_abi_v0_3_str_split(
-    hp: *const u8,
-    hl: u64,
-    sp: *const u8,
-    sl: u64,
-) -> *mut AbiVec {
-    let hay = unsafe { raw_bytes(hp, hl) };
-    let sep = unsafe { raw_bytes(sp, sl) };
-    let vec_ptr = velo_abi_v0_2_vec_new(std::mem::size_of::<AbiStr>() as i64, 4);
-    if sep.is_empty() {
-        let item = AbiStr { ptr: hp, len: hl };
-        unsafe {
-            velo_abi_v0_2_vec_push(vec_ptr, (&item as *const AbiStr).cast::<u8>());
-        }
-        return vec_ptr;
-    }
-    let mut seg_start = 0usize;
-    let mut i = 0usize;
-    while i + sep.len() <= hay.len() {
-        if &hay[i..i + sep.len()] == sep {
-            let seg_len = (i - seg_start) as u64;
-            let seg_ptr = if seg_len == 0 {
-                hp
-            } else {
-                unsafe { hp.add(seg_start) }
-            };
-            let item = AbiStr {
-                ptr: seg_ptr,
-                len: seg_len,
-            };
-            unsafe {
-                velo_abi_v0_2_vec_push(vec_ptr, (&item as *const AbiStr).cast::<u8>());
-            }
-            i += sep.len();
-            seg_start = i;
-        } else {
-            i += 1;
-        }
-    }
-    let tail_len = (hay.len() - seg_start) as u64;
-    let tail_ptr = if tail_len == 0 {
-        hp
-    } else {
-        unsafe { hp.add(seg_start) }
-    };
-    let tail = AbiStr {
-        ptr: tail_ptr,
-        len: tail_len,
-    };
-    unsafe {
-        velo_abi_v0_2_vec_push(vec_ptr, (&tail as *const AbiStr).cast::<u8>());
-    }
-    vec_ptr
-}
-
 fn is_strict_decimal_syntax(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
         return false;
@@ -1491,44 +1436,6 @@ fn bytes_to_abi_vec(data: &[u8]) -> *mut AbiVec {
         vec_ref.len = data.len() as i64;
     }
     vec_ptr
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn velo_abi_v0_4_fs_read_bytes(
-    p: *const u8,
-    l: u64,
-    out_vec: *mut *mut AbiVec,
-) -> u32 {
-    let raw = unsafe { raw_bytes(p, l) };
-    let Ok(path_str) = std::str::from_utf8(raw) else {
-        unsafe {
-            *out_vec = std::ptr::null_mut();
-        }
-        return AbiStatus::InvalidUtf8 as u32;
-    };
-    let path = match check_fs_path(path_str) {
-        Ok(p) => p,
-        Err(st) => {
-            unsafe {
-                *out_vec = std::ptr::null_mut();
-            }
-            return st as u32;
-        }
-    };
-    match fs::read(&path) {
-        Ok(bytes) => {
-            unsafe {
-                *out_vec = bytes_to_abi_vec(&bytes);
-            }
-            AbiStatus::Ok as u32
-        }
-        Err(e) => {
-            unsafe {
-                *out_vec = std::ptr::null_mut();
-            }
-            map_io_err(&e) as u32
-        }
-    }
 }
 
 #[unsafe(no_mangle)]

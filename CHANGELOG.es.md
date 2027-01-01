@@ -34,10 +34,18 @@
 - El trabajo pequeño no se reparte, y un programa que nunca reparte no va más lento. `VELO_THREADS=n` fija el máximo; `VELO_THREADS=1` lo desactiva.
 - WASM sigue usando un hilo.
 
+### Archivos, Textos y Dispositivos sin Copias de Más (`VELO-SPEC-050`)
+- Los programas existentes hacen menos trabajo. En nativo, con un archivo de `73 MB`, `read_to_string` pasa de `44 ms` y `293 MB` a `21 ms` y `74 MB`, y separarlo en 3 millones de líneas, de `309 ms` a `64 ms`. En WASM, de `170 ms` a `61 ms` y de `340 ms` a `121 ms`.
+- Nuevo en `std::fs`: `open_read`, `create` y `append` trabajan por partes, así que un archivo de cualquier tamaño necesita poca memoria. Leer esos 3 millones de líneas una a una usa `2 MB`. También sirven para dispositivos y tuberías, que entregan los datos según llegan.
+- Nuevo `std::io::output()`, que agrupa escrituras pequeñas. Escribir un millón de líneas en un archivo pasa de `1.576 ms` con `print` a `27 ms`. Lo pendiente se pierde si el programa termina sin `flush` ni `close`; `print` sigue escribiendo cada línea al momento.
+- `veloc` todavía no tiene las funciones nuevas.
+
 ### Listas más Rápidas en Nativo
 - Leer y cambiar elementos de una lista necesita menos instrucciones. `veloc` nativo se compila a sí mismo un 15 % más rápido. Un bucle que solo hace `push` en una lista de listas tarda un 4 % más.
 
 ### Corregido
+- En nativo, las lecturas y escrituras repetidas con un puntero podían desaparecer. Ahora ocurren todas y en orden, como necesitan los dispositivos.
+- En nativo, un bucle con millones de `String::from_utf8` o de operaciones con archivos agotaba la pila y fallaba.
 - `let mut r = &x` permitía cambiar `x` aunque fuera inmutable. Ahora es `E0401`.
 - Los programas con `Decimal` se compilaban cada vez a un archivo distinto, aunque equivalente. Ahora el mismo programa da siempre el mismo archivo.
 - El compilador no terminaba nunca si una variable se movía en varios sitios dentro de bucles anidados.

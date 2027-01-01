@@ -17,7 +17,7 @@ use crate::wasm_runtime::RuntimeFuncs;
 use crate::{EmitCtx, ir_to_valtype};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use velo_ir::{
-    FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, LocalId, Terminator, ValueId,
+    FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, LocalId, SysOp, Terminator, ValueId,
 };
 
 /// Memory a loop may pile up before releasing it: a fixed minimum, so that a small program fits in
@@ -670,6 +670,8 @@ impl<'a> Analysis<'a> {
             | InstKind::MapInsert { map: t, .. }
             | InstKind::MapRemove { map: t, .. }
             | InstKind::BoxSet { boxed: t, .. } => one(t),
+            InstKind::Sys { op: SysOp::BytesAppend, args } => one(&args[0]),
+            InstKind::Sys { op: SysOp::FsRead | SysOp::BytesClear, .. } => Some(vec![Store::Scalar]),
             // These only rearrange or overwrite what the target already holds.
             InstKind::VecPop(_)
             | InstKind::VecSwap { .. }
@@ -774,6 +776,29 @@ impl<'a> Analysis<'a> {
             | InstKind::FieldGet { .. }
             | InstKind::Deref(_) => i.ty.is_aggregate() && plain(&i.ty),
             InstKind::ParamGet(_) => plain(&i.ty) && !self.ir.is_type_copy(&i.ty),
+            // `f()?` and `f().unwrap()`, if nothing else takes the content of that result.
+            InstKind::ResultUnwrap(r) | InstKind::OptionUnwrap(r) => {
+                let other_use = |u: &Instruction| {
+                    let mut uses = false;
+                    u.kind.for_each_operand(|o| uses |= o == *r);
+                    uses && u.result != v
+                        && !matches!(
+                            u.kind,
+                            InstKind::ResultIsOk(_)
+                                | InstKind::ResultIsErr(_)
+                                | InstKind::ResultUnwrapErr(_)
+                                | InstKind::OptionIsSome(_)
+                        )
+                };
+                let returned = |bb: &velo_ir::BasicBlock| {
+                    matches!(bb.terminator, Some(Terminator::Return(x)) if x == *r)
+                };
+                self.defs.get(r).is_some_and(|(_, d)| {
+                    matches!(d.kind, InstKind::Call { .. } | InstKind::ResultUnwrap(_))
+                }) && self.is_fresh(*r, seen)
+                    && !self.insts().any(other_use)
+                    && !self.func.blocks.iter().any(returned)
+            }
             // The result could be part of an argument.
             InstKind::Call { callee, .. } => self.callees.get(callee).is_some_and(|f| {
                 f.name.starts_with("__clone_") ||

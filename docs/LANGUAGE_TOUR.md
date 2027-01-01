@@ -314,6 +314,7 @@ assert(!tags.insert("core"))
 
 ## 13. Real OS/WASI I/O & Cryptographic Entropy (`VELO-SPEC-022`)
 
+- **Files in parts (`VELO-SPEC-050`):** `fs::open_read(path)?` gives a reader (`read_line`, `read`, `close`); `fs::create(path)?` and `fs::append(path)?` give a writer (`write_line`, `write`, `flush`, `close`). `io::output()` groups what is printed. Call `close()` at the end, or pending data is lost.
 - **Standard modules:** `std::fs` (`read_bytes`, `read_to_string`, `write_bytes`, `write_string`, `exists`), `std::io` (`eprint`, `read_line`), `std::env` (`args`, `var`), `std::process` (`exit`), and `std::crypto` (`random_bytes`).
 - **Dual-layer Default Deny:** Every operation requires explicit compile-time `effects [...]` (`fs.read`, `fs.write`, `io.stderr`, `io.stdin`, `env.read`, `process.exit`, `crypto.random`, `clock.read` → `E0501`) AND explicit runtime capability flags in `velo run` (`--allow-fs <dir>`, `--allow-env`, `--env K=V`, `--allow-random`, `--allow-clock`, `-- <args>`), returning `AbiStatus::PermissionDenied (14)` otherwise in both WASM/WASI and LLVM Native.
 - **Dates (`std::time`):** `Date` handles leap years, month ends and due dates without any permission. `now()` and `today()` read the clock (UTC) and need `clock.read` and `--allow-clock` (`VELO-SPEC-044`, [`examples/due_dates.velo`](../examples/due_dates.velo)).

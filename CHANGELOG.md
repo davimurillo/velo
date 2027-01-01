@@ -34,12 +34,20 @@
 - Small work is not shared, and a program that never shares work does not get slower. `VELO_THREADS=n` sets the maximum; `VELO_THREADS=1` turns it off.
 - WASM still uses one thread.
 
+### Files, Text and Devices Without Extra Copies (`VELO-SPEC-050`)
+- Existing programs do less work. In native code, with a `73 MB` file, `read_to_string` goes from `44 ms` and `293 MB` to `21 ms` and `74 MB`, and splitting it into 3 million lines from `309 ms` to `64 ms`. In WASM, from `170 ms` to `61 ms` and from `340 ms` to `121 ms`.
+- New in `std::fs`: `open_read`, `create` and `append` work in parts, so a file of any size needs little memory. Reading those 3 million lines one by one uses `2 MB`. They also work with devices and pipes, which deliver data as it arrives.
+- New `std::io::output()` groups small writes. Writing a million lines to a file goes from `1,576 ms` with `print` to `27 ms`. What is pending is lost if the program ends without `flush` or `close`; `print` still writes each line at once.
+- `veloc` does not have the new functions yet.
+
 ### Faster Lists in Native Code
 - Reading and changing elements of a list takes fewer instructions. Native `veloc` compiles itself 15% faster. A loop that only does `push` in a list of lists takes 4% longer.
 
 ### Fixed
 - `let mut r = &x` allowed changing `x` even if it was immutable. It is now `E0401`.
 - Programs with `Decimal` compiled to a different file each time, although equivalent. The same program now always gives the same file.
+- In native code, repeated reads and writes through a pointer could be removed. Each one now happens, in order, as devices need.
+- In native code, a loop with millions of `String::from_utf8` or file operations ran out of stack and crashed.
 - The compiler never finished if a variable was moved in several places inside nested loops.
 
 ## `v0.9.0`

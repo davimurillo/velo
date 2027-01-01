@@ -85,6 +85,7 @@
 | `VELO-SPEC-047` | 0.10.0-dev | Un Solo Dueño por Colección, `.clone()` y cambios en el sitio (`g[0].push(x)`) | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-047-exclusive-collections.md` |
 | `VELO-SPEC-048` | 0.10.0-dev | Liberación de Memoria en Nativo por Zonas (llamadas y bucles) | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-048-native-regions.md` |
 | `VELO-SPEC-049` | 0.10.0-dev | Varios Hilos en Nativo (`.map`, `.filter`, `TaskGroup`) con el resultado de uno solo | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-049-native-threads.md` |
+| `VELO-SPEC-050` | 0.10.0-dev | Archivos, Textos y Dispositivos sin Copias de Más | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-050-fewer-copies.md` |
 
 ---
 

@@ -603,6 +603,61 @@ pub struct Instruction {
     pub span: Span,
 }
 
+/// Internal functions of the standard library behind `InstKind::Sys`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SysOp {
+    /// The bytes of a `String`, without copying them.
+    StrBytes,
+    /// `String::from_utf8` of bytes that nothing else uses, without copying them.
+    StrAdopt,
+    BytesAppend,
+    /// A new `Vec<UInt8>` of that many zeros.
+    BytesZero,
+    BytesClear,
+    /// Position of a byte from another position on, or -1.
+    BytesFind,
+    FsOpenRead,
+    FsOpenWrite,
+    FsRead,
+    FsWrite,
+    FsClose,
+    IoWrite,
+}
+
+impl SysOp {
+    pub const ALL: [(SysOp, &'static str); 12] = [
+        (SysOp::StrBytes, "__velo_str_bytes"),
+        (SysOp::StrAdopt, "__velo_str_adopt"),
+        (SysOp::BytesAppend, "__velo_bytes_append"),
+        (SysOp::BytesZero, "__velo_bytes_zero"),
+        (SysOp::BytesClear, "__velo_bytes_clear"),
+        (SysOp::BytesFind, "__velo_bytes_find"),
+        (SysOp::FsOpenRead, "__velo_fs_open_read"),
+        (SysOp::FsOpenWrite, "__velo_fs_open_write"),
+        (SysOp::FsRead, "__velo_fs_read"),
+        (SysOp::FsWrite, "__velo_fs_write"),
+        (SysOp::FsClose, "__velo_fs_close"),
+        (SysOp::IoWrite, "__velo_io_write"),
+    ];
+
+    pub fn from_name(name: &str) -> Option<SysOp> {
+        Self::ALL.iter().find(|(_, n)| *n == name).map(|(op, _)| *op)
+    }
+
+    /// Only works with memory, so it can run on any thread and needs no permission.
+    pub fn is_pure(self) -> bool {
+        !matches!(
+            self,
+            SysOp::FsOpenRead
+                | SysOp::FsOpenWrite
+                | SysOp::FsRead
+                | SysOp::FsWrite
+                | SysOp::FsClose
+                | SysOp::IoWrite
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum InstKind {
     ConstUnit,
@@ -925,6 +980,11 @@ pub enum InstKind {
         data: ValueId,
     },
     FsExists(ValueId),
+    /// Operations that work with files and text in parts (`VELO-SPEC-050`).
+    Sys {
+        op: SysOp,
+        args: Vec<ValueId>,
+    },
     IoEprintStr(ValueId),
     IoReadLineBytes,
     EnvArgs,
@@ -1134,6 +1194,7 @@ impl InstKind {
             Self::BatchStart { calls, arg, len } => { f(*calls); f(*arg); f(*len); }
             Self::BatchNext { batch, index } => { f(*batch); f(*index); }
             Self::BatchEnd(batch) => { f(*batch); }
+            Self::Sys { args, .. } => { args.iter().for_each(|v| f(*v)); }
             Self::MakeDynamicMoney { currency, amount } => { f(*currency); f(*amount); }
             Self::EnumNew { fields, .. } => { fields.iter().for_each(|v| f(*v)); }
             Self::EnumField { base, .. } => { f(*base); }
@@ -1510,7 +1571,62 @@ pub fn lower_program(
         }
     }
 
+    for f in &mut module.functions {
+        adopt_fresh_bytes(f);
+    }
     module
+}
+
+/// `String::from_utf8` copies the bytes unless nothing else can reach them: a value just created, or
+/// a variable that only received such values, and that is not used again because it was moved
+/// (VELO-SPEC-050).
+fn adopt_fresh_bytes(f: &mut IrFunction) {
+    let insts = || f.blocks.iter().flat_map(|bb| &bb.instructions);
+    if !insts().any(|i| matches!(i.kind, InstKind::StrFromUtf8(_))) {
+        return;
+    }
+    let defs: HashMap<ValueId, &InstKind> = insts().map(|i| (i.result, &i.kind)).collect();
+    let created = |mut v: ValueId| {
+        // `f()?` and `f().unwrap()` hold the only copy of what `f` created.
+        while let Some(InstKind::ResultUnwrap(x) | InstKind::OptionUnwrap(x)) = defs.get(&v) {
+            v = *x;
+        }
+        matches!(
+            defs.get(&v),
+            Some(
+                InstKind::Call { .. }
+                    | InstKind::VecNew(_)
+                    | InstKind::VecCopy(_)
+                    | InstKind::StrAsBytes(_)
+                    | InstKind::FsReadBytes(_)
+                    | InstKind::IoReadLineBytes
+                    | InstKind::CryptoRandomBytes(_)
+            )
+        )
+    };
+    let adopted: HashSet<ValueId> = insts()
+        .filter(|i| match i.kind {
+            InstKind::StrFromUtf8(v) => match defs.get(&v) {
+                Some(InstKind::LocalGet(l)) => {
+                    let mut sets = insts().filter_map(|i| match i.kind {
+                        InstKind::LocalSet(to, v) if to == *l => Some(v),
+                        _ => None,
+                    });
+                    f.locals[l.0 as usize].ty == IrType::Vec(Box::new(IrType::U8)) && sets.all(created)
+                }
+                _ => created(v),
+            },
+            _ => false,
+        })
+        .map(|i| i.result)
+        .collect();
+    for i in f.blocks.iter_mut().flat_map(|bb| &mut bb.instructions) {
+        if let InstKind::StrFromUtf8(v) = i.kind
+            && adopted.contains(&i.result)
+        {
+            i.kind = InstKind::Sys { op: SysOp::StrAdopt, args: vec![v] };
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2461,6 +2577,9 @@ impl<'a> FnLowerer<'a> {
                                     }
                                     _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                                 };
+                            }
+                            _ if let Some(op) = SysOp::from_name(name) => {
+                                return self.emit(ir_ty, InstKind::Sys { op, args: arg_vals }, expr.span);
                             }
                             "__velo_fs_read_bytes" => {
                                 return self.emit(
@@ -7505,6 +7624,11 @@ fn verify_inst(
                     function: func.name.clone(),
                     message: format!("os/io op expected `str`, found `{pt}`"),
                 });
+            }
+        }
+        InstKind::Sys { args, .. } => {
+            for a in args {
+                require_val(func, *a, val_types, errors);
             }
         }
         InstKind::FsWriteBytes { path, data } => {

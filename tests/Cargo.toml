@@ -189,6 +189,10 @@ name = "native_threads_acceptance"
 path = "precision/native_threads_acceptance.rs"
 
 [[test]]
+name = "io_copies_acceptance"
+path = "precision/io_copies_acceptance.rs"
+
+[[test]]
 name = "native_decimal_scale_acceptance"
 path = "precision/native_decimal_scale_acceptance.rs"
 

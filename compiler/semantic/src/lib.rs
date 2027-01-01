@@ -2269,6 +2269,21 @@ impl<'a> Checker<'a> {
                         }
                         return Type::Unit;
                     }
+                    _ if let Some((params, result)) = sys_signature(name) => {
+                        if args.len() != params.len() {
+                            let msg = format!(
+                                "`{name}` expects {} arguments, found {}",
+                                params.len(),
+                                args.len()
+                            );
+                            self.diags.push(Diagnostic::error("E0303", msg, span));
+                        }
+                        for (a, p) in args.iter().zip(&params) {
+                            let t = self.check_expr(a, Some(p));
+                            self.require_same_type(p, &t, a.span, &format!("`{name}` argument"));
+                        }
+                        return result;
+                    }
                     "__velo_fs_read_bytes" => {
                         if args.len() != 1 {
                             self.diags.push(Diagnostic::error(
@@ -5593,6 +5608,31 @@ fn map_ast_int_suffix(s: IntLitSuffix) -> IntType {
         IntLitSuffix::U32 => IntType::U32,
         IntLitSuffix::U64 => IntType::U64,
     }
+}
+
+/// Types of the internal functions of the standard library that work in parts (VELO-SPEC-050).
+fn sys_signature(name: &str) -> Option<(Vec<Type>, Type)> {
+    let byte = || Box::new(Type::Int(IntType::U8));
+    let bytes = || Type::Slice(byte());
+    let int = || Type::Int(IntType::I64);
+    let result = |t: Type| Type::Result(Box::new(t), Box::new(Type::Error));
+    let vec = || Type::Vec(byte());
+    let vec_mut = || Type::Ref { mutable: true, inner: Box::new(vec()) };
+    Some(match name {
+        "__velo_str_bytes" => (vec![Type::String], bytes()),
+        "__velo_str_adopt" => (vec![vec()], result(Type::String)),
+        "__velo_bytes_append" => (vec![vec_mut(), bytes()], Type::Unit),
+        "__velo_bytes_zero" => (vec![int()], vec()),
+        "__velo_bytes_clear" => (vec![vec_mut()], Type::Unit),
+        "__velo_bytes_find" => (vec![bytes(), Type::Int(IntType::U8), int()], int()),
+        "__velo_fs_open_read" => (vec![Type::String], result(int())),
+        "__velo_fs_open_write" => (vec![Type::String, Type::Bool], result(int())),
+        "__velo_fs_read" => (vec![int(), Type::MutSlice(byte())], result(int())),
+        "__velo_fs_write" => (vec![int(), bytes()], result(Type::Unit)),
+        "__velo_fs_close" => (vec![int()], result(Type::Unit)),
+        "__velo_io_write" => (vec![bytes()], result(Type::Unit)),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

@@ -13,8 +13,8 @@ use velo_rt_decimal::MAX_MANTISSA_U128;
 /// - `0x0020..0x00BF`: number/decimal ASCII formatting buffer (160 bytes)
 /// - `0x0100..0x031F`: 8 × 64-byte `BigU512` scratch registers (`S0..S7`)
 /// - `0x0320..0x03BF`: precomputed `POW10_U64` table (`10^0 ..= 10^18`, 19 × 8 bytes)
-const IO_IOVEC: i32 = 0x0000;
-const IO_NWRITTEN: i32 = 0x0008;
+pub(crate) const IO_IOVEC: i32 = 0x0000;
+pub(crate) const IO_NWRITTEN: i32 = 0x0008;
 pub(crate) const IO_NL_BYTE: i32 = 0x0010;
 pub(crate) const FMT_BUF: i32 = 0x0020;
 
@@ -127,6 +127,8 @@ pub struct RuntimeFuncs {
 
     // Modular M19 WASI OS I/O & CSPRNG helpers
     pub m19: crate::wasm_m19_runtime::M19RuntimeFuncs,
+    pub(crate) sys: crate::wasm_sys::SysFuncs,
+    pub find_byte: u32,
     // M20 Systems Arena & Cryptographic Constant-Time / Zeroize helpers
     pub m20: crate::wasm_m20_runtime::M20RuntimeFuncs,
 }
@@ -232,7 +234,10 @@ pub fn emit_runtime(
         str_to_lower: module.reserve_func(vec![ValType::I64], vec![ValType::I64]),
         str_split: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
         str_as_bytes: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
-        str_from_utf8: module.reserve_func(vec![ValType::I32], vec![ValType::I32]),
+        str_from_utf8: module.reserve_func(vec![ValType::I32, ValType::I32], vec![ValType::I32]),
+        find_byte: module
+            .reserve_func(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]),
+        sys: crate::wasm_sys::reserve(module, wasi_needs.sys),
         str_byte_at: module.reserve_func(vec![ValType::I64, ValType::I64], vec![ValType::I32]),
         dec_parse: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
         i64_parse: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
@@ -380,6 +385,8 @@ pub fn emit_runtime(
     crate::wasm_m14_runtime::emit_m14_runtime(module, &rt);
     crate::wasm_m17_runtime::emit_m17_runtime(module, &rt);
     crate::wasm_m19_runtime::emit_m19_runtime(module, &rt, data, wasi_needs);
+    crate::wasm_sys::emit(module, &rt, &rt.sys);
+    module.set_func_body(rt.find_byte, crate::wasm_sys::find_byte());
     crate::wasm_m20_runtime::emit_m20_runtime(module, &rt);
 
     rt
@@ -837,6 +844,39 @@ fn build_vec_helpers(m: &mut WasmModule, rt: &RuntimeFuncs) {
         b.local_get(0);
         b.i32_load(2, 12);
         b.local_set(esz);
+
+        // Nothing was allocated after the buffer: it only has to get longer.
+        b.local_get(0);
+        b.i32_load(2, 0);
+        b.local_get(0);
+        b.i32_load(2, 8);
+        b.local_get(esz);
+        b.i32_mul();
+        b.local_tee(new_data);
+        b.i32_add();
+        b.i32_const(7);
+        b.i32_add();
+        b.i32_const(-8);
+        b.i32_and();
+        b.global_get(rt.heap_global);
+        b.i32_eq();
+        b.if_(BlockType::Empty);
+        b.local_get(cap);
+        b.local_get(esz);
+        b.i32_mul();
+        b.local_get(new_data);
+        b.i32_const(7);
+        b.i32_add();
+        b.i32_const(-8);
+        b.i32_and();
+        b.i32_sub();
+        b.call(rt.alloc);
+        b.drop_();
+        b.local_get(0);
+        b.local_get(cap);
+        b.i32_store(2, 8);
+        b.return_();
+        b.end();
 
         b.local_get(cap);
         b.local_get(esz);

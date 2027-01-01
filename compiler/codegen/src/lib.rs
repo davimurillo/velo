@@ -15,6 +15,7 @@ mod wasm_copy;
 mod wasm_loop;
 mod wasm_region;
 mod wasm_runtime;
+mod wasm_sys;
 mod wasm_unbox;
 
 pub use bindings::{emit_c_header, emit_web_bindings};
@@ -23,7 +24,7 @@ pub use llvm::LlvmIrBackend;
 use std::collections::{HashMap, HashSet};
 use velo_diagnostics::Diagnostic;
 use velo_ir::{
-    CmpOp, ExternFuncId, FuncId, InstKind, IrFunction, IrModule, IrType, Terminator, ValueId,
+    CmpOp, ExternFuncId, FuncId, InstKind, IrFunction, IrModule, IrType, SysOp, Terminator, ValueId,
 };
 use velo_rt_abi::AbiStatus;
 use velo_span::Span;
@@ -1649,7 +1650,14 @@ fn emit_inst(
             b.local_set(dst);
         }
         InstKind::StrFromUtf8(bytes_v) => {
-            b.local_get(get(*bytes_v));
+            let v = get(*bytes_v);
+            b.local_get(v);
+            b.i32_load(2, 0);
+            b.local_get(v);
+            b.i32_load(2, 4);
+            b.call(rt.mem_clone);
+            b.local_get(v);
+            b.i32_load(2, 4);
             b.call(rt.str_from_utf8);
             b.local_set(dst);
         }
@@ -2682,6 +2690,16 @@ fn emit_inst(
             b.local_get(get(*v));
             b.call(rt.m19.eprint_str);
             b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::Sys { op, args } => {
+            args.iter().for_each(|a| b.local_get(get(*a)));
+            if *op != SysOp::StrBytes {
+                b.call(rt.sys[*op as usize].unwrap());
+            }
+            if inst.ty == IrType::Unit {
+                b.i32_const(0);
+            }
             b.local_set(dst);
         }
         InstKind::FsReadBytes(path) => {

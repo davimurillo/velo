@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use velo_diagnostics::Diagnostic;
 use velo_ir::{
-    CmpOp, FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, Terminator, ValueId,
+    CmpOp, FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, SysOp, Terminator, ValueId,
 };
 use velo_rt_abi::AbiStatus;
 
@@ -606,6 +606,20 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare ptr @velo_abi_v0_3_alloc(i64, i64)").unwrap();
     out.push_str(crate::llvm_region::DECLARATIONS);
     out.push_str(crate::llvm_region::BATCH_DECLARATIONS);
+    out.push_str(
+        "declare i32 @velo_abi_v0_10_str_adopt(ptr, ptr)
+declare i32 @velo_abi_v0_10_bytes_append(ptr, ptr, i64)
+declare ptr @velo_abi_v0_10_bytes_zero(i64)
+declare i32 @velo_abi_v0_10_bytes_clear(ptr)
+declare i64 @velo_abi_v0_10_bytes_find(ptr, i64, i8 zeroext, i64)
+declare i32 @velo_abi_v0_10_fs_open_read(ptr, i64, ptr)
+declare i32 @velo_abi_v0_10_fs_open_write(ptr, i64, i32, ptr)
+declare i32 @velo_abi_v0_10_fs_read(i64, ptr, i64, ptr)
+declare i32 @velo_abi_v0_10_fs_write(i64, ptr, i64)
+declare i32 @velo_abi_v0_10_fs_close(i64)
+declare i32 @velo_abi_v0_10_io_write(ptr, i64)
+",
+    );
     writeln!(out, "declare ptr @velo_abi_v0_3_vec_data_ptr(ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_3_slice_check_bounds(i64, i64, i64)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_slice_elem_ptr(ptr, i64, i64, i64)").unwrap();
@@ -1243,6 +1257,106 @@ fn llvm_enum_payload_words(module: &IrModule, eid: velo_ir::EnumId) -> usize {
     max_payload_bytes.div_ceil(8)
 }
 
+/// Moves the stack slots of temporaries to the start of the function. In a loop, each iteration
+/// would take more stack.
+fn hoist_allocas(out: &mut String, entry_end: usize) {
+    let is_slot = |l: &&str| l.starts_with("  %t") && l.contains(" = alloca ");
+    if !out[entry_end..].lines().any(|l| is_slot(&l)) {
+        return;
+    }
+    let body = out.split_off(entry_end);
+    for keep in [true, false] {
+        for l in body.lines().filter(|l| is_slot(l) == keep) {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+}
+
+/// Calls the runtime function of `op`: each argument as in C, then where to leave the result. It
+/// returns the status.
+fn emit_sys(
+    op: SysOp,
+    args: &[ValueId],
+    ty: &IrType,
+    dst: u32,
+    val_types: &HashMap<ValueId, IrType>,
+    out: &mut String,
+    next_tmp: &mut impl FnMut() -> u32,
+) {
+    let dst_ty = llvm_type(ty);
+    let name = match op {
+        // Both are a pointer and a length.
+        SysOp::StrBytes => {
+            let t = next_tmp();
+            writeln!(out, "  %t{t} = load {dst_ty}, ptr %val_{}", args[0].0).unwrap();
+            writeln!(out, "  store {dst_ty} %t{t}, ptr %val_{dst}").unwrap();
+            return;
+        }
+        SysOp::StrAdopt => "str_adopt",
+        SysOp::BytesAppend => "bytes_append",
+        SysOp::BytesZero => "bytes_zero",
+        SysOp::BytesClear => "bytes_clear",
+        SysOp::BytesFind => "bytes_find",
+        SysOp::FsOpenRead => "fs_open_read",
+        SysOp::FsOpenWrite => "fs_open_write",
+        SysOp::FsRead => "fs_read",
+        SysOp::FsWrite => "fs_write",
+        SysOp::FsClose => "fs_close",
+        SysOp::IoWrite => "io_write",
+    };
+    let mut passed = vec![];
+    for a in args {
+        let (v, t) = (next_tmp(), llvm_type(&val_types[a]));
+        writeln!(out, "  %t{v} = load {t}, ptr %val_{}", a.0).unwrap();
+        if matches!(val_types[a], IrType::String | IrType::Slice(_) | IrType::MutSlice(_)) {
+            let [p, n] = [(); 2].map(|()| next_tmp());
+            writeln!(out, "  %t{p} = extractvalue {t} %t{v}, 0").unwrap();
+            writeln!(out, "  %t{n} = extractvalue {t} %t{v}, 1").unwrap();
+            passed.push(format!("ptr %t{p}, i64 %t{n}"));
+        } else {
+            let ext = if val_types[a] == IrType::U8 { " zeroext" } else { "" };
+            passed.push(format!("{t}{ext} %t{v}"));
+        }
+    }
+    let payload = match ty {
+        IrType::Result(ok, _) if **ok != IrType::Unit => Some((next_tmp(), llvm_type(ok))),
+        _ => None,
+    };
+    if let Some((slot, t)) = &payload {
+        writeln!(out, "  %t{slot} = alloca {t}\n  store {t} zeroinitializer, ptr %t{slot}").unwrap();
+        passed.push(format!("ptr %t{slot}"));
+    }
+    let st = next_tmp();
+    let passed = passed.join(", ");
+    if !matches!(ty, IrType::Result(..) | IrType::Unit) {
+        writeln!(out, "  %t{st} = call {dst_ty} @velo_abi_v0_10_{name}({passed})").unwrap();
+        writeln!(out, "  store {dst_ty} %t{st}, ptr %val_{dst}").unwrap();
+        return;
+    }
+    writeln!(out, "  %t{st} = call i32 @velo_abi_v0_10_{name}({passed})").unwrap();
+    if *ty == IrType::Unit {
+        writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+        return;
+    }
+    let [failed, tag, r1, mut r] = [(); 4].map(|()| next_tmp());
+    writeln!(
+        out,
+        "  %t{failed} = icmp ne i32 %t{st}, 0
+  %t{tag} = zext i1 %t{failed} to i32
+  %t{r1} = insertvalue {dst_ty} zeroinitializer, i32 %t{tag}, 0
+  %t{r} = insertvalue {dst_ty} %t{r1}, i32 %t{st}, 1"
+    )
+    .unwrap();
+    if let Some((slot, t)) = payload {
+        let [v, full] = [(); 2].map(|()| next_tmp());
+        writeln!(out, "  %t{v} = load {t}, ptr %t{slot}").unwrap();
+        writeln!(out, "  %t{full} = insertvalue {dst_ty} %t{r}, {t} %t{v}, 2").unwrap();
+        r = full;
+    }
+    writeln!(out, "  store {dst_ty} %t{r}, ptr %val_{dst}").unwrap();
+}
+
 /// Size of the elements of a `Vec`, given by value or by reference.
 fn vec_elem_size(module: &IrModule, ty: &IrType) -> usize {
     match ty {
@@ -1341,6 +1455,7 @@ fn emit_function(
         writeln!(out, "  %deopt_at = alloca i32").unwrap();
     }
 
+    let entry_end = out.len();
     regions.emit_slots(func, out);
     writeln!(out, "  br label %bb0").unwrap();
 
@@ -3364,6 +3479,9 @@ fn emit_function(
                     writeln!(out, "  call void @velo_abi_v0_4_io_eprint_str(ptr %t{tp}, i64 %t{tl})").unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
+                InstKind::Sys { op, args } => {
+                    emit_sys(*op, args, &inst.ty, dst, &val_types, out, &mut next_tmp);
+                }
                 InstKind::FsReadBytes(path) => {
                     let ps = next_tmp();
                     let pp = next_tmp();
@@ -3644,11 +3762,12 @@ fn emit_function(
                     .unwrap();
                     writeln!(out, "  store ptr %t{np}, ptr %val_{dst}").unwrap();
                 }
+                // The pointer may be a device: every access happens, and in order (VELO-SPEC-050).
                 InstKind::PtrRead(ptr) => {
                     let pv = next_tmp();
                     let v = next_tmp();
                     writeln!(out, "  %t{pv} = load ptr, ptr %val_{}", ptr.0).unwrap();
-                    writeln!(out, "  %t{v} = load {dst_ty}, ptr %t{pv}").unwrap();
+                    writeln!(out, "  %t{v} = load volatile {dst_ty}, ptr %t{pv}").unwrap();
                     writeln!(out, "  store {dst_ty} %t{v}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::PtrWrite { ptr, value } => {
@@ -3657,7 +3776,7 @@ fn emit_function(
                     let v = next_tmp();
                     writeln!(out, "  %t{pv} = load ptr, ptr %val_{}", ptr.0).unwrap();
                     writeln!(out, "  %t{v} = load {vty}, ptr %val_{}", value.0).unwrap();
-                    writeln!(out, "  store {vty} %t{v}, ptr %t{pv}").unwrap();
+                    writeln!(out, "  store volatile {vty} %t{v}, ptr %t{pv}").unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::ArenaNew(cap) => {
@@ -3970,6 +4089,7 @@ fn emit_function(
     }
 
     writeln!(out, "}}").unwrap();
+    hoist_allocas(out, entry_end);
 }
 
 /// Largest `Decimal` mantissa magnitude (`10^38 - 1`).

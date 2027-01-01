@@ -410,7 +410,13 @@ impl Mover<'_> {
                 b.i64_shr_u();
                 b.i32_wrap_i64();
                 b.local_set(len);
-                self.in_region(b, p);
+                // It may start before the mark and reach the region: a buffer grows in place, and
+                // a text can keep the memory of one.
+                b.local_get(p);
+                b.local_get(len);
+                b.i32_add();
+                b.local_get(self.mark);
+                b.i32_gt_u();
                 b.if_(BlockType::Empty);
                 b.local_get(p);
                 b.local_get(len);
