@@ -8,7 +8,7 @@
 
 ---
 
-## `v0.9.0` (in development)
+## `v0.9.0`
 
 ### Unboxed `Decimal` in WASM (`VELO-SPEC-041`)
 - Intermediate `Decimal`s in WASM live in registers instead of memory: the 5-million ledger goes from `195 ms` to `23 ms`, and from `489 MB` to `9 MB`. Results never change: anything out of the fast range is re-executed by the exact engine.
@@ -43,7 +43,7 @@
 
 ### Fixed
 - Integer methods such as `wrapping_add` failed with `E0901` through a reference (`&Int64`).
-- **Wrong `Decimal` results in native `v0.8.0`:** adding or subtracting values whose scales differ by 20 digits or more could be silently wrong (`0.01 + 0.000000000000000000000000000002`), and a product with more than 38 decimals could return a wrong value such as `0` instead of an error. WASM was not affected.
+- **Wrong `Decimal` results in native `v0.8.0`:** adding or subtracting values whose scales differ by 20 digits or more could be silently wrong (`0.01 + 0.000000000000000000000000000002`), and a product with more than 38 decimals could return a wrong value such as `0` instead of an error. WASM was not affected. Rebuild programs created with `velo build --target native`.
 - `veloc` mixed up generic functions with the same name in different modules, and could silently call the wrong one. Each module now resolves its own first.
 - `DecimalError::<Variant>` compiled to status `0`; it now carries its real code (`InvalidFormat` is `5`). Unknown variants of `DecimalError` are rejected with `E0201`, and `veloc` also rejects unknown `RoundingMode` variants.
 - Long `Decimal` loops in WASM could exhaust memory and abort (for example, a 30-million-iteration ledger). They now run in constant memory while intermediates fit in `±(2^62 − 1)` units of their scale.

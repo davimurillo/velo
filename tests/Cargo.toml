@@ -188,6 +188,10 @@ path = "precision/wasm_unboxed_decimal_acceptance.rs"
 name = "v0_8_release_acceptance"
 path = "integration/v0_8_release_acceptance.rs"
 
+[[test]]
+name = "v0_9_release_acceptance"
+path = "integration/v0_9_release_acceptance.rs"
+
 [dependencies]
 velo-diagnostics = { path = "../compiler/diagnostics" }
 velo-driver = { path = "../compiler/driver" }

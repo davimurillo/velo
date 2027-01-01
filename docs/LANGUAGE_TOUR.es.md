@@ -2,7 +2,7 @@
   <img src="assets/velo-logo.jpg" alt="Logo del Lenguaje de Programación VELO" width="200" />
 </p>
 
-# Recorrido del Lenguaje VELO — Lenguaje Versátil de Ingeniería y Operaciones (`v0.8.0`)
+# Recorrido del Lenguaje VELO — Lenguaje Versátil de Ingeniería y Operaciones (`v0.9.0`)
 
 > 🌐 **Idioma / Language:** [English (`LANGUAGE_TOUR.md`)](LANGUAGE_TOUR.md) | **Español**
 

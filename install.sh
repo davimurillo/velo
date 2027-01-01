@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/davimurillo/velo/main/install.sh | sh
 #
 # Environment:
-#   VELO_VERSION   version to install, e.g. 0.8.0 (default: latest release)
+#   VELO_VERSION   version to install, e.g. 0.9.0 (default: latest release)
 #   VELO_HOME      installation directory (default: ~/.velo)
 #   VELO_BASE_URL  directory URL that holds the archives and SHA256SUMS (mirrors, tests)
 #

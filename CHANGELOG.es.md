@@ -8,7 +8,7 @@
 
 ---
 
-## `v0.9.0` (en desarrollo)
+## `v0.9.0`
 
 ### `Decimal` Desempaquetado en WASM (`VELO-SPEC-041`)
 - Los `Decimal` intermedios en WASM viven en registros y no en memoria: la contabilidad de 5 millones pasa de `195 ms` a `23 ms`, y de `489 MB` a `9 MB`. Los resultados nunca cambian: lo que sale del rango rápido lo vuelve a ejecutar el motor exacto.
@@ -43,7 +43,7 @@
 
 ### Corregido
 - Los métodos de enteros como `wrapping_add` fallaban con `E0901` a través de una referencia (`&Int64`).
-- **Resultados `Decimal` erróneos en nativo `v0.8.0`:** sumar o restar valores cuyas escalas difieren en 20 dígitos o más podía fallar sin aviso (`0.01 + 0.000000000000000000000000000002`), y un producto con más de 38 decimales podía devolver un valor erróneo como `0` en lugar de un error. WASM no estaba afectado.
+- **Resultados `Decimal` erróneos en nativo `v0.8.0`:** sumar o restar valores cuyas escalas difieren en 20 dígitos o más podía fallar sin aviso (`0.01 + 0.000000000000000000000000000002`), y un producto con más de 38 decimales podía devolver un valor erróneo como `0` en lugar de un error. WASM no estaba afectado. Vuelve a compilar los programas creados con `velo build --target native`.
 - `veloc` confundía funciones genéricas con el mismo nombre en módulos distintos y podía llamar a la equivocada sin avisar. Ahora cada módulo resuelve primero la suya.
 - `DecimalError::<Variante>` se compilaba con el código `0`; ahora lleva su código real (`InvalidFormat` es `5`). Las variantes desconocidas de `DecimalError` se rechazan con `E0201`, y `veloc` rechaza también las de `RoundingMode`.
 - Los bucles `Decimal` largos en WASM podían agotar la memoria y abortar (por ejemplo, una contabilidad de 30 millones de iteraciones). Ahora usan memoria constante mientras los intermedios quepan en `±(2^62 − 1)` unidades de su escala.
