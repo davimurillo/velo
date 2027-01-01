@@ -16,9 +16,10 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use velo_ir::{FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, SysOp, ValueId};
 
+// `readnone` and not `memory(none)`: clang 15, the oldest supported, only knows the first.
 pub(crate) const DECLARATIONS: &str = "\
 @velo_region_main = external global { ptr, ptr, ptr }
-declare ptr @velo_abi_v0_10_region() nounwind willreturn memory(none)
+declare ptr @velo_abi_v0_10_region() nounwind willreturn readnone
 declare void @velo_abi_v0_10_region_init()
 declare ptr @velo_abi_v0_10_region_clone(ptr, i64, i64, i64)
 declare void @velo_abi_v0_10_region_slide(ptr, ptr)
