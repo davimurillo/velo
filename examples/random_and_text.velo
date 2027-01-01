@@ -1,0 +1,26 @@
+// Random numbers, math and text: run with `velo run --allow-random examples/random_and_text.velo`
+
+import std::math { average, pow_rounded, sqrt }
+import std::random { Random, choice, random_int, shuffle }
+import std::text { format_number, format_thousands, pad_left }
+
+fn main() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
+    // Different on every run
+    let die = random_int(1, 6)?
+    print("You rolled a " + die.to_string())
+
+    // Same seed, same sequence: useful for tests and simulations
+    let mut rng = Random::from_seed(2026u64)
+    let mut names = ["Ana", "Luis", "Marta", "Pedro"]
+    shuffle(&mut rng, &mut names)
+    print("First turn: " + names[0])
+    print("Winner: " + choice(&mut rng, names.as_slice()).unwrap())
+    print("Price: " + rng.decimal(10.00, 20.00, 2).unwrap().to_string())
+
+    print("Square root of 2: " + sqrt(2.0, 10, RoundingMode::HALF_EVEN).unwrap().to_string())
+    print("1000 at 0.5% for 12 months: " + (1000.00 * pow_rounded(1.005, 12, 10, RoundingMode::HALF_EVEN).unwrap()).round(2, RoundingMode::HALF_EVEN).unwrap().to_string())
+    print("Average: " + average([7.5, 9.0, 8.25].as_slice(), 2, RoundingMode::HALF_EVEN).unwrap().to_string())
+    print("Invoice " + pad_left(42.to_string(), 6, "0") + ": " + format_thousands(1234567.50))
+    print("In Spanish: " + format_number(1234567.50, ".", ","))
+    return Ok(())
+}

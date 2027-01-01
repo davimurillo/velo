@@ -1,0 +1,6 @@
+import std::time { today }
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    print(today()?.to_string())
+    return Ok(())
+}

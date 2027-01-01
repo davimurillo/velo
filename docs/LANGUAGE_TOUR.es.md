@@ -101,11 +101,12 @@ impl PaymentStatus {
 - Importaciones selectivas, calificadas y con alias:
 
 ```velo
-import std::math { abs_dec, clamp_dec }
+import std::math { abs, clamp }
 import std::finance as fin
 import billing::pricing { gross_usd }
 ```
 
+- `n.to_string()` convierte enteros, `Decimal` y `Bool` en texto. `std::math` y `std::random` cubren raíces, potencias, medias, trigonometría ([`examples/trigonometry.velo`](../examples/trigonometry.velo)), dados y barajado (`VELO-SPEC-043`, [`examples/random_and_text.velo`](../examples/random_and_text.velo)).
 - Toda declaración sin `pub` es estrictamente privada (`E0206`). Los ciclos de importación se rechazan con `E0205`.
 
 ---
@@ -224,7 +225,7 @@ assert(total == 295.0000)
 ## 9. `HashMap<K, V>` Determinista, Primitivas de `String`, Parsing Seguro y `std::text` (`VELO-SPEC-017`)
 
 - **`HashMap<K, V>` determinista en orden de inserción:** Utiliza hash FNV-1a de 64 bits idéntico en WASM y LLVM Nativo sobre claves `String`, `Int64`, `Bool` y `Decimal` canónico (`1.0 == 1.00`), rechazando estáticamente claves no soportadas como `Float64` (`E0313`). `.keys()` y `.values()` preservan siempre el orden exacto de inserción tras rehashes.
-- **Parsing explícito seguro y `std::text`:** `Decimal::parse(s)` e `Int64::parse(s)` retornan `Result<T, Error>` (`AbiStatus::InvalidFormat` / `Overflow`) sin conversiones silenciosas; `std::text` provee utilidades en VELO puro (`parse_decimal`, `parse_i64`, `normalize_code`, `join`, `split_csv_line`, `parse_decimal_csv`) sobre `.trim()`, `.to_upper()`, `.to_lower()`, `.starts_with()`, `.ends_with()` y `.split()`.
+- **Parsing explícito seguro y `std::text`:** `Decimal::parse(s)` e `Int64::parse(s)` retornan `Result<T, Error>` (`AbiStatus::InvalidFormat` / `Overflow`) sin conversiones silenciosas; `std::text` provee utilidades en VELO puro (`parse_decimal`, `parse_i64`, `normalize_code`, `join`, `split_csv_line`, `parse_decimal_csv`, `replace`, `index_of`, `substring`, `pad_left`, `format_thousands`…) sobre `.trim()`, `.to_upper()`, `.to_lower()`, `.starts_with()`, `.ends_with()` y `.split()`.
 
 ```velo
 import std::text { parse_decimal, normalize_code, join }
@@ -311,7 +312,8 @@ assert(!tags.insert("core"))
 ## 13. E/S Real OS/WASI y Entropía Criptográfica (`VELO-SPEC-022`)
 
 - **Módulos estándar:** `std::fs` (`read_bytes`, `read_to_string`, `write_bytes`, `write_string`, `exists`), `std::io` (`eprint`, `read_line`), `std::env` (`args`, `var`), `std::process` (`exit`) y `std::crypto` (`random_bytes`).
-- **Doble barrera *Default Deny*:** Cada operación exige efectos declarados en compilación (`fs.read`, `fs.write`, `io.stderr`, `io.stdin`, `env.read`, `process.exit`, `crypto.random` → `E0501`) Y capacidades explícitas en `velo run` (`--allow-fs <dir>`, `--allow-env`, `--env K=V`, `--allow-random`, `-- <args>`), retornando `AbiStatus::PermissionDenied (14)` en caso contrario tanto en WASM/WASI como en LLVM Nativo.
+- **Doble barrera *Default Deny*:** Cada operación exige efectos declarados en compilación (`fs.read`, `fs.write`, `io.stderr`, `io.stdin`, `env.read`, `process.exit`, `crypto.random`, `clock.read` → `E0501`) Y capacidades explícitas en `velo run` (`--allow-fs <dir>`, `--allow-env`, `--env K=V`, `--allow-random`, `--allow-clock`, `-- <args>`), retornando `AbiStatus::PermissionDenied (14)` en caso contrario tanto en WASM/WASI como en LLVM Nativo.
+- **Fechas (`std::time`):** `Date` resuelve años bisiestos, finales de mes y vencimientos sin ningún permiso. `now()` y `today()` leen el reloj (UTC) y exigen `clock.read` y `--allow-clock` (`VELO-SPEC-044`, [`examples/due_dates.velo`](../examples/due_dates.velo)).
 
 ```velo
 import std::fs { write_string, read_to_string }

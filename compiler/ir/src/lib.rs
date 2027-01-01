@@ -6,7 +6,7 @@ use std::fmt;
 use velo_ast as ast;
 use velo_resolve::{Resolution, SymbolId};
 use velo_rt_abi::AbiStatus;
-use velo_rt_decimal::{Decimal, RoundingMode};
+use velo_rt_decimal::{Decimal, DecimalError, RoundingMode};
 use velo_semantic::CheckedProgram;
 use velo_span::Span;
 use velo_types::{IntType, MethodReceiver, Type};
@@ -681,6 +681,8 @@ pub enum InstKind {
     StrLen(ValueId),
     StrContains(ValueId, ValueId),
     StrTrim(ValueId),
+    /// `.to_string()` of an integer, `Bool` or `Decimal`: the text `print` writes.
+    ToStr(ValueId),
     StrStartsWith(ValueId, ValueId),
     StrEndsWith(ValueId, ValueId),
     StrToUpper(ValueId),
@@ -876,6 +878,8 @@ pub enum InstKind {
     EnvVar(ValueId),
     ProcessExit(ValueId),
     CryptoRandomBytes(ValueId),
+    /// Milliseconds since 1970-01-01T00:00Z from the system clock: `Result<Int64, Error>`.
+    ClockNowMs,
     UnsafeEffectBarrier,
     PtrNull,
     PtrOf(ValueId),
@@ -946,6 +950,7 @@ impl InstKind {
             | Self::MakeNone
             | Self::IoReadLineBytes
             | Self::EnvArgs
+            | Self::ClockNowMs
             | Self::UnsafeEffectBarrier
             | Self::PtrNull => {}
             Self::LocalSet(_, a)
@@ -958,6 +963,7 @@ impl InstKind {
             | Self::BoolNot(a)
             | Self::StrLen(a)
             | Self::StrTrim(a)
+            | Self::ToStr(a)
             | Self::StrToUpper(a)
             | Self::StrToLower(a)
             | Self::StrAsBytes(a)
@@ -2059,6 +2065,16 @@ impl<'a> FnLowerer<'a> {
                         expr.span,
                     );
                 }
+                if segments.len() == 2
+                    && segments[0].name == "DecimalError"
+                    && let Some(e) = DecimalError::from_name(&segments[1].name)
+                {
+                    return self.emit(
+                        IrType::DecimalError,
+                        InstKind::ConstError(e.to_abi_status() as i32),
+                        expr.span,
+                    );
+                }
                 if let Some((ename, v_idx)) = self.checked.resolved_enum_variants.get(&expr.id) {
                     let enum_id = self.enum_ids[ename];
                     return self.emit(
@@ -2428,6 +2444,9 @@ impl<'a> FnLowerer<'a> {
                                     InstKind::ProcessExit(arg_vals[0]),
                                     expr.span,
                                 );
+                            }
+                            "__velo_clock_now_ms" => {
+                                return self.emit(ir_ty, InstKind::ClockNowMs, expr.span);
                             }
                             "__velo_crypto_random_bytes" => {
                                 return self.emit(
@@ -2819,6 +2838,15 @@ impl<'a> FnLowerer<'a> {
                     Some(Type::Ref { inner, .. }) => Some(inner.as_ref().clone()),
                     other => other.clone(),
                 };
+                if method.name == "to_string"
+                    && matches!(deref_velo_ty, Some(Type::Int(_) | Type::Bool | Type::Decimal))
+                {
+                    let mut v = self.lower_expr(receiver);
+                    if let IrType::Ref { inner, .. } = self.expr_ir_type(receiver.id) {
+                        v = self.emit(*inner, InstKind::Deref(v), receiver.span);
+                    }
+                    return self.emit(IrType::String, InstKind::ToStr(v), expr.span);
+                }
                 match deref_velo_ty {
                     Some(Type::Vec(_)) | Some(Type::Slice(_)) | Some(Type::MutSlice(_)) => {
                         let is_immut_slice = matches!(deref_velo_ty, Some(Type::Slice(_)));
@@ -3816,7 +3844,10 @@ impl<'a> FnLowerer<'a> {
                         };
                     }
                     Some(Type::Int(src_it)) => {
-                        let recv_v = self.lower_expr(receiver);
+                        let mut recv_v = self.lower_expr(receiver);
+                        if let IrType::Ref { inner, .. } = self.expr_ir_type(receiver.id) {
+                            recv_v = self.emit(*inner, InstKind::Deref(recv_v), receiver.span);
+                        }
                         let src_ty = IrType::from_int_type(src_it);
                         let arg_vals: Vec<ValueId> =
                             args.iter().map(|a| self.lower_expr(a)).collect();
@@ -6119,6 +6150,16 @@ fn verify_inst(
                         });
                     }
                 }
+            }
+        }
+        InstKind::ToStr(v) => {
+            if let Some(t) = require_val(func, *v, val_types, errors)
+                && !(t.is_int() || matches!(t, IrType::Bool | IrType::Decimal))
+            {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("to_str expected an integer, `bool` or `decimal`, found `{t}`"),
+                });
             }
         }
         InstKind::StrLen(s)

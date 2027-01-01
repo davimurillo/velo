@@ -97,6 +97,7 @@ import ir {
     IR_OP_STR_STARTS_WITH,
     IR_OP_STR_ENDS_WITH,
     IR_OP_STR_TRIM,
+    IR_OP_TO_STR,
     IR_OP_STR_TO_UPPER,
     IR_OP_STR_TO_LOWER,
     IR_OP_STR_SPLIT,
@@ -160,6 +161,7 @@ import ir {
     IR_OP_ENV_VAR,
     IR_OP_PROC_EXIT,
     IR_OP_CRYPTO_RANDOM,
+    IR_OP_CLOCK_NOW,
     IR_OP_CRYPTO_ZEROIZE,
     IR_OP_CRYPTO_CT_EQ,
     IR_OP_CRYPTO_CT_SELECT,
@@ -289,6 +291,11 @@ struct RtFuncs {
     pub write_fd: Int64,
     pub trap: Int64,
     pub print_str: Int64,
+    pub fmt_i64: Int64,
+    pub fmt_u64: Int64,
+    pub fmt_dec: Int64,
+    pub fmt_to_str: Int64,
+    pub bool_to_str: Int64,
     pub print_i64: Int64,
     pub print_u64: Int64,
     pub print_bool: Int64,
@@ -758,27 +765,84 @@ fn build_print_str(m: &mut WasmModuleBuilder, rt: &RtFuncs) -> Unit {
 }
 
 fn build_print_bool(m: &mut WasmModuleBuilder, rt: &RtFuncs, pool: &StaticPool) -> Unit {
+    let mut t = WasmFuncBody::new()
+    let out = 1 + t.add_local(VAL_I64)
+    t.i64_const(pool.false_ptr + pool.false_len * 4294967296)
+    t.local_set(out)
+    t.local_get(0)
+    t.if_(BLOCK_EMPTY)
+    t.i64_const(pool.true_ptr + pool.true_len * 4294967296)
+    t.local_set(out)
+    t.end()
+    t.local_get(out)
+    m.set_func_body(rt.bool_to_str, t)
+
     let mut b = WasmFuncBody::new()
     b.local_get(0)
-    b.if_(BLOCK_EMPTY)
-    b.i32_const(1)
-    b.i32_const(pool.true_ptr)
-    b.i32_const(pool.true_len)
-    b.call(rt.write_fd)
-    b.else_()
-    b.i32_const(1)
-    b.i32_const(pool.false_ptr)
-    b.i32_const(pool.false_len)
-    b.call(rt.write_fd)
-    b.end()
-    b.i32_const(1)
-    b.i32_const(IO_NL_BYTE)
-    b.i32_const(1)
-    b.call(rt.write_fd)
+    b.call(rt.bool_to_str)
+    b.call(rt.print_str)
     m.set_func_body(rt.print_bool, b)
 }
 
-fn build_print_int_impl(m: &mut WasmModuleBuilder, rt: &RtFuncs, fn_idx: Int64, is_signed: Bool) -> Unit {
+/// Pushes the text at `pos..end` as `ptr | len << 32`.
+fn pack_text(b: &mut WasmFuncBody, pos: Int64, end: Int64) -> Unit {
+    b.local_get(pos)
+    b.i64_extend_i32_u()
+    b.i32_const(end)
+    b.local_get(pos)
+    b.i32_sub()
+    b.i64_extend_i32_u()
+    b.i64_const(32)
+    b.i64_shl()
+    b.i64_or()
+}
+
+fn build_print_fmt(m: &mut WasmModuleBuilder, rt: &RtFuncs, print_idx: Int64, fmt_idx: Int64) -> Unit {
+    let mut b = WasmFuncBody::new()
+    let text = 1 + b.add_local(VAL_I64)
+    b.local_get(0)
+    b.call(fmt_idx)
+    b.local_set(text)
+    b.i32_const(1)
+    b.local_get(text)
+    b.i32_wrap_i64()
+    b.local_get(text)
+    b.i64_const(32)
+    b.i64_shr_u()
+    b.i32_wrap_i64()
+    b.call(rt.write_fd)
+    m.set_func_body(print_idx, b)
+}
+
+/// Copies the text of a `fmt_*` function to the heap without its final newline.
+fn build_fmt_to_str(m: &mut WasmModuleBuilder, rt: &RtFuncs) -> Unit {
+    let mut b = WasmFuncBody::new()
+    let len = 1 + b.add_local(VAL_I32)
+    let ptr = 1 + b.add_local(VAL_I32)
+    b.local_get(0)
+    b.i64_const(32)
+    b.i64_shr_u()
+    b.i32_wrap_i64()
+    b.i32_const(1)
+    b.i32_sub()
+    b.local_tee(len)
+    b.call(rt.alloc)
+    b.local_tee(ptr)
+    b.local_get(0)
+    b.i32_wrap_i64()
+    b.local_get(len)
+    b.call(rt.mem_copy)
+    b.local_get(ptr)
+    b.i64_extend_i32_u()
+    b.local_get(len)
+    b.i64_extend_i32_u()
+    b.i64_const(32)
+    b.i64_shl()
+    b.i64_or()
+    m.set_func_body(rt.fmt_to_str, b)
+}
+
+fn build_fmt_int(m: &mut WasmModuleBuilder, rt: &RtFuncs, fn_idx: Int64, is_signed: Bool) -> Unit {
     let mut b = WasmFuncBody::new()
     let pos = 1 + b.add_local(VAL_I32)
     let neg = 1 + b.add_local(VAL_I32)
@@ -859,16 +923,11 @@ fn build_print_int_impl(m: &mut WasmModuleBuilder, rt: &RtFuncs, fn_idx: Int64, 
     b.i32_store8(0, 0)
     b.end()
 
-    b.i32_const(1)
-    b.local_get(pos)
-    b.i32_const(FMT_BUF + 64)
-    b.local_get(pos)
-    b.i32_sub()
-    b.call(rt.write_fd)
+    pack_text(&mut b, pos, FMT_BUF + 64)
     m.set_func_body(fn_idx, b)
 }
 
-fn build_print_dec(m: &mut WasmModuleBuilder, rt: &RtFuncs) -> Unit {
+fn build_fmt_dec(m: &mut WasmModuleBuilder, rt: &RtFuncs) -> Unit {
     let mut b = WasmFuncBody::new()
     let pos = 1 + b.add_local(VAL_I32)
     let scale = 1 + b.add_local(VAL_I32)
@@ -964,13 +1023,8 @@ fn build_print_dec(m: &mut WasmModuleBuilder, rt: &RtFuncs) -> Unit {
     b.i32_store8(0, 0)
     b.end()
 
-    b.i32_const(1)
-    b.local_get(pos)
-    b.i32_const(FMT_BUF + 96)
-    b.local_get(pos)
-    b.i32_sub()
-    b.call(rt.write_fd)
-    m.set_func_body(rt.print_dec, b)
+    pack_text(&mut b, pos, FMT_BUF + 96)
+    m.set_func_body(rt.fmt_dec, b)
 }
 
 fn build_big_primitives(m: &mut WasmModuleBuilder, rt: &RtFuncs) -> Unit {
@@ -2417,6 +2471,7 @@ fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
     let mut need_env_var = false
     let mut need_eprint = false
     let mut need_random = false
+    let mut need_clock = false
     let n = ir.inst_ops.len()
     let mut i = 0
     while i < n {
@@ -2427,6 +2482,7 @@ fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
         else if op == IR_OP_ENV_ARGS { need_env_args = true }
         else if op == IR_OP_ENV_VAR { need_env_var = true }
         else if op == IR_OP_CRYPTO_RANDOM { need_random = true }
+        else if op == IR_OP_CLOCK_NOW { need_clock = true }
         i = i + 1
     }
     return WasiNeeds {
@@ -2436,6 +2492,7 @@ fn scan_wasi_needs(ir: &IrModule) -> WasiNeeds {
         need_env_var: need_env_var,
         need_eprint: need_eprint,
         need_random: need_random,
+        need_clock: need_clock,
     }
 }
 
@@ -3186,6 +3243,11 @@ dst: Int64,
     let rhs = ir.inst_rhs[ii]
     let extra = ir.inst_extra[ii]
 
+    if op == IR_OP_CLOCK_NOW {
+        b.call(wasi.clock_now_ms)
+        b.local_set(dst)
+        return true
+    }
     if op == IR_OP_CRYPTO_RANDOM {
         b.local_get(val_slots[lhs])
         b.call(wasi.crypto_random_bytes)
@@ -3817,6 +3879,29 @@ loc_base: Int64,
         return
     }
 
+    if op == IR_OP_TO_STR {
+        let sty = ir.inst_tys[lhs]
+        b.local_get(val_slots[lhs])
+        if sty == IR_TY_BOOL {
+            b.call(rt.bool_to_str)
+        } else {
+            if sty == IR_TY_DEC {
+                b.call(rt.fmt_dec)
+            } else if sty == IR_TY_U64 {
+                b.call(rt.fmt_u64)
+            } else if sty == IR_TY_U8 || sty == IR_TY_U16 || sty == IR_TY_U32 {
+                b.i64_extend_i32_u()
+                b.call(rt.fmt_u64)
+            } else {
+                if sty != IR_TY_I64 { b.i64_extend_i32_s() }
+                b.call(rt.fmt_i64)
+            }
+            b.call(rt.fmt_to_str)
+        }
+        b.local_set(dst)
+        return
+    }
+
     if op == IR_OP_PRINT {
         let pty = ir.inst_tys[lhs]
         b.local_get(val_slots[lhs])
@@ -4017,6 +4102,7 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     let sb_k = intern_static_bytes(&mut m, &mut pool, "__VELO_SANDBOX".as_bytes().as_slice())
     let ae_k = intern_static_bytes(&mut m, &mut pool, "__VELO_ALLOW_ENV".as_bytes().as_slice())
     let ar_k = intern_static_bytes(&mut m, &mut pool, "__VELO_ALLOW_RANDOM".as_bytes().as_slice())
+    let ac_k = intern_static_bytes(&mut m, &mut pool, "__VELO_ALLOW_CLOCK".as_bytes().as_slice())
     let vp_k = intern_static_bytes(&mut m, &mut pool, "__VELO".as_bytes().as_slice())
     let ff_s = intern_static_bytes(&mut m, &mut pool, "fail_fast".as_bytes().as_slice())
     let ca_s = intern_static_bytes(&mut m, &mut pool, "collect_all".as_bytes().as_slice())
@@ -4035,7 +4121,7 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     let pe_r = Vec::<Int64>::new()
     let fd_write_idx = m.add_import_func("wasi_snapshot_preview1", "fd_write", fw_p.as_slice(), fw_r.as_slice())
     let proc_exit_idx = m.add_import_func("wasi_snapshot_preview1", "proc_exit", pe_p.as_slice(), pe_r.as_slice())
-    let mut wasi = init_wasi_rt(&mut m, &needs, sb_k.0, sb_k.1, ae_k.0, ae_k.1, ar_k.0, ar_k.1, vp_k.0, vp_k.1)
+    let mut wasi = init_wasi_rt(&mut m, &needs, sb_k.0, sb_k.1, ae_k.0, ae_k.1, ar_k.0, ar_k.1, ac_k.0, ac_k.1, vp_k.0, vp_k.1)
     let nf = ir.fn_names.len()
     let mut import_wasm_idx = Vec::<Int64>::new()
     let mut fi = 0
@@ -4072,6 +4158,11 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
         write_fd: res_fn(&mut m, [VAL_I32, VAL_I32, VAL_I32], Vec::<Int64>::new()),
         trap: res_fn(&mut m, [VAL_I32], Vec::<Int64>::new()),
         print_str: res_fn(&mut m, [VAL_I64], Vec::<Int64>::new()),
+        fmt_i64: res_fn(&mut m, [VAL_I64], [VAL_I64]),
+        fmt_u64: res_fn(&mut m, [VAL_I64], [VAL_I64]),
+        fmt_dec: res_fn(&mut m, [VAL_I32], [VAL_I64]),
+        fmt_to_str: res_fn(&mut m, [VAL_I64], [VAL_I64]),
+        bool_to_str: res_fn(&mut m, [VAL_I32], [VAL_I64]),
         print_i64: res_fn(&mut m, [VAL_I64], Vec::<Int64>::new()),
         print_u64: res_fn(&mut m, [VAL_I64], Vec::<Int64>::new()),
         print_bool: res_fn(&mut m, [VAL_I32], Vec::<Int64>::new()),
@@ -4115,9 +4206,13 @@ pub fn compile_ir_to_wasm(ir: &IrModule) -> Bytes {
     build_trap(&mut m, &rt, &pool)
     build_print_str(&mut m, &rt)
     build_print_bool(&mut m, &rt, &pool)
-    build_print_int_impl(&mut m, &rt, rt.print_i64, true)
-    build_print_int_impl(&mut m, &rt, rt.print_u64, false)
-    build_print_dec(&mut m, &rt)
+    build_fmt_int(&mut m, &rt, rt.fmt_i64, true)
+    build_fmt_int(&mut m, &rt, rt.fmt_u64, false)
+    build_print_fmt(&mut m, &rt, rt.print_i64, rt.fmt_i64)
+    build_print_fmt(&mut m, &rt, rt.print_u64, rt.fmt_u64)
+    build_print_fmt(&mut m, &rt, rt.print_dec, rt.fmt_dec)
+    build_fmt_to_str(&mut m, &rt)
+    build_fmt_dec(&mut m, &rt)
     build_big_primitives(&mut m, &rt)
     build_dec_primitives(&mut m, &rt)
     build_res_primitives(&mut m, &rt)

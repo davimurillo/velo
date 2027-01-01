@@ -14,7 +14,38 @@
 - Los `Decimal` intermedios en WASM viven en registros y no en memoria: la contabilidad de 5 millones pasa de `195 ms` a `23 ms`, y de `489 MB` a `9 MB`. Los resultados nunca cambian: lo que sale del rango rápido lo vuelve a ejecutar el motor exacto.
 - Las constantes `Decimal` son datos estáticos y ya no reservan memoria.
 
+### Memoria Liberada al Volver de Cada Llamada en WASM (`VELO-SPEC-042`)
+- Una función sin parámetros `&mut` libera al terminar lo que reservó, salvo su resultado. 30 millones de llamadas con `Decimal` agotaban la memoria; ahora usan `18 MB`.
+
+### Cuotas Exactas y `std::finance` más Seguro
+- Nueva `split_exact(total, count, scale)`: cuotas que siempre suman el total (`100.00` en 3 es `33.34, 33.33, 33.33`). `split_installment` devuelve una sola cuota redondeada, y 3 × `33.33` pierde un centavo.
+- Nuevas `compute_tax_scaled` y `apply_discount_scaled`, que permiten elegir los decimales (0 para JPY, 3 para KWD).
+- **Cambio de comportamiento:** `compute_tax` y `apply_discount` redondean primero `amount` a la escala, así que `net + tax == gross` sin decimales de más. Los impuestos negativos, los descuentos fuera de `0..=1` y las cuotas negativas devuelven ahora `Err`.
+
+### `std::math` Genérico y CSV con Comillas
+- `abs`, `min`, `max` y `clamp` sirven para cualquier tipo numérico. `abs_i64`, `min_dec` y los demás nombres con tipo siguen funcionando.
+- `split_csv_line` y `parse_decimal_csv` entienden comillas: `a,"b,c",d` tiene 3 campos, no 4.
+
+### Números a Texto, Más Matemáticas y `std::random` (`VELO-SPEC-043`)
+- `n.to_string()` para enteros, `Decimal` y `Bool`, con el mismo texto que `print`.
+- `std::math`: `sqrt`, `pow`, `pow_rounded`, `pow_i64`, `floor`, `ceil`, `trunc`, `sign`, `gcd`, `lcm`, `sum` y `average`.
+- Trigonometría sin coma flotante: `PI`, `sin`, `cos`, `tan`, `deg` y `rad`, con hasta 20 decimales.
+- Nuevo `std::random`: `random_int(1, 6)`, `shuffle`, `choice` y un generador `Random` repetible con semilla. No está pensado para secretos.
+- `T` se infiere en los parámetros `&[T]`; y en los campos de tupla como `abs(pair.1)`; ya no hace falta `f::<Int64>(...)`.
+
+### Más Funciones de Texto en `std::text`
+- `replace`, `index_of`, `substring`, `repeat`, `pad_left`, `pad_right` y `char_count`, seguras con tildes y emojis.
+- `format_thousands(1234.50)` da `1,234.50`, y `format_number(x, ".", ",")` da `1.234,50`.
+
+### Fechas y Hora: `std::time` (`VELO-SPEC-044`)
+- `Date` valida fechas y calcula vencimientos, días entre fechas y días de la semana. El 31 de enero más un mes es el último día de febrero.
+- `now()` y `today()` dan la hora UTC actual. Exigen el nuevo efecto `clock.read` y `--allow-clock`.
+
 ### Corregido
+- Los métodos de enteros como `wrapping_add` fallaban con `E0901` a través de una referencia (`&Int64`).
+- **Resultados `Decimal` erróneos en nativo `v0.8.0`:** sumar o restar valores cuyas escalas difieren en 20 dígitos o más podía fallar sin aviso (`0.01 + 0.000000000000000000000000000002`), y un producto con más de 38 decimales podía devolver un valor erróneo como `0` en lugar de un error. WASM no estaba afectado.
+- `veloc` confundía funciones genéricas con el mismo nombre en módulos distintos y podía llamar a la equivocada sin avisar. Ahora cada módulo resuelve primero la suya.
+- `DecimalError::<Variante>` se compilaba con el código `0`; ahora lleva su código real (`InvalidFormat` es `5`). Las variantes desconocidas de `DecimalError` se rechazan con `E0201`, y `veloc` rechaza también las de `RoundingMode`.
 - Los bucles `Decimal` largos en WASM podían agotar la memoria y abortar (por ejemplo, una contabilidad de 30 millones de iteraciones). Ahora usan memoria constante mientras los intermedios quepan en `±(2^62 − 1)` unidades de su escala.
 
 ## `v0.8.0`

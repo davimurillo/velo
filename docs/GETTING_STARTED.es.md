@@ -87,7 +87,7 @@ fx_kit = { path = "../fx_kit" }
 ```
 
 ```velo
-import std::math { abs_dec, clamp_dec }
+import std::math { abs, clamp }
 import std::finance as fin
 import fx_kit { usd_to_pen }
 ```

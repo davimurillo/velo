@@ -79,6 +79,13 @@ pub struct RuntimeFuncs {
     pub write_fd: u32,
     pub trap: u32,
     pub print_str: u32,
+    /// `fmt_*(v) -> ptr | len << 32`: text of `v` plus `\n`, in the shared `FMT_BUF`.
+    pub fmt_i64: u32,
+    pub fmt_u64: u32,
+    pub fmt_dec: u32,
+    /// Copies the text of `fmt_*` to the heap without its `\n`.
+    pub fmt_to_str: u32,
+    pub bool_to_str: u32,
     pub print_i64: u32,
     pub print_u64: u32,
     pub print_bool: u32,
@@ -111,6 +118,7 @@ pub struct RuntimeFuncs {
     pub dec_round: u32,
     pub dec_box: u32,
     pub dec_align: u32,
+    pub region_reset: u32,
 
     // Result<T, E> helpers (16-byte struct: tag:i32, err:i32, payload:i64)
     pub res_ok: u32,
@@ -132,6 +140,7 @@ pub struct StaticData {
     pub sandbox_key: (i32, i32),
     pub allow_env_key: (i32, i32),
     pub allow_random_key: (i32, i32),
+    pub allow_clock_key: (i32, i32),
     pub mock_random_seed_key: (i32, i32),
     pub velo_prefix: (i32, i32),
 }
@@ -158,6 +167,7 @@ impl StaticData {
             sandbox_key: (0, 0),
             allow_env_key: (0, 0),
             allow_random_key: (0, 0),
+            allow_clock_key: (0, 0),
             mock_random_seed_key: (0, 0),
             velo_prefix: (0, 0),
         };
@@ -167,6 +177,7 @@ impl StaticData {
         s.sandbox_key = s.intern(module, b"__VELO_SANDBOX");
         s.allow_env_key = s.intern(module, b"__VELO_ALLOW_ENV");
         s.allow_random_key = s.intern(module, b"__VELO_ALLOW_RANDOM");
+        s.allow_clock_key = s.intern(module, b"__VELO_ALLOW_CLOCK");
         s.mock_random_seed_key = s.intern(module, b"__VELO_MOCK_RANDOM_SEED");
         s.velo_prefix = s.intern(module, b"__VELO_");
         s
@@ -255,6 +266,11 @@ pub fn emit_runtime(
         write_fd: module.reserve_func(vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
         trap: module.reserve_func(vec![ValType::I32], vec![]),
         print_str: module.reserve_func(vec![ValType::I64], vec![]),
+        fmt_i64: module.reserve_func(vec![ValType::I64], vec![ValType::I64]),
+        fmt_u64: module.reserve_func(vec![ValType::I64], vec![ValType::I64]),
+        fmt_dec: module.reserve_func(vec![ValType::I32], vec![ValType::I64]),
+        fmt_to_str: module.reserve_func(vec![ValType::I64], vec![ValType::I64]),
+        bool_to_str: module.reserve_func(vec![ValType::I32], vec![ValType::I64]),
         print_i64: module.reserve_func(vec![ValType::I64], vec![]),
         print_u64: module.reserve_func(vec![ValType::I64], vec![]),
         print_bool: module.reserve_func(vec![ValType::I32], vec![]),
@@ -304,6 +320,7 @@ pub fn emit_runtime(
 
         dec_box: module.reserve_func(vec![ValType::I64, ValType::I32], vec![ValType::I32]),
         dec_align: module.reserve_func(vec![ValType::I64, ValType::I32], vec![ValType::I64]),
+        region_reset: module.reserve_func(vec![ValType::I32], vec![]),
 
         res_ok: module.reserve_func(vec![ValType::I64], vec![ValType::I32]),
         res_err: module.reserve_func(vec![ValType::I32], vec![ValType::I32]),
@@ -325,9 +342,13 @@ pub fn emit_runtime(
     build_write_fd(module, &rt);
     build_trap(module, &rt, data);
     build_print_str(module, &rt);
-    build_print_i64(module, &rt);
+    build_fmt_i64(module, &rt);
+    build_print_fmt(module, &rt, rt.print_i64, rt.fmt_i64);
+    build_print_fmt(module, &rt, rt.print_u64, rt.fmt_u64);
+    build_print_fmt(module, &rt, rt.print_dec, rt.fmt_dec);
+    build_fmt_to_str(module, &rt);
     build_print_bool(module, &rt, data);
-    build_print_dec(module, &rt);
+    build_fmt_dec(module, &rt);
 
     build_big_zero(module, &rt);
     build_big_from_u128(module, &rt);
@@ -353,6 +374,7 @@ pub fn emit_runtime(
     build_dec_div_round(module, &rt);
     build_dec_round(module, &rt);
     build_dec_unboxed_helpers(module, &rt);
+    crate::wasm_region::build_region_reset(module, &rt);
 
     build_res_helpers(module, &rt);
     crate::wasm_m14_runtime::emit_m14_runtime(module, &rt);
@@ -1013,26 +1035,82 @@ fn build_print_str(m: &mut WasmModule, rt: &RuntimeFuncs) {
 
 fn build_print_bool(m: &mut WasmModule, rt: &RuntimeFuncs, data: &StaticData) {
     let mut b = FuncBody::new();
+    let out = 1 + b.add_local(ValType::I64);
+    b.i64_const(packed_lit(data.false_lit));
+    b.local_set(out);
     b.local_get(0);
     b.if_(BlockType::Empty);
-    b.i32_const(1);
-    b.i32_const(data.true_lit.0);
-    b.i32_const(data.true_lit.1);
-    b.call(rt.write_fd);
-    b.else_();
-    b.i32_const(1);
-    b.i32_const(data.false_lit.0);
-    b.i32_const(data.false_lit.1);
-    b.call(rt.write_fd);
+    b.i64_const(packed_lit(data.true_lit));
+    b.local_set(out);
     b.end();
-    b.i32_const(1);
-    b.i32_const(IO_NL_BYTE);
-    b.i32_const(1);
-    b.call(rt.write_fd);
+    b.local_get(out);
+    m.set_func_body(rt.bool_to_str, b);
+
+    let mut b = FuncBody::new();
+    b.local_get(0);
+    b.call(rt.bool_to_str);
+    b.call(rt.print_str);
     m.set_func_body(rt.print_bool, b);
 }
 
-fn build_print_i64(m: &mut WasmModule, rt: &RuntimeFuncs) {
+fn packed_lit((ptr, len): (i32, i32)) -> i64 {
+    ptr as i64 | (len as i64) << 32
+}
+
+/// Pushes the text at `pos..end` as `ptr | len << 32`.
+pub(crate) fn pack_text(b: &mut FuncBody, pos: u32, end: i32) {
+    b.local_get(pos);
+    b.i64_extend_i32_u();
+    b.i32_const(end);
+    b.local_get(pos);
+    b.i32_sub();
+    b.i64_extend_i32_u();
+    b.i64_const(32);
+    b.i64_shl();
+    b.i64_or();
+}
+
+fn build_print_fmt(m: &mut WasmModule, rt: &RuntimeFuncs, print: u32, fmt: u32) {
+    let mut b = FuncBody::new();
+    let text = 1 + b.add_local(ValType::I64);
+    b.local_get(0);
+    b.call(fmt);
+    b.local_set(text);
+    b.i32_const(1); // stdout
+    b.local_get(text);
+    b.i32_wrap_i64();
+    b.local_get(text);
+    b.i64_const(32);
+    b.i64_shr_u();
+    b.i32_wrap_i64();
+    b.call(rt.write_fd);
+    m.set_func_body(print, b);
+}
+
+fn build_fmt_to_str(m: &mut WasmModule, rt: &RuntimeFuncs) {
+    let mut b = FuncBody::new();
+    let len = 1 + b.add_local(ValType::I32);
+    b.local_get(0);
+    b.i64_const(32);
+    b.i64_shr_u();
+    b.i32_wrap_i64();
+    b.i32_const(1);
+    b.i32_sub();
+    b.local_set(len);
+    b.local_get(0);
+    b.i32_wrap_i64();
+    b.local_get(len);
+    b.call(rt.mem_clone);
+    b.i64_extend_i32_u();
+    b.local_get(len);
+    b.i64_extend_i32_u();
+    b.i64_const(32);
+    b.i64_shl();
+    b.i64_or();
+    m.set_func_body(rt.fmt_to_str, b);
+}
+
+fn build_fmt_i64(m: &mut WasmModule, rt: &RuntimeFuncs) {
     // param 0: val (i64)
     let mut b = FuncBody::new();
     let pos = 1 + b.add_local(ValType::I32);
@@ -1110,16 +1188,11 @@ fn build_print_i64(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_store8(0, 0);
     b.end();
 
-    b.i32_const(1);
-    b.local_get(pos);
-    b.i32_const(FMT_BUF + 64);
-    b.local_get(pos);
-    b.i32_sub();
-    b.call(rt.write_fd);
-    m.set_func_body(rt.print_i64, b);
+    pack_text(&mut b, pos, FMT_BUF + 64);
+    m.set_func_body(rt.fmt_i64, b);
 }
 
-fn build_print_dec(m: &mut WasmModule, rt: &RuntimeFuncs) {
+fn build_fmt_dec(m: &mut WasmModule, rt: &RuntimeFuncs) {
     // param 0: dec_ptr (i32)
     let mut b = FuncBody::new();
     let pos = 1 + b.add_local(ValType::I32);
@@ -1219,13 +1292,8 @@ fn build_print_dec(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_store8(0, 0);
     b.end();
 
-    b.i32_const(1);
-    b.local_get(pos);
-    b.i32_const(FMT_BUF + 96);
-    b.local_get(pos);
-    b.i32_sub();
-    b.call(rt.write_fd);
-    m.set_func_body(rt.print_dec, b);
+    pack_text(&mut b, pos, FMT_BUF + 96);
+    m.set_func_body(rt.fmt_dec, b);
 }
 
 // ============================================================================

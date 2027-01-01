@@ -17,35 +17,88 @@ fn one_plus(rate: Decimal) -> Decimal {
     return 1.0 + rate
 }
 
+/// Computes net, tax and gross at 2 decimals. See `compute_tax_scaled`.
 pub fn compute_tax(amount: Decimal, rate: Decimal, mode: TaxMode, rounding: RoundingMode) -> Result<TaxBreakdown, DecimalError> {
+    return compute_tax_scaled(amount, rate, mode, 2, rounding)
+}
+
+/// Computes net, tax and gross at `scale` decimals (0 for JPY, 2 for USD, 3 for KWD).
+/// `amount` is rounded to `scale` first, so `net + tax == gross` holds exactly at that scale.
+/// Returns `Err(InvalidFormat = 5)` if `rate` is negative and `Err(InvalidScale = 4)` if `scale` is not in `0..=38`.
+pub fn compute_tax_scaled(amount: Decimal, rate: Decimal, mode: TaxMode, scale: Int64, rounding: RoundingMode) -> Result<TaxBreakdown, DecimalError> {
+    if rate < 0.0 {
+        return Err(DecimalError::InvalidFormat)
+    }
+    let base = amount.round(scale, rounding)?
     return match mode {
         TaxMode::Exclusive => {
-            let tax = (amount * rate).round(2, rounding)?
-            let gross = amount + tax
+            let tax = (base * rate).round(scale, rounding)?
             Ok(TaxBreakdown {
-                net: amount,
+                net: base,
                 tax: tax,
-                gross: gross,
+                gross: base + tax,
             })
         },
         TaxMode::Inclusive => {
-            let divisor = one_plus(rate)
-            let net = amount.div_round(divisor, 2, rounding)?
-            let tax = amount - net
+            let net = base.div_round(one_plus(rate), scale, rounding)?
             Ok(TaxBreakdown {
                 net: net,
-                tax: tax,
-                gross: amount,
+                tax: base - net,
+                gross: base,
             })
         },
     }
 }
 
+/// Applies a discount at 2 decimals. See `apply_discount_scaled`.
 pub fn apply_discount(amount: Decimal, discount_rate: Decimal, rounding: RoundingMode) -> Result<Decimal, DecimalError> {
-    let discount = (amount * discount_rate).round(2, rounding)?
-    return Ok(amount - discount)
+    return apply_discount_scaled(amount, discount_rate, 2, rounding)
 }
 
+/// Applies a discount at `scale` decimals; `amount` is rounded to `scale` first.
+/// Returns `Err(InvalidFormat = 5)` unless `0 <= discount_rate <= 1`.
+pub fn apply_discount_scaled(amount: Decimal, discount_rate: Decimal, scale: Int64, rounding: RoundingMode) -> Result<Decimal, DecimalError> {
+    if discount_rate < 0.0 || discount_rate > 1.0 {
+        return Err(DecimalError::InvalidFormat)
+    }
+    let base = amount.round(scale, rounding)?
+    let discount = (base * discount_rate).round(scale, rounding)?
+    return Ok(base - discount)
+}
+
+/// Returns the amount of ONE installment rounded to 2 decimals. Multiplied by `months` it may not
+/// add up to `total`: use `split_exact` to charge or pay a real installment plan.
+/// Returns `Err(DivisionByZero = 2)` if `months` is 0 and `Err(InvalidFormat = 5)` if it is negative.
 pub fn split_installment(total: Decimal, months: Int64, rounding: RoundingMode) -> Result<Decimal, DecimalError> {
+    if months < 0 {
+        return Err(DecimalError::InvalidFormat)
+    }
     return total.div_round(Decimal::from_i64(months), 2, rounding)
+}
+
+/// Splits `total` into `count` parts of `scale` decimals that add up to exactly `total`.
+/// Parts differ by at most one minimal unit and the larger ones come first: `100.00` in 3 parts
+/// is `33.34, 33.33, 33.33`.
+/// Returns `Err(DivisionByZero = 2)` if `count` is 0, `Err(InvalidFormat = 5)` if it is negative,
+/// and `Err(InvalidScale = 4)` if `total` has more than `scale` significant decimals.
+pub fn split_exact(total: Decimal, count: Int64, scale: Int64) -> Result<Vec<Decimal>, DecimalError> {
+    if count == 0 {
+        return Err(DecimalError::DivisionByZero)
+    }
+    if count < 0 {
+        return Err(DecimalError::InvalidFormat)
+    }
+    let mut remaining = total.round(scale, RoundingMode::DOWN)?
+    if remaining != total {
+        return Err(DecimalError::InvalidScale)
+    }
+    let mut parts = Vec::<Decimal>::new()
+    let mut left = count
+    while left > 0 {
+        let part = remaining.div_round(Decimal::from_i64(left), scale, RoundingMode::UP)?
+        parts.push(part)
+        remaining = remaining - part
+        left = left - 1
+    }
+    return Ok(parts)
 }

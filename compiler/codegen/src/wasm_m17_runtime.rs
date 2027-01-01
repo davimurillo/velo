@@ -9,13 +9,13 @@ use crate::wasm_runtime::{FMT_BUF, RuntimeFuncs};
 use velo_rt_abi::AbiStatus;
 
 pub(crate) fn emit_m17_runtime(m: &mut WasmModule, rt: &RuntimeFuncs) {
-    build_print_u64(m, rt);
+    build_fmt_u64(m, rt);
     build_str_as_bytes(m, rt);
     build_str_from_utf8(m, rt);
     build_str_byte_at(m, rt);
 }
 
-fn build_print_u64(m: &mut WasmModule, rt: &RuntimeFuncs) {
+fn build_fmt_u64(m: &mut WasmModule, rt: &RuntimeFuncs) {
     // param 0: v (i64 interpreted as unsigned u64)
     let mut b = FuncBody::new();
     let v = 1 + b.add_local(ValType::I64);
@@ -66,15 +66,8 @@ fn build_print_u64(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.end();
     b.end();
 
-    // fd_write(1, pos, end_pos - pos)
-    b.i32_const(1);
-    b.local_get(pos);
-    b.i32_const(end_pos);
-    b.local_get(pos);
-    b.i32_sub();
-    b.call(rt.write_fd);
-
-    m.set_func_body(rt.print_u64, b);
+    crate::wasm_runtime::pack_text(&mut b, pos, end_pos);
+    m.set_func_body(rt.fmt_u64, b);
 }
 
 fn build_str_as_bytes(m: &mut WasmModule, rt: &RuntimeFuncs) {

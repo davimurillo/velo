@@ -180,6 +180,8 @@ pub const IR_OP_STR_CONTAINS: Int64 = 53
 pub const IR_OP_STR_STARTS_WITH: Int64 = 54
 pub const IR_OP_STR_ENDS_WITH: Int64 = 55
 pub const IR_OP_STR_TRIM: Int64 = 56
+pub const IR_OP_TO_STR: Int64 = 177
+pub const IR_OP_CLOCK_NOW: Int64 = 178
 pub const IR_OP_STR_TO_UPPER: Int64 = 57
 pub const IR_OP_STR_TO_LOWER: Int64 = 58
 pub const IR_OP_STR_SPLIT: Int64 = 59
@@ -3008,8 +3010,14 @@ impl IrBuilder {
                         continue
                     }
                 } else if fn_tp.0.len() > 0 {
-                    self.gen_fn_mod.insert(name + "", mod_id)
-                    self.gen_fn_item.insert(name + "", i)
+                    // Every module sees its own generic first; only public ones are shared by bare name
+                    let own_key = int_to_str(mod_id) + ":" + name
+                    self.gen_fn_mod.insert(own_key + "", mod_id)
+                    self.gen_fn_item.insert(own_key, i)
+                    if cur_ast.item_is_pub[i] || !self.gen_fn_mod.contains_key(name + "") {
+                        self.gen_fn_mod.insert(name + "", mod_id)
+                        self.gen_fn_item.insert(name + "", i)
+                    }
                     i = i + 1
                     continue
                 }
@@ -3188,6 +3196,10 @@ impl IrBuilder {
             let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I32, 0)
             return self.emit(IR_OP_PROC_EXIT, IR_TY_UNIT, IR_TY_UNIT, v0, 0, 0)
         }
+        if qname == "__velo_clock_now_ms" && argc == 0 {
+            let res_td = self.mod_ir.add_td(IR_TY_I64, 0, IR_TY_ERR, 0)
+            return self.emit(IR_OP_CLOCK_NOW, IR_TY_RESULT, res_td, 0, 0, 0)
+        }
         if qname == "std::crypto::random_bytes" && argc == 1 {
             let v0 = self.lower_expr(cur_ast, cur_mod, deps, root_ast, cur_ast.arg_exprs[arg_start], IR_TY_I64, 0)
             let b_td = self.mod_ir.add_td(IR_TY_U8, 0, 0, 0)
@@ -3293,7 +3305,17 @@ impl IrBuilder {
         return self.emit(IR_OP_MAKE_CLOSURE, IR_TY_FN, wp.1, wp.0, -1, 0)
     }
 
-    fn resolve_gen_fn_key(&self, resolved_name: String, raw_name: String) -> String {
+    /// `true` if module `cur_mod` itself declares the generic function `name`.
+    fn has_own_gen_fn(&self, cur_mod: Int64, name: String) -> Bool {
+        return self.gen_fn_mod.contains_key(int_to_str(cur_mod) + ":" + name)
+    }
+
+    fn resolve_gen_fn_key(&self, cur_mod: Int64, resolved_name: String, raw_name: String) -> String {
+        if self.has_own_gen_fn(cur_mod, raw_name + "") {
+            // The bare key keeps the usual instance names unless another module owns it
+            let shared = match self.gen_fn_mod.get(raw_name + "") { Some(m) => m, None => - 1 }
+            return if shared == cur_mod { raw_name } else { int_to_str(cur_mod) + ":" + raw_name }
+        }
         if self.gen_fn_mod.contains_key(resolved_name + "") {
             return resolved_name + ""
         }
@@ -3689,6 +3711,7 @@ impl IrBuilder {
             if mfid >= 0 {
                 return (self.mod_ir.fn_ret_types[mfid], self.mod_ir.fn_ret_subs[mfid])
             }
+            if mname == "to_string" { return (IR_TY_STR, 0) }
             if recv_t.0 == IR_TY_STR && (mname == "trim" || mname == "to_upper" || mname == "to_lower") { return (IR_TY_STR, 0) }
             if mname == "len" || mname == "capacity" || mname == "used" || mname == "remaining" { return (IR_TY_I64, 0) }
             if mname == "is_empty" || mname == "is_some" || mname == "is_none" || mname == "is_ok" || mname == "is_err" || mname == "contains" || mname == "is_null" { return (IR_TY_BOOL, 0) }
@@ -4497,8 +4520,13 @@ impl IrBuilder {
             if p == "RoundingMode::UP" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_UP, 0, 0) }
             if p == "RoundingMode::FLOOR" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_FLOOR, 0, 0) }
             if p == "RoundingMode::CEILING" { return self.emit(IR_OP_CONST_RM, IR_TY_RM, IR_TY_UNIT, RM_CEILING, 0, 0) }
-            if p == "DecimalError::DivisionByZero" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 2, 0, 0) }
             if p == "DecimalError::Overflow" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 1, 0, 0) }
+            if p == "DecimalError::DivisionByZero" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 2, 0, 0) }
+            if p == "DecimalError::NonTerminatingDivision" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 3, 0, 0) }
+            if p == "DecimalError::InvalidScale" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 4, 0, 0) }
+            if p == "DecimalError::InvalidFormat" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 5, 0, 0) }
+            if p == "DecimalError::PrecisionExceeded" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 1, 0, 0) }
+            if p == "DecimalError::CurrencyMismatch" { return self.emit(IR_OP_CONST_ERR, IR_TY_ERR, IR_TY_UNIT, 6, 0, 0) }
             if p == "Int64::MIN" { return self.emit(IR_OP_CONST_I64, IR_TY_I64, IR_TY_UNIT, (1u64 << 63u32).wrapping_to_i64(), 0, 0) }
             if p == "Int64::MAX" { return self.emit(IR_OP_CONST_I64, IR_TY_I64, IR_TY_UNIT, 9223372036854775807, 0, 0) }
             match self.enum_ctor_eid.get(p + "") {
@@ -4979,11 +5007,11 @@ impl IrBuilder {
                     let fv = self.emit(IR_OP_LOCAL_GET, fty, fsub, fn_loc, 0, 0)
                     return self.lower_indirect_call(cur_ast, cur_mod, deps, root_ast, fv, arg_start, argc)
                 }
-                let target_fn = self.resolve_fn_id(cur_mod, resolved_name + "")
+                let target_fn = if self.has_own_gen_fn(cur_mod, raw_name + "") { - 1 } else { self.resolve_fn_id(cur_mod, resolved_name + "") }
                 if target_fn >= 0 {
                     return self.lower_direct_fn_call(cur_ast, cur_mod, deps, root_ast, target_fn, arg_start, argc)
                 }
-                let gk = self.resolve_gen_fn_key(resolved_name + "", raw_name + "")
+                let gk = self.resolve_gen_fn_key(cur_mod, resolved_name + "", raw_name + "")
                 if gk != "" {
                     let m_id = match self.gen_fn_mod.get(gk + "") { Some(v) => v, None => - 1 }
                     let it_id = match self.gen_fn_item.get(gk + "") { Some(v) => v, None => - 1 }
@@ -5211,7 +5239,7 @@ impl IrBuilder {
                 if lp.0 == "" {
                     let sp_f = split_base_and_targs(self.subst_raw_ty(lp.1 + ""))
                     if sp_f.1.len() > 0 {
-                        let gk = self.resolve_gen_fn_key(sp_f.0 + "", sp_f.0 + "")
+                        let gk = self.resolve_gen_fn_key(cur_mod, sp_f.0 + "", sp_f.0 + "")
                         if gk != "" {
                             let g_fid = self.ensure_fn_inst(gk, sp_f.1.as_slice(), deps, root_ast, line, col)
                             if g_fid >= 0 {
@@ -5489,6 +5517,10 @@ impl IrBuilder {
                 if mname == "policy_name" && argc == 0 {
                     return self.emit(IR_OP_TASK_REPORT_POLICY, IR_TY_STR, 0, rv, 0, 0)
                 }
+            }
+
+            if mname == "to_string" && argc == 0 && (is_int_family(rty) || rty == IR_TY_BOOL || rty == IR_TY_DEC) {
+                return self.emit(IR_OP_TO_STR, IR_TY_STR, 0, rv, 0, 0)
             }
 
             if is_int_family(rty) {

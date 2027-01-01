@@ -626,6 +626,10 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare ptr @velo_abi_v0_3_map_keys(ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_map_values(ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_4_print_u64(i64)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_9_i64_to_str(i64, ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_9_u64_to_str(i64, ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_9_dec_to_str(ptr, ptr)").unwrap();
+    writeln!(out, "declare void @velo_abi_v0_9_bool_to_str(i32, ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_4_str_as_bytes(ptr, i64)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_4_str_from_utf8(ptr, ptr)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_4_str_byte_at(ptr, i64, i64, ptr)").unwrap();
@@ -638,6 +642,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare i32 @velo_abi_v0_4_env_var(ptr, i64, ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_4_process_exit(i32)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_4_crypto_random_bytes(i64, ptr)").unwrap();
+    writeln!(out, "declare i32 @velo_abi_v0_9_clock_now_ms(ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_4_crypto_zeroize(ptr, i64)").unwrap();
     writeln!(out, "declare i32 @velo_abi_v0_4_crypto_ct_eq(ptr, i64, ptr, i64)").unwrap();
     writeln!(out, "declare i64 @velo_abi_v0_4_crypto_ct_select_u64(i32, i64, i64)").unwrap();
@@ -971,6 +976,12 @@ fn dec_spec_callee(
     specs: &mut BTreeSet<(u8, u8, u8, u8)>,
 ) -> Option<String> {
     let (sa, sb) = (*hints.get(&l)?, *hints.get(&r)?);
+    // Same limits as the generic fast path: beyond them the scale factor overflows `u64`, or the
+    // product needs the engine to normalize its scale.
+    let fits = if op == 2 { sa as u16 + sb as u16 <= 38 } else { sa.abs_diff(sb) <= 18 };
+    if !fits {
+        return None;
+    }
     specs.insert((op, sa, sb, 0));
     let name = ["add", "sub", "mul"][op as usize];
     Some(format!("velo_dec_{name}_k{sa}_{sb}"))
@@ -3405,6 +3416,19 @@ fn emit_function(
                     writeln!(out, "  call void @velo_abi_v0_4_process_exit(i32 %t{c})").unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
+                InstKind::ClockNowMs => {
+                    let [out_v, st, is_err, tag, ms, r1, r2, r3] = std::array::from_fn(|_| next_tmp());
+                    writeln!(out, "  %t{out_v} = alloca i64").unwrap();
+                    writeln!(out, "  store i64 0, ptr %t{out_v}").unwrap();
+                    writeln!(out, "  %t{st} = call i32 @velo_abi_v0_9_clock_now_ms(ptr %t{out_v})").unwrap();
+                    writeln!(out, "  %t{is_err} = icmp ne i32 %t{st}, 0").unwrap();
+                    writeln!(out, "  %t{tag} = zext i1 %t{is_err} to i32").unwrap();
+                    writeln!(out, "  %t{ms} = load i64, ptr %t{out_v}").unwrap();
+                    writeln!(out, "  %t{r1} = insertvalue {dst_ty} zeroinitializer, i32 %t{tag}, 0").unwrap();
+                    writeln!(out, "  %t{r2} = insertvalue {dst_ty} %t{r1}, i32 %t{st}, 1").unwrap();
+                    writeln!(out, "  %t{r3} = insertvalue {dst_ty} %t{r2}, i64 %t{ms}, 2").unwrap();
+                    writeln!(out, "  store {dst_ty} %t{r3}, ptr %val_{dst}").unwrap();
+                }
                 InstKind::CryptoRandomBytes(len) => {
                     let lv = next_tmp();
                     let out_v = next_tmp();
@@ -3686,6 +3710,27 @@ fn emit_function(
                     .unwrap();
                     writeln!(out, "  %t{trunc} = trunc i64 %t{sel} to {dst_ty}").unwrap();
                     writeln!(out, "  store {dst_ty} %t{trunc}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::ToStr(v) if val_types[v] == IrType::Decimal => {
+                    writeln!(out, "  call void @velo_abi_v0_9_dec_to_str(ptr %val_{}, ptr %val_{dst})", v.0).unwrap();
+                }
+                InstKind::ToStr(v) => {
+                    let vty = &val_types[v];
+                    let ity = llvm_type(vty);
+                    let mut t = next_tmp();
+                    writeln!(out, "  %t{t} = load {ity}, ptr %val_{}", v.0).unwrap();
+                    let (callee, aty) = if *vty == IrType::Bool {
+                        ("bool", "i32")
+                    } else {
+                        let (callee, ext) = if vty.is_signed_int() { ("i64", "sext") } else { ("u64", "zext") };
+                        if vty.int_bits().unwrap_or(64) < 64 {
+                            let wide = next_tmp();
+                            writeln!(out, "  %t{wide} = {ext} {ity} %t{t} to i64").unwrap();
+                            t = wide;
+                        }
+                        (callee, "i64")
+                    };
+                    writeln!(out, "  call void @velo_abi_v0_9_{callee}_to_str({aty} %t{t}, ptr %val_{dst})").unwrap();
                 }
                 InstKind::PrintInt(v) => {
                     let vty = &val_types[v];

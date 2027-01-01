@@ -1,0 +1,8 @@
+fn fail() -> Result<Decimal, DecimalError> {
+    return Err(DecimalError::InvalidFormat)
+}
+
+fn main() -> Unit {
+    let _ = fail()
+    let _ = DecimalError::NotAVariant
+}

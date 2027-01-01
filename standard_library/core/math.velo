@@ -1,64 +1,338 @@
 // VELO Standard Library — `std::math` (VELO-SPEC-012)
 // Pure deterministic integer and exact base-10 Decimal math utilities.
 
+// The generic functions accept any type that supports the operators they use (`Int64`, `Decimal`,
+// fixed-width integers). The `_i64` / `_dec` names remain for existing programs and delegate to them.
+
+/// Pi with 15 decimals, which leaves room for exact products such as `PI * r * r`.
+pub const PI: Decimal = 3.141592653589793
+
+/// Absolute value. Traps with `Overflow` on the minimum value of a fixed-width integer.
+pub fn abs<T>(x: T) -> T {
+    let negated = - x
+    if x < negated {
+        return negated
+    }
+    return x
+}
+
+/// Smaller of two values (`b` if they are equal).
+pub fn min<T>(a: T, b: T) -> T {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+/// Larger of two values (`b` if they are equal).
+pub fn max<T>(a: T, b: T) -> T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+/// `x` limited to the range `lo..=hi`.
+pub fn clamp<T>(x: T, lo: T, hi: T) -> T {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+/// Same as `abs`; kept for existing programs.
 pub fn abs_i64(x: Int64) -> Int64 {
-    if x < 0 {
-        return - x
-    }
-    return x
+    return abs(x)
 }
 
+/// Same as `min`; kept for existing programs.
 pub fn min_i64(a: Int64, b: Int64) -> Int64 {
-    if a < b {
-        return a
-    }
-    return b
+    return min(a, b)
 }
 
+/// Same as `max`; kept for existing programs.
 pub fn max_i64(a: Int64, b: Int64) -> Int64 {
-    if a > b {
-        return a
-    }
-    return b
+    return max(a, b)
 }
 
+/// Same as `clamp`; kept for existing programs.
 pub fn clamp_i64(x: Int64, lo: Int64, hi: Int64) -> Int64 {
-    if x < lo {
-        return lo
-    }
-    if x > hi {
-        return hi
-    }
-    return x
+    return clamp(x, lo, hi)
 }
 
+/// Same as `abs`; kept for existing programs.
 pub fn abs_dec(x: Decimal) -> Decimal {
-    if x < 0.0 {
-        return - x
-    }
-    return x
+    return abs(x)
 }
 
+/// Same as `min`; kept for existing programs.
 pub fn min_dec(a: Decimal, b: Decimal) -> Decimal {
-    if a < b {
-        return a
-    }
-    return b
+    return min(a, b)
 }
 
+/// Same as `max`; kept for existing programs.
 pub fn max_dec(a: Decimal, b: Decimal) -> Decimal {
-    if a > b {
-        return a
-    }
-    return b
+    return max(a, b)
 }
 
+/// Same as `clamp`; kept for existing programs.
 pub fn clamp_dec(x: Decimal, lo: Decimal, hi: Decimal) -> Decimal {
-    if x < lo {
-        return lo
+    return clamp(x, lo, hi)
+}
+
+/// `-1`, `0` or `1` depending on the sign of `x`.
+pub fn sign<T>(x: T) -> Int64 {
+    let zero = x - x
+    if x < zero {
+        return - 1
     }
-    if x > hi {
-        return hi
+    if x > zero {
+        return 1
     }
-    return x
+    return 0
+}
+
+/// Largest whole number that is not greater than `x` (`floor(-1.5)` is `-2`).
+pub fn floor(x: Decimal) -> Decimal {
+    return x.round(0, RoundingMode::FLOOR).unwrap()
+}
+
+/// Smallest whole number that is not less than `x` (`ceil(-1.5)` is `-1`).
+pub fn ceil(x: Decimal) -> Decimal {
+    return x.round(0, RoundingMode::CEILING).unwrap()
+}
+
+/// `x` without its decimals (`trunc(-1.5)` is `-1`).
+pub fn trunc(x: Decimal) -> Decimal {
+    return x.round(0, RoundingMode::DOWN).unwrap()
+}
+
+/// Exact `base` to the power of `exp`. `Err(InvalidFormat)` if `exp` is negative; traps with
+/// `Overflow` like `*` if the result does not fit. For many periods use `pow_rounded`.
+pub fn pow(base: Decimal, exp: Int64) -> Result<Decimal, DecimalError> {
+    if exp < 0 {
+        return Err(DecimalError::InvalidFormat)
+    }
+    let mut result = Decimal::from_i64(1)
+    let mut factor = base
+    let mut e = exp
+    while e > 0 {
+        if e % 2 == 1 {
+            result = result * factor
+        }
+        e = e / 2
+        if e > 0 {
+            factor = factor * factor
+        }
+    }
+    return Ok(result)
+}
+
+/// `base` to the power of `exp`, rounding after every multiplication to `scale` decimals, as a
+/// ledger that rounds each period does. `Err(InvalidFormat)` if `exp` is negative.
+pub fn pow_rounded(base: Decimal, exp: Int64, scale: Int64, mode: RoundingMode) -> Result<Decimal, DecimalError> {
+    if exp < 0 {
+        return Err(DecimalError::InvalidFormat)
+    }
+    let mut result = 1.0.round(scale, mode)?
+    let mut i = 0
+    while i < exp {
+        result = (result * base).round(scale, mode)?
+        i = i + 1
+    }
+    return Ok(result)
+}
+
+/// Exact integer power. `Err(InvalidFormat)` if `exp` is negative; traps on overflow like `*`.
+pub fn pow_i64(base: Int64, exp: Int64) -> Result<Int64, DecimalError> {
+    if exp < 0 {
+        return Err(DecimalError::InvalidFormat)
+    }
+    let mut result = 1
+    let mut factor = base
+    let mut e = exp
+    while e > 0 {
+        if e % 2 == 1 {
+            result = result * factor
+        }
+        e = e / 2
+        if e > 0 {
+            factor = factor * factor
+        }
+    }
+    return Ok(result)
+}
+
+/// Square root with `scale` decimals (`0..=30`), correctly rounded with `mode`.
+/// `Err(InvalidFormat)` if `x` is negative or `scale` is out of range.
+pub fn sqrt(x: Decimal, scale: Int64, mode: RoundingMode) -> Result<Decimal, DecimalError> {
+    if x < 0.0 || scale < 0 || scale > 30 {
+        return Err(DecimalError::InvalidFormat)
+    }
+    if x == 0.0 {
+        return 0.0.round(scale, mode)
+    }
+    // Start above the root and descend with Newton's method, always rounding down
+    let mut start = 1.0
+    while x.div_round(start, 0, RoundingMode::UP)? > start {
+        start = start * Decimal::from_i64(10)
+    }
+    let mut root = start.round(scale, RoundingMode::DOWN)?
+    let mut going = true
+    while going {
+        let next = (root + x.div_round(root, scale, RoundingMode::DOWN)?).div_round(2.0, scale, RoundingMode::DOWN)?
+        if next < root && next > 0.0 {
+            root = next
+        } else {
+            going = false
+        }
+    }
+    let ulp = 1.0.div_round(pow(Decimal::from_i64(10), scale)?, scale, RoundingMode::DOWN)?
+    if x.div_round(root, scale, RoundingMode::DOWN)? < root {
+        // Only when the root is smaller than one unit of the last decimal
+        root = root - ulp
+    }
+    // Replace the remaining digits by one with the same rounding: .0 exact, .25, .5 tie, .75
+    let half = root + ulp.div_round(2.0, scale + 1, RoundingMode::DOWN)?
+    let low = x.div_round(half, scale + 1, RoundingMode::DOWN)?
+    let high = x.div_round(half, scale + 1, RoundingMode::UP)?
+    if root > 0.0 && x.div_round(root, scale, RoundingMode::UP)? == root && x.div_round(root, scale, RoundingMode::DOWN)? == root {
+        return Ok(root)
+    }
+    let quarter = ulp.div_round(4.0, scale + 2, RoundingMode::DOWN)?
+    if low == half && high == half {
+        return half.round(scale, mode)
+    }
+    if low >= half {
+        return (half + quarter).round(scale, mode)
+    }
+    return (root + quarter).round(scale, mode)
+}
+
+/// Greatest common divisor, never negative (`gcd(0, 0)` is `0`).
+pub fn gcd(a: Int64, b: Int64) -> Int64 {
+    let mut x = a
+    let mut y = b
+    while y != 0 {
+        let r = if y == - 1 { 0 } else { x % y }
+        x = y
+        y = r
+    }
+    return abs(x)
+}
+
+/// Least common multiple, never negative (`0` if either is `0`). Traps on overflow.
+pub fn lcm(a: Int64, b: Int64) -> Int64 {
+    if a == 0 || b == 0 {
+        return 0
+    }
+    return abs(a / gcd(a, b) * b)
+}
+
+/// Exact sum of `values` (`0` if there are none).
+pub fn sum(values: &[Decimal]) -> Decimal {
+    let mut total = 0.0
+    if values.len() > 0 {
+        total = values[0]
+    }
+    let mut i = 1
+    while i < values.len() {
+        total = total + values[i]
+        i = i + 1
+    }
+    return total
+}
+
+/// Average of `values` with `scale` decimals. `Err(DivisionByZero)` if there are none.
+pub fn average(values: &[Decimal], scale: Int64, mode: RoundingMode) -> Result<Decimal, DecimalError> {
+    return sum(values).div_round(Decimal::from_i64(values.len()), scale, mode)
+}
+
+// Limits of the trigonometric functions: up to 20 decimals and `x` within one million
+fn check_angle(x: Decimal, scale: Int64) -> Result<Unit, DecimalError> {
+    if scale < 0 || scale > 20 || x < - 1000000.0 || x > 1000000.0 {
+        return Err(DecimalError::InvalidFormat)
+    }
+    return Ok(())
+}
+
+/// Radians to degrees, with `scale` decimals (`0..=20`). `x` must be within `-1000000..=1000000`,
+/// here and in `rad`, `sin`, `cos` and `tan`; otherwise they return `Err(InvalidFormat)`.
+pub fn deg(x: Decimal, scale: Int64, mode: RoundingMode) -> Result<Decimal, DecimalError> {
+    check_angle(x, scale)?
+    return x.div_round(0.01745329251994329576923690768488612713, scale, mode)
+}
+
+/// Degrees to radians, with `scale` decimals (`0..=20`).
+pub fn rad(x: Decimal, scale: Int64, mode: RoundingMode) -> Result<Decimal, DecimalError> {
+    check_angle(x, scale)?
+    return x.div_round(57.295779513082320876798154814105170332, scale, mode)
+}
+
+// Product of two values within -1..=1 with 36 decimals each. The exact product would need 72, so
+// each factor is split into two halves of 18 decimals and the smallest part is dropped.
+fn mul_36(a: Decimal, b: Decimal) -> Result<Decimal, DecimalError> {
+    let shift = 1000000000000000000.0
+    let a_high = a.round(18, RoundingMode::DOWN)?
+    let b_high = b.round(18, RoundingMode::DOWN)?
+    let a_low = ((a - a_high) * shift).round(18, RoundingMode::DOWN)?
+    let b_low = ((b - b_high) * shift).round(18, RoundingMode::DOWN)?
+    let cross = (a_high * b_low + a_low * b_high).div_round(shift, 36, RoundingMode::HALF_EVEN)?
+    return Ok(a_high * b_high + cross)
+}
+
+// Taylor series for `r` within -pi/4..=pi/4: sine if `first` is 1, cosine if it is 0
+fn series(r: Decimal, first: Int64) -> Result<Decimal, DecimalError> {
+    let square = mul_36(r, r)?
+    let mut term = if first == 1 { r } else { 1.0.round(36, RoundingMode::DOWN)? }
+    let mut total = term
+    let mut n = first
+    while term != 0.0 {
+        let divisor = Decimal::from_i64((n + 1) * (n + 2))
+        term = - mul_36(term, square)?.div_round(divisor, 36, RoundingMode::HALF_EVEN)?
+        total = total + term
+        n = n + 2
+    }
+    return Ok(total)
+}
+
+// `sin(x + shift * pi/2)` with an error below 10^-33: the sine if `shift` is 0, the cosine if it is 1
+fn sin_shifted(x: Decimal, shift: Decimal) -> Result<Decimal, DecimalError> {
+    // x = turns * pi/2 + r. pi/2 is split in two so that both products are exact.
+    let turns = x.div_round(1.570796326794896619231321691639, 0, RoundingMode::HALF_EVEN)?
+    let x_high = x.round(30, RoundingMode::DOWN)?
+    let x_low = (x - x_high).round(36, RoundingMode::HALF_EVEN)?
+    let pi_low = (turns * 0.75144209858469968755).div_round(1000000000000000000000000000000.0, 36, RoundingMode::HALF_EVEN)?
+    let r = (x_high - turns * 1.570796326794896619231321691639).round(36, RoundingMode::DOWN)? + x_low - pi_low
+    let shifted = turns + shift
+    let quarter = shifted - floor(shifted.div_round(4.0, 2, RoundingMode::DOWN)?) * 4.0
+    let value = series(r, if quarter == 0.0 || quarter == 2.0 { 1 } else { 0 })?
+    return Ok(if quarter < 2.0 { value } else { - value })
+}
+
+/// Sine of `x` radians, with `scale` decimals (`0..=20`). For degrees, convert them first with a
+/// few extra decimals: `sin(rad(30.0, 20, mode)?, 10, mode)`.
+pub fn sin(x: Decimal, scale: Int64, mode: RoundingMode) -> Result<Decimal, DecimalError> {
+    check_angle(x, scale)?
+    return sin_shifted(x, 0.0)?.round(scale, mode)
+}
+
+/// Cosine of `x` radians, with `scale` decimals (`0..=20`).
+pub fn cos(x: Decimal, scale: Int64, mode: RoundingMode) -> Result<Decimal, DecimalError> {
+    check_angle(x, scale)?
+    return sin_shifted(x, 1.0)?.round(scale, mode)
+}
+
+/// Tangent of `x` radians, with `scale` decimals (`0..=20`). `Err(Overflow)` if `x` is so close to
+/// a vertical asymptote (90 degrees, 270...) that the result would exceed one million.
+pub fn tan(x: Decimal, scale: Int64, mode: RoundingMode) -> Result<Decimal, DecimalError> {
+    check_angle(x, scale)?
+    let cosine = sin_shifted(x, 1.0)?
+    if abs(cosine) < 0.000001 {
+        return Err(DecimalError::Overflow)
+    }
+    return sin_shifted(x, 0.0)?.div_round(cosine, scale, mode)
 }

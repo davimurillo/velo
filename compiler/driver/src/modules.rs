@@ -13,6 +13,8 @@ use velo_span::{SourceMap, Span};
 use velo_vpm::VeloManifest;
 
 const STD_MATH_SRC: &str = include_str!("../../../standard_library/core/math.velo");
+const STD_TIME_SRC: &str = include_str!("../../../standard_library/core/time.velo");
+const STD_RANDOM_SRC: &str = include_str!("../../../standard_library/core/random.velo");
 const STD_FINANCE_SRC: &str = include_str!("../../../standard_library/core/finance.velo");
 const STD_TEXT_SRC: &str = include_str!("../../../standard_library/core/text.velo");
 const STD_HASH_SRC: &str = include_str!("../../../standard_library/core/hash.velo");
@@ -218,6 +220,16 @@ impl<'a> ModuleLoader<'a> {
                 ["std", "math"] => Some((
                     "standard_library/core/math.velo".to_string(),
                     STD_MATH_SRC.to_string(),
+                    None,
+                )),
+                ["std", "time"] => Some((
+                    "standard_library/core/time.velo".to_string(),
+                    STD_TIME_SRC.to_string(),
+                    None,
+                )),
+                ["std", "random"] => Some((
+                    "standard_library/core/random.velo".to_string(),
+                    STD_RANDOM_SRC.to_string(),
                     None,
                 )),
                 ["std", "finance"] => Some((
