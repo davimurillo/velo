@@ -8,7 +8,7 @@
 
 > 🌐 **Idioma / Language:** [English (`README.md`)](README.md) | **Español**
 >
-> **Versión Publicada:** `v0.8.0` — instalador de un comando, decimales exactos nativos a la velocidad de C y Rust, y compilador *self-hosting* [`veloc`](veloc/velo.toml) con paridad diagnóstica completa (`VELO-SPEC-038`–`VELO-SPEC-040`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Versión Publicada:** `v0.9.0` — decimales exactos hasta 8 veces más rápidos en WebAssembly y una biblioteca estándar más amplia: fechas, números aleatorios, trigonometría, texto y cuotas exactas (`VELO-SPEC-041`–`VELO-SPEC-044`) · **Licencia:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 ---
 
@@ -92,7 +92,7 @@ velo test
 
 - Se instala en `~/.velo`, sin `sudo`, y verifica el SHA-256 de la descarga. Incluye todo lo que necesitan `velo run` y `velo test`.
 - Pon la línea `export PATH` en tu `~/.zshrc` o `~/.bashrc` para conservarla.
-- **Actualizar:** ejecuta el instalador otra vez. **Versión concreta:** `curl ... | VELO_VERSION=0.8.0 sh`.
+- **Actualizar:** ejecuta el instalador otra vez. **Versión concreta:** `curl ... | VELO_VERSION=0.9.0 sh`.
 - **Desinstalar:** `(cd ~/.velo && rm bin/velo lib/libvelo_rt_ffi.a libexec/wasmtime share/licenses/VELO share/licenses/wasmtime)`. Quita solo lo que añadió el instalador; otras herramientas también pueden usar `~/.velo`.
 - Solo `velo build --target native` necesita un compilador de C: `xcode-select --install` en macOS, `clang` 15 o posterior en Linux.
 
@@ -182,11 +182,11 @@ velo test
 | Registro Auditado de Especificaciones | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
 <details>
-<summary><strong>Para Desarrolladores: Detalles Técnicos y Arquitectura (`v0.8.0`, `VELO-SPEC-033`–`040`)</strong></summary>
+<summary><strong>Para Desarrolladores: Detalles Técnicos y Arquitectura (`v0.9.0`, `VELO-SPEC-033`–`044`)</strong></summary>
 
 - **Pipeline del Compilador:** `VELO Source` → Lexer → Parser Pratt/descenso recursivo → AST → Resolución de nombres → Verificador de tipos y decimales exactos → Verificador de Ownership & Borrowing (CFG + NLL, sin GC obligatorio) → Efectos *Default Deny* transitivos (perfiles `easy`/`pro`/`systems`) → `VELO IR` → Optimizador → **WebAssembly/WASI** o **LLVM Nativo** (`VELO_ABI_V0_4` sobre `#![no_std]` `velo-rt-decimal`). Cero dependencias Rust de terceros en los 25 crates del workspace.
 - **Motor Decimal Nativo:** Aritmética exacta de 128 bits base 10 (`38` dígitos, cero `Float64`), `Decimal<P, S>`, 6 modos de redondeo (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`), `div_exact`/`div_round`, `Money<C>`, `Percentage`, `Rate<From, To>` y `DynamicMoney`.
-- **Biblioteca Estándar (`14` módulos en VELO puro en `standard_library/core/`):** `math`, `finance`, `text`, `hash` (SHA-256), `sha3` (FIPS 202), `testing` (*shrinking* con SplitMix64 y `--mock-fs`/`--mock-random`), `fs`, `io`, `env`, `process`, `crypto` (`zeroize`, `ct_eq`, CSPRNG OS/WASI), `crypto::aead` (ChaCha20-Poly1305), `crypto::pqc` (`ML-KEM-768` + `VPQ\x01`) y `crypto::pqc_dsa` (`ML-DSA-65`, verificada contra OpenSSL 3.6.2).
+- **Biblioteca Estándar (`16` módulos en VELO puro en `standard_library/core/`):** `math`, `finance`, `text`, `time`, `random`, `hash` (SHA-256), `sha3` (FIPS 202), `testing` (*shrinking* con SplitMix64 y `--mock-fs`/`--mock-random`), `fs`, `io`, `env`, `process`, `crypto` (`zeroize`, `ct_eq`, CSPRNG OS/WASI), `crypto::aead` (ChaCha20-Poly1305), `crypto::pqc` (`ML-KEM-768` + `VPQ\x01`) y `crypto::pqc_dsa` (`ML-DSA-65`, verificada contra OpenSSL 3.6.2).
 - **Concurrencia e Interop:** `TaskGroup<T>` (`fail_fast` + `CancelToken`), FFI C99/C++11 (`--emit-c-header`, `#[repr(C)]`), bindings JS/TS para WebAssembly (`--emit-web-bindings`) y servidor LSP 3.17 cero-dependencias (`velo lsp`).
 - **Compilador *Self-Hosting* [`veloc/`](veloc/velo.toml) (100% VELO Puro — 17 módulos):**
   - **Etapa 1 (`VELO-SPEC-031`, `VELO-SPEC-032`):** Lexer completo, AST en arena, parser Pratt y verificador estático/decimal/efectos (`veloc check [--deny unused-result]`).
@@ -195,6 +195,7 @@ velo test
   - **Etapa 3 Parte 1 (`VELO-SPEC-035`, `v0.7.0`):** Generics monomorfizados, `trait` e `impl Trait for Type` condicional (`generics.velo`), funciones `fn(...)`, *closures* capturantes (`call_indirect` + secciones Table/Element de WASM) y `.filter`/`.map`/`.fold`, heap `Box<T>` con ADTs recursivos y hash canónico de `Decimal`, más `--profile systems` (`unsafe`, punteros `*const T`/`*mut T`, `Arena` y `std::crypto` en `codegen_rt_sys.velo` + WASI `random_get`).
   - **Etapa 3 Parte 2 (`VELO-SPEC-036`, `v0.7.0`):** `extern "C"` FFI (importaciones `"env"` y exportaciones C-ABI sin *mangling*), concurrencia estructurada cooperativa (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>` en `codegen_rt_task.velo`) y carga de módulos `std::*` en VELO puro (`std::text`, `std::math`, `std::finance`, `std::hash`, `std::sha3`, `std::testing`) con paridad completa del lenguaje.
   - **Lanzamiento `v0.7.0` (`VELO-SPEC-037`):** Punto fijo de bootstrap de tres vías (`veloc2.wasm == veloc3.wasm ==` salida de `veloc` LLVM Nativo) y Benchmark 6: `veloc` nativo compila sus 16 módulos en `~0.36 s` (`1.19x` frente a Stage 0 en Rust).
-  - **Lanzamiento `v0.8.0` (`VELO-SPEC-038`–`040`):** `veloc` da los mismos errores que Stage 0 en un corpus diferencial de 305 programas (comprobador de ownership en VELO puro), `Decimal` nativo en línea y especializado por escala, binarios nativos de `~33 KB` y paquetes listos para macOS y Linux.
+  - **Lanzamiento `v0.8.0` (`VELO-SPEC-038`–`VELO-SPEC-040`):** `veloc` da los mismos errores que Stage 0 en un corpus diferencial de 305 programas (comprobador de ownership en VELO puro), `Decimal` nativo en línea y especializado por escala, binarios nativos de `~33 KB` y paquetes listos para macOS y Linux.
+  - **Lanzamiento `v0.9.0` (`VELO-SPEC-041`–`044`):** `Decimal` desempaquetado y memoria liberada por llamada en WASM, `.to_string()`, `std::math` y `std::text` ampliados, `std::random`, y `std::time` con el efecto `clock.read` (`--allow-clock`).
 
 </details>
