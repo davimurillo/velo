@@ -14,6 +14,10 @@
 - A long loop releases what its past iterations created and keeps only what is still in use. A program with 3 million iterations of `Result`, `struct` and text goes from `251 MB` to `28 MB`, in the same time.
 - It does not apply when the loop modifies a `HashMap` that is still in use or stores text or elements through a `&mut` parameter.
 
+### Fixed: Copies That Changed the Original (`VELO-SPEC-046`)
+- In WASM, changing a `struct` or tuple read from a `Result` with `unwrap()` or `?` also changed the value stored in the `Result`. Native code was correct.
+- The `veloc` compiler had the same bug with almost any copy: variables, fields, `Vec`, `HashMap`, `Option`, parameters and closures. All three code generators now give the same result.
+
 ## `v0.9.0`
 
 ### Unboxed `Decimal` in WASM (`VELO-SPEC-041`)

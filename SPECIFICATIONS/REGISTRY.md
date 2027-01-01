@@ -81,6 +81,7 @@
 | `VELO-SPEC-043` | 0.9.0 | `.to_string()`, `std::math` ampliado (`sqrt`, `pow`, `average`…) y `std::random` | `TESTED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-043-to-string-math-random.md` |
 | `VELO-SPEC-044` | 0.9.0 | `std::time`: `Date`, `DateTime` UTC y reloj del sistema con `clock.read` / `--allow-clock` | `TESTED` | `SPECIFICATIONS/RUNTIME/VELO-SPEC-044-std-time.md` |
 | `VELO-SPEC-045` | 0.10.0-dev | Regiones de Memoria por Bucle en WASM: liberación durante el bucle, conservando las variables vivas | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-045-wasm-loop-regions.md` |
+| `VELO-SPEC-046` | 0.10.0-dev | Copias Independientes de `struct` y Tuplas `Copy` en los tres generadores de código | `TESTED` | `SPECIFICATIONS/COMPILER/VELO-SPEC-046-independent-copies.md` |
 
 ---
 

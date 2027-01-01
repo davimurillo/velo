@@ -2526,6 +2526,12 @@ fn emit_inst(
             if ir_to_valtype(&inst.ty) == ValType::I32 {
                 b.i32_wrap_i64();
             }
+            // A `Copy` payload stays in the `Result`: changing what was read must not change it.
+            if inst.ty.is_aggregate() && ctx.module.is_type_copy(&inst.ty) {
+                let (sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+                b.i32_const(sz as i32);
+                b.call(rt.mem_clone);
+            }
             b.local_set(dst);
         }
         InstKind::ResultUnwrapErr(res) => {

@@ -169,6 +169,10 @@ name = "wasm_call_regions_acceptance"
 path = "precision/wasm_call_regions_acceptance.rs"
 
 [[test]]
+name = "copy_values_acceptance"
+path = "semantics/copy_values_acceptance.rs"
+
+[[test]]
 name = "wasm_loop_regions_acceptance"
 path = "precision/wasm_loop_regions_acceptance.rs"
 
