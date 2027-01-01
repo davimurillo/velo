@@ -1813,8 +1813,15 @@ fn emit_inst(
             b.i32_ne();
             b.local_set(dst);
         }
-        InstKind::TaskEffectBarrier => {
+        InstKind::TaskEffectBarrier
+        | InstKind::BatchNext { .. }
+        | InstKind::BatchEnd(_) => {
             b.i32_const(0);
+            b.local_set(dst);
+        }
+        // WASM has one thread: every call is made when its result is asked for.
+        InstKind::BatchStart { .. } => {
+            b.i64_const(0);
             b.local_set(dst);
         }
         InstKind::ErrorFromCode(v) => {

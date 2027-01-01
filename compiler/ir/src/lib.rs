@@ -842,6 +842,23 @@ pub enum InstKind {
         args: Vec<ValueId>,
     },
 
+    // Independent calls that native code may make ahead of time on other threads, while the
+    // program still collects their results in order (`VELO-SPEC-049`). WASM ignores them.
+    /// Announces `len` calls: one function with each element of a collection, or each function
+    /// of a `Vec` with the same argument. The result identifies the batch.
+    BatchStart {
+        calls: ValueId,
+        arg: ValueId,
+        len: ValueId,
+    },
+    /// The next `CallIndirect` of the block is call `index` of the batch.
+    BatchNext {
+        batch: ValueId,
+        index: ValueId,
+    },
+    /// No more results will be asked for.
+    BatchEnd(ValueId),
+
     MakeDynamicMoney {
         currency: ValueId,
         amount: ValueId,
@@ -1114,6 +1131,9 @@ impl InstKind {
             Self::ClosureEnvGet { env, .. } => { f(*env); }
             Self::MakeClosure { env, .. } => { env.iter().for_each(|v| f(*v)); }
             Self::CallIndirect { callee, args } => { f(*callee); args.iter().for_each(|v| f(*v)); }
+            Self::BatchStart { calls, arg, len } => { f(*calls); f(*arg); f(*len); }
+            Self::BatchNext { batch, index } => { f(*batch); f(*index); }
+            Self::BatchEnd(batch) => { f(*batch); }
             Self::MakeDynamicMoney { currency, amount } => { f(*currency); f(*amount); }
             Self::EnumNew { fields, .. } => { fields.iter().for_each(|v| f(*v)); }
             Self::EnumField { base, .. } => { f(*base); }
@@ -4960,6 +4980,8 @@ impl<'a> FnLowerer<'a> {
         let zero = self.emit(IrType::I64, InstKind::ConstInt(0), span);
         self.emit(IrType::Unit, InstKind::LocalSet(idx_local, zero), span);
         self.emit(IrType::Unit, InstKind::LocalSet(len_local, len_v), span);
+        let start = InstKind::BatchStart { calls: fn_val, arg: col_val, len: len_v };
+        let batch = self.emit(IrType::I64, start, span);
 
         let header_bb = self.new_block();
         let body_bb = self.new_block();
@@ -4996,6 +5018,7 @@ impl<'a> FnLowerer<'a> {
                 span,
             )
         };
+        self.emit(IrType::Unit, InstKind::BatchNext { batch, index: cur_i }, span);
         let mapped = self.emit(
             out_elem_ty,
             InstKind::CallIndirect {
@@ -5029,6 +5052,7 @@ impl<'a> FnLowerer<'a> {
         self.terminate(Terminator::Jump(header_bb));
 
         self.switch_to(exit_bb);
+        self.emit(IrType::Unit, InstKind::BatchEnd(batch), span);
         self.emit(out_vec_ty, InstKind::LocalGet(out_local), span)
     }
 
@@ -5056,6 +5080,8 @@ impl<'a> FnLowerer<'a> {
         let zero = self.emit(IrType::I64, InstKind::ConstInt(0), span);
         self.emit(IrType::Unit, InstKind::LocalSet(idx_local, zero), span);
         self.emit(IrType::Unit, InstKind::LocalSet(len_local, len_v), span);
+        let start = InstKind::BatchStart { calls: pred_val, arg: col_val, len: len_v };
+        let batch = self.emit(IrType::I64, start, span);
 
         let header_bb = self.new_block();
         let body_bb = self.new_block();
@@ -5094,6 +5120,7 @@ impl<'a> FnLowerer<'a> {
                 span,
             )
         };
+        self.emit(IrType::Unit, InstKind::BatchNext { batch, index: cur_i }, span);
         let keep = self.emit(
             IrType::Bool,
             InstKind::CallIndirect {
@@ -5156,6 +5183,7 @@ impl<'a> FnLowerer<'a> {
         self.terminate(Terminator::Jump(header_bb));
 
         self.switch_to(exit_bb);
+        self.emit(IrType::Unit, InstKind::BatchEnd(batch), span);
         self.emit(out_vec_ty, InstKind::LocalGet(out_local), span)
     }
 
@@ -5362,6 +5390,9 @@ impl<'a> FnLowerer<'a> {
         );
         let len_v = self.emit(IrType::I64, InstKind::VecLen(works_ref0), span);
         self.emit(IrType::Unit, InstKind::LocalSet(n_loc, len_v), span);
+        let token = self.emit(IrType::CancelToken, InstKind::LocalGet(token_loc), span);
+        let start = InstKind::BatchStart { calls: works_ref0, arg: token, len: len_v };
+        let batch = self.emit(IrType::I64, start, span);
 
         // Phase 1: Task execution loop
         let cond_bb = self.new_block();
@@ -5470,6 +5501,7 @@ impl<'a> FnLowerer<'a> {
             span,
         );
         let tok_arg = self.emit(IrType::CancelToken, InstKind::LocalGet(token_loc), span);
+        self.emit(IrType::Unit, InstKind::BatchNext { batch, index: i_now }, span);
         let task_res = self.emit(
             work_ret_ty,
             InstKind::CallIndirect {
@@ -5596,6 +5628,7 @@ impl<'a> FnLowerer<'a> {
 
         // Phase 2: cleanup_init_bb -> run all registered cleanup hooks deterministically
         self.switch_to(cleanup_init_bb);
+        self.emit(IrType::Unit, InstKind::BatchEnd(batch), span);
         let z_cl = self.emit(IrType::I64, InstKind::ConstInt(0), span);
         self.emit(IrType::Unit, InstKind::LocalSet(idx_loc, z_cl), span);
         self.terminate(Terminator::Jump(cleanup_cond_bb));
@@ -7377,6 +7410,18 @@ fn verify_inst(
                     message: format!("extern call target ExternFuncId({}) out of bounds", callee.0),
                 });
             }
+        }
+        InstKind::BatchStart { calls, arg, len } => {
+            require_val(func, *calls, val_types, errors);
+            require_val(func, *arg, val_types, errors);
+            require_val(func, *len, val_types, errors);
+        }
+        InstKind::BatchNext { batch, index } => {
+            require_val(func, *batch, val_types, errors);
+            require_val(func, *index, val_types, errors);
+        }
+        InstKind::BatchEnd(batch) => {
+            require_val(func, *batch, val_types, errors);
         }
         InstKind::CallIndirect { callee, args } => {
             if let Some(IrType::Fn {

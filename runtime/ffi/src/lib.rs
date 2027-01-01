@@ -5,7 +5,13 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+#[cfg(unix)]
+mod parallel;
+#[cfg(not(unix))]
+mod sequential;
 mod region;
+#[cfg(unix)]
+mod threads;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -87,6 +93,7 @@ fn trap_status(status: AbiStatus) -> ! {
 /// straight to fd 2 and libc `exit`, so the trap path does not link `std::io`/`std::process`
 /// (panic-free, VELO-SPEC-039 §2.4); `process::exit` would not flush Rust buffers either.
 fn trap_exit(status: i32) -> ! {
+    region::trapping(status, &[]);
     #[cfg(unix)]
     {
         const PREFIX: &[u8] = b"VELO runtime error: status ";
@@ -320,13 +327,26 @@ pub unsafe extern "C" fn velo_abi_v0_1_print_dec(dec: *const AbiDecimal) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn velo_abi_v0_1_assert_fail(ptr: *const u8, len: u64) -> ! {
-    if !ptr.is_null() && len > 0 {
-        let bytes = unsafe { slice::from_raw_parts(ptr, len as usize) };
-        let mut err = io::stderr().lock();
-        let _ = err.write_all(bytes);
-        let _ = err.write_all(b"\n");
+    let message = unsafe { raw_bytes(ptr, len) };
+    region::trapping(AbiStatus::AssertionFailed as i32, message);
+    fail(AbiStatus::AssertionFailed as i32, message)
+}
+
+/// Ends the program with `status`, after printing `message` if there is one.
+fn fail(status: i32, message: &[u8]) -> ! {
+    if !message.is_empty() {
+        #[cfg(unix)]
+        for part in [message, b"\n"] {
+            unsafe { write_all_fd(2, part.as_ptr(), part.len()) };
+        }
+        #[cfg(not(unix))]
+        {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(message);
+            let _ = err.write_all(b"\n");
+        }
     }
-    trap_status(AbiStatus::AssertionFailed);
+    trap_exit(status)
 }
 
 #[unsafe(no_mangle)]

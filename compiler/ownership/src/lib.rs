@@ -818,6 +818,9 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
             out.extend(args.iter().copied());
             out
         }
+        InstKind::BatchStart { calls, arg, len } => vec![*calls, *arg, *len],
+        InstKind::BatchNext { batch, index } => vec![*batch, *index],
+        InstKind::BatchEnd(batch) => vec![*batch],
         InstKind::ClosureEnvNew { fields, .. } => fields.clone(),
 
         InstKind::DecRound { val, scale, mode } => vec![*val, *scale, *mode],

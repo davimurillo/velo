@@ -28,6 +28,15 @@
 - Los programas nativos liberan memoria al terminar cada función y durante los bucles largos, como WASM. 200.000 copias de una lista pasan de `4 GB` a `2 MB` y van 10 veces más rápido; 3 millones de textos pasan de `98 MB` a `2 MB`, un 40 % más rápido. `veloc` nativo se compila a sí mismo con `222 MB` en vez de `1.486 MB`, un 20 % más rápido.
 - No se aplica a los bucles que modifican un `HashMap` que sigue en uso, a los closures ni al código externo, ni a los programas que exportan funciones a C.
 
+### Varios Hilos en Nativo (`VELO-SPEC-049`)
+- Los programas nativos reparten entre los núcleos las llamadas de `.map`, `.filter` y `TaskGroup` cuando eso ahorra tiempo, sin cambiar el programa. Con 12 núcleos, un `.map` con cálculos y textos pasa de `669 ms` a `72 ms`, y un grupo de 40 tareas de `406 ms` a `58 ms`.
+- El resultado es siempre el de un solo hilo: mismo orden, mismos errores y mismas cancelaciones. Las funciones con efectos, o que modifican lo que capturaron, van en un solo hilo.
+- El trabajo pequeño no se reparte, y un programa que nunca reparte no va más lento. `VELO_THREADS=n` fija el máximo; `VELO_THREADS=1` lo desactiva.
+- WASM sigue usando un hilo.
+
+### Listas más Rápidas en Nativo
+- Leer y cambiar elementos de una lista necesita menos instrucciones. `veloc` nativo se compila a sí mismo un 15 % más rápido. Un bucle que solo hace `push` en una lista de listas tarda un 4 % más.
+
 ### Corregido
 - `let mut r = &x` permitía cambiar `x` aunque fuera inmutable. Ahora es `E0401`.
 - Los programas con `Decimal` se compilaban cada vez a un archivo distinto, aunque equivalente. Ahora el mismo programa da siempre el mismo archivo.

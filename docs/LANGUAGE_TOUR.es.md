@@ -207,6 +207,7 @@ fn sum_values<T: Valued, U: Valued>(a: &T, b: &U) -> Decimal {
 - **Valores funcionales uniformes (`fn(P1, ...) -> R`):** Pasa funciones nombradas o *closures* con captura por valor (`|x| ...`, `|| ...`) como argumentos, almacénalos en variables o retórnalos desde funciones de orden superior. Los *closures* mueven capturas no-`Copy` (`E0402`), prohíben capturar referencias o slices (`E0312`) y son puros por defecto (`E0501`).
 - **Slices inmutables verificados por límites (`&[T]`):** Extrae vistas (`v[1..4]`, `v.as_slice()`) y sub-slices (`s[0..2]`) sin copiar elementos; cualquier rango o índice fuera de límites dispara determinísticamente `AbiStatus::IndexOutOfBounds (9)`, y la procedencia de préstamos NLL impide mutar el `Vec` subyacente mientras el slice esté vivo (`E0403`) o retornar un slice colgante (`E0404`).
 - **Combinadores funcionales:** Encadena `.filter()`, `.map()` y `.fold()` sobre `Vec<T>` y `&[T]` con evaluación determinista izquierda-a-derecha.
+- **Varios núcleos en nativo (`VELO-SPEC-049`):** `.map()` y `.filter()` reparten el trabajo grande entre los núcleos, con el mismo resultado. `VELO_THREADS=n` fija el máximo de hilos.
 
 ```velo
 fn make_tax_multiplier(rate: Decimal) -> fn(Decimal) -> Decimal {
@@ -244,6 +245,7 @@ assert(join(balances.keys().as_slice(), ", ") == "USD")
 
 - **Política `fail_fast` por defecto:** `TaskGroup::<T>::new()` cancela tareas hermanas de inmediato ante el primer fallo no recuperado (`AbiStatus::TaskCancelled = 11`), espera obligatoriamente cada *hook* de limpieza (`spawn_with_cleanup`) y preserva todos los errores secundarios en `TaskReport<T>`.
 - **Efecto *Default Deny* (`E0501`):** Crear, agregar tareas, cancelar o ejecutar un `TaskGroup<T>` requiere `effects [concurrency.task]` (o `effects [concurrency]`), y `.run()` consume el Ownership del grupo (`E0402` si se reutiliza). La cancelación nunca revierte silenciosamente efectos externos ya ejecutados.
+- **Varios núcleos en nativo (`VELO-SPEC-049`):** las tareas sin efectos se ejecutan en paralelo cuando eso ahorra tiempo. El resultado es el mismo que con un solo hilo.
 
 ```velo
 fn run_quotes() -> Result<Decimal, Error> effects [concurrency.task] {

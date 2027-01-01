@@ -5,18 +5,22 @@
 //! survivor moves: native aggregates are held by value, so only `String` and `Vec` point into the
 //! region, and a helper per type adjusts those pointers in place.
 
+mod batch;
+
+use self::batch::{Batch, find_batches};
+pub(crate) use self::batch::DECLARATIONS as BATCH_DECLARATIONS;
 use crate::llvm::{llvm_type, llvm_type_size_align};
 use crate::wasm_loop::{Loop, find_loops};
 use crate::wasm_region::{Regions, is_decimal_box, is_scalar, region_callees};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use velo_ir::{FuncId, InstKind, Instruction, IrFunction, IrModule, IrType};
+use velo_ir::{FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, ValueId};
 
 pub(crate) const DECLARATIONS: &str = "\
-@velo_region_base = external global ptr
-@velo_region_top = external global ptr
+@velo_region_main = external global { ptr, ptr, ptr }
+declare ptr @velo_abi_v0_10_region() nounwind willreturn memory(none)
 declare void @velo_abi_v0_10_region_init()
-declare ptr @velo_abi_v0_10_region_clone(ptr, i64, i64)
+declare ptr @velo_abi_v0_10_region_clone(ptr, i64, i64, i64)
 declare void @velo_abi_v0_10_region_slide(ptr, ptr)
 ";
 
@@ -58,19 +62,34 @@ pub(crate) struct NativeRegions<'a> {
     ir: &'a IrModule,
     regions: Regions,
     loops: HashMap<FuncId, Vec<Loop>>,
+    /// Calls that may run on other threads, by function and `BatchStart`.
+    batches: Vec<((FuncId, ValueId), Batch)>,
+    /// The program may start threads.
+    threads: bool,
+    /// The function being emitted.
+    current: FuncId,
     /// Types that need a helper; its number is the position.
     helpers: Vec<IrType>,
 }
 
 impl<'a> NativeRegions<'a> {
     pub(crate) fn new(ir: &'a IrModule, enabled: bool) -> Self {
-        let mut r =
-            NativeRegions { ir, regions: Regions::new(), loops: HashMap::new(), helpers: vec![] };
+        let mut r = NativeRegions {
+            ir,
+            regions: Regions::new(),
+            loops: HashMap::new(),
+            batches: vec![],
+            threads: false,
+            current: FuncId(0),
+            helpers: vec![],
+        };
         if enabled {
             r.regions = region_callees(ir, allocates)
                 .map(|f| (f.id, (!r.is_flat(&f.return_type)).then_some(0)))
                 .collect();
             r.loops = find_loops(ir, &r.regions, &allocates);
+            r.batches = find_batches(ir);
+            r.threads = !r.batches.is_empty();
         }
         r
     }
@@ -105,7 +124,9 @@ impl<'a> NativeRegions<'a> {
 
     /// Stack slots of the function: mark and limit of each loop, and a copy of each value that
     /// moves, so that its own slot can still become a register.
-    pub(crate) fn emit_slots(&self, func: &IrFunction, out: &mut String) {
+    pub(crate) fn emit_slots(&mut self, func: &IrFunction, out: &mut String) {
+        self.current = func.id;
+        self.emit_batch_slots(func, out);
         for (i, l) in self.loops.get(&func.id).into_iter().flatten().enumerate() {
             writeln!(out, "  %rmark_{i} = alloca ptr\n  %rlimit_{i} = alloca i64").unwrap();
             for (x, ty) in self.moved(func, l) {
@@ -133,9 +154,7 @@ impl<'a> NativeRegions<'a> {
         next_tmp: &mut impl FnMut() -> u32,
     ) -> Option<u32> {
         self.regions.get(&callee)?;
-        let mark = next_tmp();
-        writeln!(out, "  %t{mark} = load ptr, ptr @velo_region_top").unwrap();
-        Some(mark)
+        Some(self.emit_top(out, next_tmp))
     }
 
     /// After the call: keeps what the result `%val_{dst}` reaches and releases the rest.
@@ -147,8 +166,8 @@ impl<'a> NativeRegions<'a> {
         out: &mut String,
         next_tmp: &mut impl FnMut() -> u32,
     ) {
-        let [top, used, lbl] = [(); 3].map(|()| next_tmp());
-        writeln!(out, "  %t{top} = load ptr, ptr @velo_region_top").unwrap();
+        let top = self.emit_top(out, next_tmp);
+        let [used, lbl] = [(); 2].map(|()| next_tmp());
         writeln!(out, "  %t{used} = icmp ne ptr %t{top}, %t{mark}").unwrap();
         writeln!(out, "  br i1 %t{used}, label %rend_{lbl}, label %rok_{lbl}").unwrap();
         writeln!(out, "rend_{lbl}:").unwrap();
@@ -170,11 +189,34 @@ impl<'a> NativeRegions<'a> {
         out: &mut String,
         next_tmp: &mut impl FnMut() -> u32,
     ) {
-        let (t, h) = (llvm_type(ty), self.helper(ty));
+        let t = llvm_type(ty);
         let [a, b] = [(); 2].map(|()| next_tmp());
         writeln!(out, "  %t{a} = load {t}, ptr {slot}\n  store {t} %t{a}, ptr {copy}").unwrap();
-        writeln!(out, "  call void @velo_region_move_{h}(ptr {copy}, ptr %t{mark}, ptr %t{top})").unwrap();
+        self.emit_move_call(ty, copy, mark, top, out, next_tmp);
         writeln!(out, "  %t{b} = load {t}, ptr {copy}\n  store {t} %t{b}, ptr {slot}").unwrap();
+    }
+
+    /// Prepares the value in `slot` for `[mark, top)` to be released.
+    fn emit_move_call(
+        &mut self,
+        ty: &IrType,
+        slot: &str,
+        mark: u32,
+        top: u32,
+        out: &mut String,
+        next_tmp: &mut impl FnMut() -> u32,
+    ) {
+        let h = self.helper(ty);
+        let [mi, ti, size, back] = [(); 4].map(|()| next_tmp());
+        writeln!(
+            out,
+            "  %t{mi} = ptrtoint ptr %t{mark} to i64
+  %t{ti} = ptrtoint ptr %t{top} to i64
+  %t{size} = sub i64 %t{ti}, %t{mi}
+  %t{back} = sub i64 0, %t{size}
+  call void @velo_region_move_{h}(ptr {slot}, i64 %t{mi}, i64 %t{size}, i64 %t{back})"
+        )
+        .unwrap();
     }
 
     /// Code for the jump that ends block `from`: notes the mark when it enters a loop and, when
@@ -192,18 +234,17 @@ impl<'a> NativeRegions<'a> {
         let back = loops[i].blocks.contains(&(from as usize));
         let moved = self.moved(func, &loops[i]);
         if !back {
-            let top = next_tmp();
-            writeln!(out, "  %t{top} = load ptr, ptr @velo_region_top").unwrap();
+            let top = self.emit_top(out, next_tmp);
             writeln!(out, "  store ptr %t{top}, ptr %rmark_{i}").unwrap();
-            let limit = emit_limit(top, out, next_tmp);
+            let limit = self.emit_limit(top, out, next_tmp);
             writeln!(out, "  store i64 %t{limit}, ptr %rlimit_{i}").unwrap();
             return;
         }
-        let [top, mark, ti, mi, used, limit, full, lbl] = [(); 8].map(|()| next_tmp());
+        let top = self.emit_top(out, next_tmp);
+        let [mark, ti, mi, used, limit, full, lbl] = [(); 7].map(|()| next_tmp());
         writeln!(
             out,
-            "  %t{top} = load ptr, ptr @velo_region_top
-  %t{mark} = load ptr, ptr %rmark_{i}
+            "  %t{mark} = load ptr, ptr %rmark_{i}
   %t{ti} = ptrtoint ptr %t{top} to i64
   %t{mi} = ptrtoint ptr %t{mark} to i64
   %t{used} = sub i64 %t{ti}, %t{mi}
@@ -218,12 +259,12 @@ rel_{lbl}:"
             self.emit_move(ty, &slot, &copy, mark, top, out, next_tmp);
         }
         // limit = release limit + (kept << growth)
-        let [new, ni, kept, twice, good, shift, extra, sum] = [(); 8].map(|()| next_tmp());
+        writeln!(out, "  call void @velo_abi_v0_10_region_slide(ptr %t{mark}, ptr %t{top})").unwrap();
+        let new = self.emit_top(out, next_tmp);
+        let [ni, kept, twice, good, shift, extra, sum] = [(); 7].map(|()| next_tmp());
         writeln!(
             out,
-            "  call void @velo_abi_v0_10_region_slide(ptr %t{mark}, ptr %t{top})
-  %t{new} = load ptr, ptr @velo_region_top
-  %t{ni} = ptrtoint ptr %t{new} to i64
+            "  %t{ni} = ptrtoint ptr %t{new} to i64
   %t{kept} = sub i64 %t{ni}, %t{mi}
   %t{twice} = shl i64 %t{kept}, 1
   %t{good} = icmp ult i64 %t{twice}, %t{used}
@@ -231,7 +272,7 @@ rel_{lbl}:"
   %t{extra} = shl i64 %t{kept}, %t{shift}"
         )
         .unwrap();
-        let base = emit_limit(new, out, next_tmp);
+        let base = self.emit_limit(new, out, next_tmp);
         writeln!(
             out,
             "  %t{sum} = add i64 %t{base}, %t{extra}
@@ -242,19 +283,56 @@ rnext_{lbl}:"
         .unwrap();
     }
 
-    /// `move_N(slot, mark, top)`: copies what the value in `slot` reaches in `[mark, top)` to the
-    /// top of the region and leaves in `slot` the addresses it will have once slid to `mark`.
+    /// The region of the current thread, as an LLVM operand.
+    fn emit_region(&self, out: &mut String, next_tmp: &mut impl FnMut() -> u32) -> String {
+        if !self.threads {
+            return "@velo_region_main".to_string();
+        }
+        let region = next_tmp();
+        writeln!(out, "  %t{region} = call ptr @velo_abi_v0_10_region()").unwrap();
+        format!("%t{region}")
+    }
+
+    /// Reads the top of the region.
+    fn emit_top(&self, out: &mut String, next_tmp: &mut impl FnMut() -> u32) -> u32 {
+        let region = self.emit_region(out, next_tmp);
+        let [slot, top] = [(); 2].map(|()| next_tmp());
+        writeln!(
+            out,
+            "  %t{slot} = getelementptr inbounds i8, ptr {region}, i64 8
+  %t{top} = load ptr, ptr %t{slot}"
+        )
+        .unwrap();
+        top
+    }
+
+    /// `MIN_RELEASE` plus a fraction of the memory in use when the top is `%t{top}`.
+    fn emit_limit(&self, top: u32, out: &mut String, next_tmp: &mut impl FnMut() -> u32) -> u32 {
+        let region = self.emit_region(out, next_tmp);
+        let [base, bi, ti, used, part, limit] = [(); 6].map(|()| next_tmp());
+        writeln!(
+            out,
+            "  %t{base} = load ptr, ptr {region}
+  %t{bi} = ptrtoint ptr %t{base} to i64
+  %t{ti} = ptrtoint ptr %t{top} to i64
+  %t{used} = sub i64 %t{ti}, %t{bi}
+  %t{part} = lshr i64 %t{used}, {MEMORY_SHIFT}
+  %t{limit} = add i64 %t{part}, {MIN_RELEASE}"
+        )
+        .unwrap();
+        limit
+    }
+
+    /// `move_N(slot, lo, size, back)`: copies what the value in `slot` reaches in `[lo, lo + size)`
+    /// to the top of the region and leaves in `slot` the addresses of the copies plus `back`: those
+    /// they will have once slid, or 0 to copy from the region of another thread.
     pub(crate) fn emit_helpers(&mut self, out: &mut String) {
         let mut n = 0;
         while n < self.helpers.len() {
             let ty = self.helpers[n].clone();
             writeln!(
                 out,
-                "define internal void @velo_region_move_{n}(ptr %slot, ptr %mark, ptr %top) {{
-  %ti = ptrtoint ptr %top to i64
-  %mi = ptrtoint ptr %mark to i64
-  %delta = sub i64 %ti, %mi
-  %back = sub i64 0, %delta"
+                "define internal void @velo_region_move_{n}(ptr %slot, i64 %lo, i64 %size, i64 %back) {{"
             )
             .unwrap();
             self.emit_helper_body(&ty, out);
@@ -272,13 +350,13 @@ rnext_{lbl}:"
             IrType::String => out.push_str(
                 "  %p = load ptr, ptr %slot
   %pi = ptrtoint ptr %p to i64
-  %off = sub i64 %pi, %mi
-  %in = icmp ult i64 %off, %delta
+  %off = sub i64 %pi, %lo
+  %in = icmp ult i64 %off, %size
   br i1 %in, label %copy, label %done
 copy:
   %lp = getelementptr inbounds i8, ptr %slot, i64 8
   %len = load i64, ptr %lp
-  %q = call ptr @velo_abi_v0_10_region_clone(ptr %p, i64 %len, i64 %len)
+  %q = call ptr @velo_abi_v0_10_region_clone(ptr %p, i64 %len, i64 %len, i64 %back)
   %r = getelementptr i8, ptr %q, i64 %back
   store ptr %r, ptr %slot
   br label %done
@@ -301,7 +379,7 @@ done:
   br i1 %some, label %full, label %done
 full:
   %pp = getelementptr inbounds {t}, ptr %slot, i32 0, i32 {index}
-  call void @velo_region_move_{h}(ptr %pp, ptr %mark, ptr %top)
+  call void @velo_region_move_{h}(ptr %pp, i64 %lo, i64 %size, i64 %back)
   br label %done
 done:"
                 )
@@ -325,7 +403,7 @@ done:"
                     writeln!(
                         out,
                         "  %f{i} = getelementptr inbounds {t}, ptr %slot, i32 0, i32 {i}
-  call void @velo_region_move_{h}(ptr %f{i}, ptr %mark, ptr %top)"
+  call void @velo_region_move_{h}(ptr %f{i}, i64 %lo, i64 %size, i64 %back)"
                     )
                     .unwrap();
                 }
@@ -344,7 +422,7 @@ done:"
   %none = icmp eq ptr %v, null
   br i1 %none, label %done, label %head
 head:
-  %h = call ptr @velo_abi_v0_10_region_clone(ptr %v, i64 32, i64 32)
+  %h = call ptr @velo_abi_v0_10_region_clone(ptr %v, i64 32, i64 32, i64 %back)
   %hr = getelementptr i8, ptr %h, i64 %back
   store ptr %hr, ptr %slot
   %data = load ptr, ptr %h
@@ -359,8 +437,9 @@ head:
             out.push_str(
                 "  %di = ptrtoint ptr %data to i64
   %de = add i64 %di, %bytes
-  %before = icmp ule i64 %de, %mi
-  %after = icmp uge i64 %di, %ti
+  %hi = add i64 %lo, %size
+  %before = icmp ule i64 %de, %lo
+  %after = icmp uge i64 %di, %hi
   %away = or i1 %before, %after
   br i1 %away, label %done, label %body
 body:
@@ -368,7 +447,7 @@ body:
             );
         }
         out.push_str(
-            "  %d = call ptr @velo_abi_v0_10_region_clone(ptr %data, i64 %used, i64 %bytes)
+            "  %d = call ptr @velo_abi_v0_10_region_clone(ptr %data, i64 %used, i64 %bytes, i64 %back)
   %dr = getelementptr i8, ptr %d, i64 %back
   store ptr %dr, ptr %h
 ",
@@ -387,27 +466,11 @@ next:
   br i1 %more, label %each, label %done
 each:
   %e = getelementptr inbounds i8, ptr %d, i64 %i
-  call void @velo_region_move_{h}(ptr %e, ptr %mark, ptr %top)
+  call void @velo_region_move_{h}(ptr %e, i64 %lo, i64 %size, i64 %back)
   %i1 = add i64 %i, {size}
   br label %next
 done:"
         )
         .unwrap();
     }
-}
-
-/// `MIN_RELEASE` plus a fraction of the memory in use when the top is `%t{top}`.
-fn emit_limit(top: u32, out: &mut String, next_tmp: &mut impl FnMut() -> u32) -> u32 {
-    let [base, bi, ti, used, part, limit] = [(); 6].map(|()| next_tmp());
-    writeln!(
-        out,
-        "  %t{base} = load ptr, ptr @velo_region_base
-  %t{bi} = ptrtoint ptr %t{base} to i64
-  %t{ti} = ptrtoint ptr %t{top} to i64
-  %t{used} = sub i64 %t{ti}, %t{bi}
-  %t{part} = lshr i64 %t{used}, {MEMORY_SHIFT}
-  %t{limit} = add i64 %t{part}, {MIN_RELEASE}"
-    )
-    .unwrap();
-    limit
 }

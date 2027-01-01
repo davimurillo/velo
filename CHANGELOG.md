@@ -28,6 +28,15 @@
 - Native programs now release memory when a function returns and during long loops, like WASM. 200,000 copies of a list go from `4 GB` to `2 MB` and run 10 times faster; 3 million texts go from `98 MB` to `2 MB`, 40% faster. Native `veloc` compiles itself in `222 MB` instead of `1,486 MB`, 20% faster.
 - It does not apply to loops that modify a `HashMap` still in use, closures or external code, nor to programs that export functions to C.
 
+### Several Threads in Native Code (`VELO-SPEC-049`)
+- Native programs share the calls of `.map`, `.filter` and `TaskGroup` among the cores when that saves time, without changing the program. On 12 cores, a `.map` with calculations and text goes from `669 ms` to `72 ms`, and a group of 40 tasks from `406 ms` to `58 ms`.
+- The result is always that of one thread: same order, same errors, same cancellations. Functions with effects, or that change what they captured, run on one thread.
+- Small work is not shared, and a program that never shares work does not get slower. `VELO_THREADS=n` sets the maximum; `VELO_THREADS=1` turns it off.
+- WASM still uses one thread.
+
+### Faster Lists in Native Code
+- Reading and changing elements of a list takes fewer instructions. Native `veloc` compiles itself 15% faster. A loop that only does `push` in a list of lists takes 4% longer.
+
 ### Fixed
 - `let mut r = &x` allowed changing `x` even if it was immutable. It is now `E0401`.
 - Programs with `Decimal` compiled to a different file each time, although equivalent. The same program now always gives the same file.

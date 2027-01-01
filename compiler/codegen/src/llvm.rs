@@ -38,7 +38,8 @@ const VEC_INLINE_LL: &str = r#"
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 ; VELO-SPEC-039 §2.6: inline vector/slice element access (same semantics and trap status 9 as the
 ; runtime `velo_abi_v0_2_vec_elem_ptr` / `velo_abi_v0_3_slice_elem_ptr`, without a call per element).
-define internal ptr @velo_vec_elem_ptr_inl(ptr %v, i64 %idx) alwaysinline {
+; The element size is always a constant here, equal to the one in the header.
+define internal ptr @velo_vec_elem_ptr_inl(ptr %v, i64 %idx, i64 %esz) alwaysinline {
   %lp = getelementptr inbounds i8, ptr %v, i64 8
   %len = load i64, ptr %lp
   %ok = icmp ult i64 %idx, %len
@@ -48,8 +49,6 @@ oob:
   unreachable
 in:
   %data = load ptr, ptr %v
-  %ep = getelementptr inbounds i8, ptr %v, i64 24
-  %esz = load i64, ptr %ep
   %off = mul i64 %idx, %esz
   %r = getelementptr inbounds i8, ptr %data, i64 %off
   ret ptr %r
@@ -70,7 +69,7 @@ in:
   %r = getelementptr inbounds i8, ptr %data, i64 %off
   ret ptr %r
 }
-define internal void @velo_vec_push_inl(ptr %v, ptr %elem) alwaysinline {
+define internal void @velo_vec_push_inl(ptr %v, ptr %elem, i64 %esz) alwaysinline {
   %lp = getelementptr inbounds i8, ptr %v, i64 8
   %len = load i64, ptr %lp
   %cp = getelementptr inbounds i8, ptr %v, i64 16
@@ -79,8 +78,6 @@ define internal void @velo_vec_push_inl(ptr %v, ptr %elem) alwaysinline {
   br i1 %room, label %fast, label %slow, !prof !{!"branch_weights", i32 1000, i32 1}
 fast:
   %data = load ptr, ptr %v
-  %ep = getelementptr inbounds i8, ptr %v, i64 24
-  %esz = load i64, ptr %ep
   %off = mul i64 %len, %esz
   %dst = getelementptr inbounds i8, ptr %data, i64 %off
   call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %elem, i64 %esz, i1 false)
@@ -608,6 +605,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare ptr @velo_abi_v0_2_vec_pop_ptr(ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_alloc(i64, i64)").unwrap();
     out.push_str(crate::llvm_region::DECLARATIONS);
+    out.push_str(crate::llvm_region::BATCH_DECLARATIONS);
     writeln!(out, "declare ptr @velo_abi_v0_3_vec_data_ptr(ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_3_slice_check_bounds(i64, i64, i64)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_slice_elem_ptr(ptr, i64, i64, i64)").unwrap();
@@ -731,6 +729,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         emit_function(module, func, &fn_names, &mut regions, &mut dec_specs, &mut out);
         writeln!(out).unwrap();
     }
+    regions.emit_batches(&fn_names, &mut out);
     regions.emit_helpers(&mut out);
     emit_dec_specializations(&dec_specs, &mut out);
 
@@ -1244,6 +1243,15 @@ fn llvm_enum_payload_words(module: &IrModule, eid: velo_ir::EnumId) -> usize {
     max_payload_bytes.div_ceil(8)
 }
 
+/// Size of the elements of a `Vec`, given by value or by reference.
+fn vec_elem_size(module: &IrModule, ty: &IrType) -> usize {
+    match ty {
+        IrType::Ref { inner, .. } => vec_elem_size(module, inner),
+        IrType::Vec(elem) => llvm_type_size_align(module, elem).0,
+        other => unreachable!("not a Vec: {other:?}"),
+    }
+}
+
 /// Stores a reference to the element at `%t{ep}`: aggregates are referenced by address, any other
 /// value (a `Vec` is a handle) by itself.
 fn store_element_ref(
@@ -1350,6 +1358,7 @@ fn emit_function(
     for &spec in passes {
     let pfx = if plan.is_some() && !spec { "gbb" } else { "bb" };
     for bb in &func.blocks {
+        let mut next_call = None;
         writeln!(out, "{pfx}{}:", bb.id.0).unwrap();
         for inst in &bb.instructions {
             let dst = inst.result.0;
@@ -2352,7 +2361,7 @@ fn emit_function(
                 InstKind::CancelTokenCancel(tok) => {
                     let tp = next_tmp();
                     writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", tok.0).unwrap();
-                    writeln!(out, "  store i32 1, ptr %t{tp}").unwrap();
+                    writeln!(out, "  store atomic i32 1, ptr %t{tp} monotonic, align 4").unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::CancelTokenIsCancelled(tok) => {
@@ -2361,7 +2370,7 @@ fn emit_function(
                     let tc = next_tmp();
                     let tz = next_tmp();
                     writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", tok.0).unwrap();
-                    writeln!(out, "  %t{tv} = load i32, ptr %t{tp}").unwrap();
+                    writeln!(out, "  %t{tv} = load atomic i32, ptr %t{tp} monotonic, align 4").unwrap();
                     writeln!(out, "  %t{tc} = icmp ne i32 %t{tv}, 0").unwrap();
                     writeln!(out, "  %t{tz} = zext i1 %t{tc} to i32").unwrap();
                     writeln!(out, "  store i32 %t{tz}, ptr %val_{dst}").unwrap();
@@ -2401,7 +2410,7 @@ fn emit_function(
                     for ev in elems {
                         writeln!(
                             out,
-                            "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{})",
+                            "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{}, i64 {esz})",
                             ev.0
                         )
                         .unwrap();
@@ -2416,17 +2425,19 @@ fn emit_function(
                     writeln!(out, "  store i64 %t{lv}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecPush { vec, value } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
                     let vp = next_tmp();
                     writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
                     writeln!(
                         out,
-                        "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{})",
+                        "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{}, i64 {esz})",
                         value.0
                     )
                     .unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecGet { vec, index } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
                     let vp = next_tmp();
                     let iv = next_tmp();
                     let ep = next_tmp();
@@ -2435,19 +2446,20 @@ fn emit_function(
                     writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv})"
+                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv}, i64 {esz})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {dst_ty}, ptr %t{ep}").unwrap();
                     writeln!(out, "  store {dst_ty} %t{ev}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecElemRef { vec, index } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
                     let (vp, iv, ep) = (next_tmp(), next_tmp(), next_tmp());
                     writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
                     writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv})"
+                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv}, i64 {esz})"
                     )
                     .unwrap();
                     store_element_ref(&mut *out, &inst.ty, dst, ep, &mut next_tmp, &dst_ty);
@@ -2495,6 +2507,7 @@ fn emit_function(
                     writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecSet { vec, index, value } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
                     let vty = llvm_type(&val_types[value]);
                     let vp = next_tmp();
                     let iv = next_tmp();
@@ -2504,7 +2517,7 @@ fn emit_function(
                     writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv})"
+                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv}, i64 {esz})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {vty}, ptr %val_{}", value.0).unwrap();
@@ -2603,6 +2616,7 @@ fn emit_function(
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecSwap { vec, i, j } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
                     let elem_ty = match &val_types[vec] {
                         IrType::Vec(e) => e.as_ref().clone(),
                         IrType::Ref { inner, .. } => match inner.as_ref() {
@@ -2624,12 +2638,12 @@ fn emit_function(
                     writeln!(out, "  %t{tj} = load i64, ptr %val_{}", j.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{pi} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{ti})"
+                        "  %t{pi} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{ti}, i64 {esz})"
                     )
                     .unwrap();
                     writeln!(
                         out,
-                        "  %t{pj} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{tj})"
+                        "  %t{pj} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{tj}, i64 {esz})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{vi} = load {elty}, ptr %t{pi}").unwrap();
@@ -2899,7 +2913,21 @@ fn emit_function(
                         writeln!(out, "  store %VeloFn %t{t1}, ptr %val_{dst}").unwrap();
                     }
                 }
+                InstKind::BatchStart { calls, arg, len } => {
+                    regions.emit_batch_start(dst, *calls, *arg, *len, out, &mut next_tmp);
+                }
+                InstKind::BatchNext { batch, index } => {
+                    next_call = regions.has_batch(*batch).then_some((*batch, *index));
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::BatchEnd(batch) => {
+                    regions.emit_batch_end(*batch, out, &mut next_tmp);
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
                 InstKind::CallIndirect { callee, args } => {
+                    let batched = next_call.take().map(|(batch, index)| {
+                        regions.emit_batch_call(batch, index, &inst.ty, dst, out, &mut next_tmp)
+                    });
                     let cfn = next_tmp();
                     let fnp = next_tmp();
                     let envp = next_tmp();
@@ -2920,6 +2948,9 @@ fn emit_function(
                     }
                     writeln!(out, ")").unwrap();
                     writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
+                    if let Some(done) = batched {
+                        writeln!(out, "  br label %{done}\n{done}:").unwrap();
+                    }
                 }
 
                 // DynamicMoney (`%VeloDynMoney = type { %VeloStr, %VeloDec }`)

@@ -699,6 +699,9 @@ impl<'a> Analysis<'a> {
             }
             InstKind::ExternCall { .. }
             | InstKind::CallIndirect { .. }
+            | InstKind::BatchStart { .. }
+            | InstKind::BatchNext { .. }
+            | InstKind::BatchEnd(_)
             | InstKind::MakeClosure { .. }
             | InstKind::ClosureEnvNew { .. }
             | InstKind::ClosureEnvGet { .. }

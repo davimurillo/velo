@@ -207,6 +207,7 @@ fn sum_values<T: Valued, U: Valued>(a: &T, b: &U) -> Decimal {
 - **Uniform function values (`fn(P1, ...) -> R`):** Pass named functions or by-value capturing closures (`|x| ...`, `|| ...`) as arguments, store them in variables, or return them from higher-order functions. Closures move non-`Copy` captures (`E0402`), forbid capturing references/slices (`E0312`), and are pure by default (`E0501`).
 - **Bounds-checked immutable slices (`&[T]`):** Slice vectors (`v[1..4]`, `v.as_slice()`) and sub-slice (`s[0..2]`) without copying elements; out-of-bounds ranges or indices trap deterministically with `AbiStatus::IndexOutOfBounds (9)`, and NLL borrow provenance prevents mutating the backing `Vec` while a slice is live (`E0403`) or returning a dangling slice (`E0404`).
 - **Functional combinators:** Chain `.filter()`, `.map()`, and `.fold()` over both `Vec<T>` and `&[T]` with left-to-right determinism.
+- **Several cores in native code (`VELO-SPEC-049`):** `.map()` and `.filter()` share large work among the cores, with the same result. `VELO_THREADS=n` sets the maximum number of threads.
 
 ```velo
 fn make_tax_multiplier(rate: Decimal) -> fn(Decimal) -> Decimal {
@@ -244,6 +245,7 @@ assert(join(balances.keys().as_slice(), ", ") == "USD")
 
 - **Default `fail_fast` policy:** `TaskGroup::<T>::new()` cancels sibling tasks immediately on the first unrecovered error (`AbiStatus::TaskCancelled = 11`), waits for every registered cleanup hook (`spawn_with_cleanup`), and preserves all secondary sibling/cleanup errors in `TaskReport<T>`.
 - **Default-Deny effect (`E0501`):** Creating, spawning into, cancelling, or running a `TaskGroup<T>` requires `effects [concurrency.task]` (or parent `effects [concurrency]`), and `.run()` consumes ownership of the group (`E0402` on reuse). Cancellation never silently rolls back already-completed external effects.
+- **Several cores in native code (`VELO-SPEC-049`):** tasks without effects run in parallel when that saves time. The result is the same as with one thread.
 
 ```velo
 fn run_quotes() -> Result<Decimal, Error> effects [concurrency.task] {
