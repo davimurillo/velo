@@ -9,6 +9,7 @@
 
 use crate::llvm::{const_ints, dec_scale_hints};
 use crate::wasm_bin::{BlockType, FuncBody, ValType};
+use crate::wasm_loop::EdgeState;
 use crate::wasm_region::{Regions, emit_region_end};
 use crate::{EmitCtx, emit_inst};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -284,6 +285,16 @@ impl Plan {
             neg: slot(ValType::I32),
             resume: slot(ValType::I32),
         })
+    }
+}
+
+impl Plan {
+    /// Unboxed values live at the end of block `bi` whose box, if any, is on the heap.
+    fn boxed_values(&self, bi: usize) -> impl Iterator<Item = ValueId> {
+        let mut vals: Vec<ValueId> =
+            self.live_out[bi].iter().copied().filter(|v| self.vals[v].konst.is_none()).collect();
+        vals.sort_by_key(|v| v.0);
+        vals.into_iter()
     }
 }
 
@@ -1111,6 +1122,15 @@ pub(crate) fn emit_function(
             b.end();
             handler = h;
         }
+        // A deoptimization boxes unboxed locals and values, possibly inside a loop region.
+        ctx.loops.emit_edge(b, ctx, bi, &bb.terminator, || EdgeState {
+            reboxed_locals: p.locals.keys().copied().collect(),
+            extra_roots: p
+                .boxed_values(bi)
+                .map(|v| (ctx.val_slots[&v].0, ctx.val_slots[&v].1.clone()))
+                .collect(),
+            ..Default::default()
+        });
         emit_terminator(b, &bb.terminator, ctx, pc, is_void_extern, (total - 1 - handler) as u32, |t| {
             block_pc[t] as i32
         });
@@ -1214,6 +1234,17 @@ fn emit_specialized(
                 e.ensure_box(v);
             }
         }
+        ctx.loops.emit_edge(b, ctx, bi, &bb.terminator, || EdgeState {
+            unboxed_locals: p.locals.keys().copied().collect(),
+            caches: p
+                .locals
+                .iter()
+                .filter(|(_, u)| u.demand)
+                .map(|(l, _)| ctx.local_slots[*l as usize])
+                .chain(p.boxed_values(bi).filter(|v| p.vals[v].demand).map(|v| ctx.val_slots[&v].0))
+                .collect(),
+            ..Default::default()
+        });
         emit_terminator(b, &bb.terminator, ctx, pc, is_void_extern, depth, |t| t as i32);
     }
     Ok(())

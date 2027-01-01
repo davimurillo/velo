@@ -10,6 +10,7 @@ mod wasm_m14_runtime;
 mod wasm_m17_runtime;
 mod wasm_m19_runtime;
 mod wasm_m20_runtime;
+mod wasm_loop;
 mod wasm_region;
 mod wasm_runtime;
 mod wasm_unbox;
@@ -148,6 +149,7 @@ impl CodegenBackend for WasmWasiBackend {
         }
 
         let regions = wasm_region::build_regions(ir, &mut wasm, &rt);
+        let loops = wasm_loop::build_loops(ir, &mut wasm, &rt, &regions);
 
         // Emit all user IR functions
         for func in &ir.functions {
@@ -163,6 +165,7 @@ impl CodegenBackend for WasmWasiBackend {
                 &ir_strings,
                 &dec_consts,
                 &regions,
+                &loops,
             )?;
             wasm.set_func_body(widx, body);
         }
@@ -445,6 +448,7 @@ fn compile_function(
     strings: &[(i32, i32)],
     dec_consts: &HashMap<(bool, u128, u8), i32>,
     regions: &wasm_region::Regions,
+    loops: &wasm_loop::Loops,
 ) -> Result<FuncBody, Diagnostic> {
     let mut b = FuncBody::new();
     let param_count = func.params.len() as u32;
@@ -481,6 +485,8 @@ fn compile_function(
     let tmp_i64_2 = param_count + b.add_local(ValType::I64);
     let region_mark = param_count + b.add_local(ValType::I32);
 
+    let loops = loops.for_function(func, &mut b, param_count);
+
     let is_void_extern = func.extern_abi.is_some() && func.return_type == IrType::Unit;
 
     let ctx = EmitCtx {
@@ -497,6 +503,7 @@ fn compile_function(
         nonzero_ints: &nonzero_ints,
         const_ptrs: &const_ptrs,
         regions,
+        loops: &loops,
         region_mark,
         tmp_ptr,
         tmp_ptr2,
@@ -562,6 +569,7 @@ fn compile_function(
         // Depth to jump back to outer dispatch loop from handler idx:
         // There are (n - 1 - idx) outer blocks still open, plus the loop itself -> depth = (n - 1 - idx)
         let loop_depth = (n - 1 - idx) as u32;
+        ctx.loops.emit_edge(&mut b, &ctx, idx, &bb.terminator, Default::default);
         wasm_unbox::emit_terminator(&mut b, &bb.terminator, &ctx, pc, is_void_extern, loop_depth, |t| {
             t as i32
         });
@@ -587,6 +595,8 @@ struct EmitCtx<'a> {
     const_ptrs: &'a HashMap<ValueId, i32>,
     /// Callees whose allocations are released on return (VELO-SPEC-042).
     regions: &'a wasm_region::Regions,
+    /// Loops that release memory at their back edges (VELO-SPEC-045).
+    loops: &'a wasm_loop::FuncLoops<'a>,
     region_mark: u32,
     tmp_ptr: u32,
     tmp_ptr2: u32,

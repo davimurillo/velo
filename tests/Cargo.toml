@@ -169,6 +169,10 @@ name = "wasm_call_regions_acceptance"
 path = "precision/wasm_call_regions_acceptance.rs"
 
 [[test]]
+name = "wasm_loop_regions_acceptance"
+path = "precision/wasm_loop_regions_acceptance.rs"
+
+[[test]]
 name = "native_decimal_scale_acceptance"
 path = "precision/native_decimal_scale_acceptance.rs"
 

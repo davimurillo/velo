@@ -8,6 +8,12 @@
 
 ---
 
+## `v0.10.0` (in development)
+
+### Memory Released During Loops in WASM (`VELO-SPEC-045`)
+- A long loop releases what its past iterations created and keeps only what is still in use. A program with 3 million iterations of `Result`, `struct` and text goes from `251 MB` to `28 MB`, in the same time.
+- It does not apply when the loop modifies a `HashMap` that is still in use or stores text or elements through a `&mut` parameter.
+
 ## `v0.9.0`
 
 ### Unboxed `Decimal` in WASM (`VELO-SPEC-041`)

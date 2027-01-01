@@ -21,19 +21,8 @@ pub(crate) type Regions = HashMap<FuncId, Option<u32>>;
 
 /// Finds the callees eligible for a region and emits their result-moving helpers.
 pub(crate) fn build_regions(ir: &IrModule, m: &mut WasmModule, rt: &RuntimeFuncs) -> Regions {
-    let escapes = transitive(ir, |i| {
-        matches!(
-            i.kind,
-            InstKind::ExternCall { .. }
-                | InstKind::PtrOf(_)
-                | InstKind::PtrWrite { .. }
-                | InstKind::ArenaNew(_)
-                | InstKind::ArenaReset { .. }
-                | InstKind::ArenaAllocBytes { .. }
-                | InstKind::ArenaAllocRaw { .. }
-        )
-    });
-    let allocates = transitive(ir, |i| !never_allocates(i));
+    let escapes = escaping_functions(ir);
+    let allocates = allocating_functions(ir);
     let mut helpers: HashMap<String, u32> = HashMap::new();
     let mut regions = Regions::new();
     for f in &ir.functions {
@@ -41,7 +30,7 @@ pub(crate) fn build_regions(ir: &IrModule, m: &mut WasmModule, rt: &RuntimeFuncs
             || escapes.contains(&f.id)
             || !allocates.contains(&f.id)
             || !f.params.iter().all(|(_, t)| is_read_only(ir, t, &mut Vec::new()))
-            || !is_movable(ir, &f.return_type)
+            || !is_movable(ir, &f.return_type, false)
         {
             continue;
         }
@@ -56,6 +45,26 @@ pub(crate) fn build_regions(ir: &IrModule, m: &mut WasmModule, rt: &RuntimeFuncs
         regions.insert(f.id, helper);
     }
     regions
+}
+
+/// Functions that may store a pointer where no parameter or result shows it.
+pub(crate) fn escaping_functions(ir: &IrModule) -> HashSet<FuncId> {
+    transitive(ir, |i| {
+        matches!(
+            i.kind,
+            InstKind::ExternCall { .. }
+                | InstKind::PtrOf(_)
+                | InstKind::PtrWrite { .. }
+                | InstKind::ArenaNew(_)
+                | InstKind::ArenaReset { .. }
+                | InstKind::ArenaAllocBytes { .. }
+                | InstKind::ArenaAllocRaw { .. }
+        )
+    })
+}
+
+pub(crate) fn allocating_functions(ir: &IrModule) -> HashSet<FuncId> {
+    transitive(ir, |i| !never_allocates(i))
 }
 
 /// Functions that satisfy `pred` in some instruction, directly or through calls. An indirect call
@@ -88,7 +97,7 @@ fn transitive(ir: &IrModule, pred: impl Fn(&Instruction) -> bool) -> HashSet<Fun
 }
 
 /// Instructions known not to allocate; anything not listed is assumed to allocate.
-fn never_allocates(i: &Instruction) -> bool {
+pub(crate) fn never_allocates(i: &Instruction) -> bool {
     match &i.kind {
         InstKind::LocalGet(_)
         | InstKind::Deref(_)
@@ -180,7 +189,7 @@ fn never_allocates(i: &Instruction) -> bool {
     }
 }
 
-fn is_scalar(ty: &IrType) -> bool {
+pub(crate) fn is_scalar(ty: &IrType) -> bool {
     matches!(
         ty,
         IrType::Unit
@@ -209,7 +218,7 @@ fn is_decimal_box(ty: &IrType) -> bool {
 
 /// A parameter of this type gives the callee no way to store a pointer where the caller can
 /// still see it: it is borrowed immutably, copied, or moved into the callee.
-fn is_read_only(ir: &IrModule, ty: &IrType, seen: &mut Vec<IrType>) -> bool {
+pub(crate) fn is_read_only(ir: &IrModule, ty: &IrType, seen: &mut Vec<IrType>) -> bool {
     if is_scalar(ty) || is_decimal_box(ty) || seen.contains(ty) {
         return true;
     }
@@ -236,25 +245,36 @@ fn is_read_only(ir: &IrModule, ty: &IrType, seen: &mut Vec<IrType>) -> bool {
     }
 }
 
-/// Result types `build_move_result` can relocate (none of them can be recursive).
-fn is_movable(ir: &IrModule, ty: &IrType) -> bool {
-    if is_scalar(ty) || is_decimal_box(ty) {
-        return true;
-    }
-    match ty {
-        IrType::String | IrType::DynamicMoney => true,
-        IrType::Option(t) => is_movable(ir, t),
-        IrType::Result(ok, err) => is_movable(ir, ok) && is_scalar(err),
-        IrType::Tuple(ts) => ts.iter().all(|t| is_movable(ir, t)),
-        IrType::Struct(id) => {
-            ir.structs[id.0 as usize].fields.iter().all(|(_, t)| is_movable(ir, t))
+/// Types `Mover` can relocate, optionally with `Vec`s inside. Recursive types are excluded.
+pub(crate) fn is_movable(ir: &IrModule, ty: &IrType, vecs: bool) -> bool {
+    fn go(ir: &IrModule, ty: &IrType, vecs: bool, open: &mut Vec<IrType>) -> bool {
+        if is_scalar(ty) || is_decimal_box(ty) {
+            return true;
         }
-        IrType::Enum(id) => {
-            let variants = &ir.enums[id.0 as usize].variants;
-            variants.iter().flat_map(|v| &v.fields).all(is_scalar)
+        match ty {
+            IrType::String | IrType::DynamicMoney => true,
+            IrType::Option(t) => go(ir, t, vecs, open),
+            IrType::Vec(t) => vecs && go(ir, t, vecs, open),
+            IrType::Result(ok, err) => go(ir, ok, vecs, open) && is_scalar(err),
+            IrType::Tuple(ts) => ts.iter().all(|t| go(ir, t, vecs, open)),
+            IrType::Struct(id) => {
+                if open.contains(ty) {
+                    return false;
+                }
+                open.push(ty.clone());
+                let fields = &ir.structs[id.0 as usize].fields;
+                let ok = fields.iter().all(|(_, t)| go(ir, t, vecs, open));
+                open.pop();
+                ok
+            }
+            IrType::Enum(id) => {
+                let variants = &ir.enums[id.0 as usize].variants;
+                variants.iter().flat_map(|v| &v.fields).all(is_scalar)
+            }
+            _ => false,
         }
-        _ => false,
     }
+    go(ir, ty, vecs, &mut Vec::new())
 }
 
 /// `region_reset(new_top: i32)`: clears `[new_top, heap)` and lowers the heap to `new_top`.
@@ -291,7 +311,11 @@ pub(crate) fn build_region_reset(m: &mut WasmModule, rt: &RuntimeFuncs) {
 struct Mover<'a> {
     ir: &'a IrModule,
     rt: &'a RuntimeFuncs,
+    /// Parameter count of the helper: WASM locals are numbered after the parameters.
+    params: u32,
     mark: u32,
+    /// Always copy mutable blocks, even those below the mark, instead of updating them in place.
+    copy_all: bool,
     /// Distance between where a copy is built and where it ends up.
     delta: u32,
 }
@@ -303,7 +327,7 @@ fn build_move_result(ir: &IrModule, rt: &RuntimeFuncs, ty: &IrType) -> FuncBody 
     let top = 2 + b.add_local(ValType::I32);
     let delta = 2 + b.add_local(ValType::I32);
     let size = 2 + b.add_local(ValType::I32);
-    let mv = Mover { ir, rt, mark: 1, delta };
+    let mv = Mover { ir, rt, params: 2, mark: 1, copy_all: false, delta };
 
     b.global_get(rt.heap_global);
     b.local_tee(top);
@@ -328,6 +352,17 @@ fn build_move_result(ir: &IrModule, rt: &RuntimeFuncs, ty: &IrType) -> FuncBody 
     b
 }
 
+/// `move(value, mark, delta) -> value`: copies what a loop local reaches above `mark` to the top
+/// of the heap, with pointers already lowered by `delta` (VELO-SPEC-045). Structures and
+/// collections are always copied whole, so a block reached twice is never adjusted twice.
+pub(crate) fn build_move_value(ir: &IrModule, rt: &RuntimeFuncs, ty: &IrType) -> FuncBody {
+    let mut b = FuncBody::new();
+    let mv = Mover { ir, rt, params: 3, mark: 1, copy_all: true, delta: 2 };
+    mv.value(&mut b, 0, ty);
+    b.local_get(0);
+    b
+}
+
 impl Mover<'_> {
     /// Pushes "local `p` points into the region".
     fn in_region(&self, b: &mut FuncBody, p: u32) {
@@ -345,20 +380,24 @@ impl Mover<'_> {
             // A moved-in aggregate may be returned after the callee stored new pointers in it, so
             // its fields are relocated in place even when the block itself is below the mark.
             let (size, _) = wasm_type_layout(self.ir, ty);
-            let block = 2 + b.add_local(ValType::I32);
+            let block = self.params + b.add_local(ValType::I32);
             b.local_get(v);
             b.local_set(block);
-            self.in_region(b, v);
-            b.if_(BlockType::Empty);
-            self.clone_block(b, v, block, size as i32);
-            b.end();
+            if self.copy_all {
+                self.clone_block(b, v, block, size as i32);
+            } else {
+                self.in_region(b, v);
+                b.if_(BlockType::Empty);
+                self.clone_block(b, v, block, size as i32);
+                b.end();
+            }
             self.fields(b, block, 0, ty);
             return;
         }
         match ty {
             IrType::String => {
-                let p = 2 + b.add_local(ValType::I32);
-                let len = 2 + b.add_local(ValType::I32);
+                let p = self.params + b.add_local(ValType::I32);
+                let len = self.params + b.add_local(ValType::I32);
                 b.local_get(v);
                 b.i32_wrap_i64();
                 b.local_set(p);
@@ -384,8 +423,9 @@ impl Mover<'_> {
                 b.local_set(v);
                 b.end();
             }
+            IrType::Vec(elem) => self.vec(b, v, elem),
             IrType::Result(ok, _) => {
-                let block = 2 + b.add_local(ValType::I32);
+                let block = self.params + b.add_local(ValType::I32);
                 self.in_region(b, v);
                 b.if_(BlockType::Empty);
                 self.clone_block(b, v, block, 16);
@@ -401,13 +441,59 @@ impl Mover<'_> {
             }
             _ => {
                 debug_assert!(is_decimal_box(ty));
-                let block = 2 + b.add_local(ValType::I32);
+                let block = self.params + b.add_local(ValType::I32);
                 self.in_region(b, v);
                 b.if_(BlockType::Empty);
                 self.clone_block(b, v, block, 24);
                 b.end();
             }
         }
+    }
+
+    /// Copies the header, the whole buffer and what the elements reach.
+    fn vec(&self, b: &mut FuncBody, v: u32, elem: &IrType) {
+        let (size, _) = wasm_type_layout(self.ir, elem);
+        let [header, data, next, end] =
+            [0; 4].map(|_| self.params + b.add_local(ValType::I32));
+        self.clone_block(b, v, header, 16);
+        b.local_get(header);
+        b.i32_load(2, 0);
+        b.local_get(header);
+        b.i32_load(2, 8);
+        b.i32_const(size as i32);
+        b.i32_mul();
+        b.call(self.rt.mem_clone);
+        b.local_set(data);
+        b.local_get(header);
+        b.local_get(data);
+        b.local_get(self.delta);
+        b.i32_sub();
+        b.i32_store(2, 0);
+        if is_scalar(elem) {
+            return;
+        }
+        b.local_get(data);
+        b.local_tee(next);
+        b.local_get(header);
+        b.i32_load(2, 4);
+        b.i32_const(size as i32);
+        b.i32_mul();
+        b.i32_add();
+        b.local_set(end);
+        b.block(BlockType::Empty);
+        b.loop_(BlockType::Empty);
+        b.local_get(next);
+        b.local_get(end);
+        b.i32_ge_u();
+        b.br_if(1);
+        self.fields(b, next, 0, elem);
+        b.local_get(next);
+        b.i32_const(size as i32);
+        b.i32_add();
+        b.local_set(next);
+        b.br(0);
+        b.end();
+        b.end();
     }
 
     /// `block = clone(v, size)`; `v` becomes the final address of the clone.
@@ -423,7 +509,7 @@ impl Mover<'_> {
 
     /// Relocates a non-inline value stored at `base + off`.
     fn stored(&self, b: &mut FuncBody, base: u32, off: u32, ty: &IrType, vt: ValType) {
-        let v = 2 + b.add_local(vt);
+        let v = self.params + b.add_local(vt);
         b.local_get(base);
         match vt {
             ValType::I64 => b.i64_load(3, off),
@@ -472,7 +558,7 @@ impl Mover<'_> {
             }
             IrType::Enum(_) => {} // only scalar payloads are movable
             _ => {
-                let v = 2 + b.add_local(ir_to_valtype(ty));
+                let v = self.params + b.add_local(ir_to_valtype(ty));
                 b.local_get(base);
                 emit_wasm_load(b, ty, off);
                 b.local_set(v);
