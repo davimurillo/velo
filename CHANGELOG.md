@@ -29,8 +29,9 @@
 ### Numbers to Text, More Math and `std::random` (`VELO-SPEC-043`)
 - `n.to_string()` for integers, `Decimal` and `Bool`, with the same text as `print`.
 - `std::math`: `sqrt`, `pow`, `pow_rounded`, `pow_i64`, `floor`, `ceil`, `trunc`, `sign`, `gcd`, `lcm`, `sum` and `average`.
+- Trigonometry without floating point: `PI`, `sin`, `cos`, `tan`, `deg` and `rad`, with up to 20 decimals.
 - New `std::random`: `random_int(1, 6)`, `shuffle`, `choice` and a `Random` generator that is repeatable with a seed. It is not meant for secrets.
-- `T` is inferred for `&[T]` parameters; `f::<Int64>(...)` is no longer needed.
+- `T` is inferred for `&[T]` parameters and for tuple fields such as `abs(pair.1)`; `f::<Int64>(...)` is no longer needed.
 
 ### More Text Functions in `std::text`
 - `replace`, `index_of`, `substring`, `repeat`, `pad_left`, `pad_right` and `char_count`, safe with accents and emoji.

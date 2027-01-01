@@ -13,6 +13,30 @@ const MATH_OUTPUT: &str = include_str!("fixtures/std_math_values.txt");
 const TEXT: &str = include_str!("fixtures/std_text_values.velo");
 const TEXT_OUTPUT: &str = include_str!("fixtures/std_text_values.txt");
 
+const TRIG: &str = include_str!("fixtures/std_trig_values.velo");
+const TRIG_OUTPUT: &str = include_str!("fixtures/std_trig_values.txt");
+
+/// `T` inferred from a tuple field, directly, through a reference and after `?`.
+const TUPLE_FIELD: &str = r#"import std::math { abs, max }
+
+fn pair() -> Result<(Decimal, Int64), DecimalError> {
+    return Ok((-2.5, -7))
+}
+
+fn second(p: &(Decimal, Int64)) -> Int64 {
+    return abs(p.1)
+}
+
+fn main() -> Result<Unit, DecimalError> effects [io.stdout] {
+    let p = pair()?
+    print(abs(p.0))
+    print(second(&p))
+    print(max(pair()?.1, 3))
+    return Ok(())
+}
+"#;
+const TUPLE_FIELD_OUTPUT: &str = "2.5\n7\n3\n";
+
 const RANDOM: &str = r#"import std::random { Random, choice, random_int, shuffle }
 
 fn main() -> Result<Unit, Error> effects [io.stdout, crypto.random] {
@@ -107,6 +131,10 @@ fn math_text_and_to_string_match_reference_values() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), MATH_OUTPUT);
     let out = assert_wasm_and_native_parity("std_text_values", TEXT, CompileOptions::default());
     assert_eq!(String::from_utf8_lossy(&out.stdout), TEXT_OUTPUT);
+    let out = assert_wasm_and_native_parity("std_trig_values", TRIG, CompileOptions::default());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), TRIG_OUTPUT);
+    let out = assert_wasm_and_native_parity("std_tuple_field", TUPLE_FIELD, CompileOptions::default());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), TUPLE_FIELD_OUTPUT);
     let out = assert_wasm_and_native_parity("std_names", NAMES, CompileOptions::default());
     assert_eq!(String::from_utf8_lossy(&out.stdout), NAMES_OUTPUT);
 }
@@ -146,9 +174,15 @@ fn veloc_compiles_the_same_programs_with_the_same_output() {
         .expect("build veloc");
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
 
-    for (i, (src, expected)) in
-        [(MATH, MATH_OUTPUT), (TEXT, TEXT_OUTPUT), (RANDOM, RANDOM_OUTPUT), (NAMES, NAMES_OUTPUT)].into_iter().enumerate()
-    {
+    let programs = [
+        (MATH, MATH_OUTPUT),
+        (TEXT, TEXT_OUTPUT),
+        (TRIG, TRIG_OUTPUT),
+        (TUPLE_FIELD, TUPLE_FIELD_OUTPUT),
+        (RANDOM, RANDOM_OUTPUT),
+        (NAMES, NAMES_OUTPUT),
+    ];
+    for (i, (src, expected)) in programs.into_iter().enumerate() {
         let input = dir.join(format!("p{i}.velo"));
         let output = dir.join(format!("p{i}.wasm"));
         fs::write(&input, src).unwrap();

@@ -106,7 +106,7 @@ import std::finance as fin
 import billing::pricing { gross_usd }
 ```
 
-- `n.to_string()` convierte enteros, `Decimal` y `Bool` en texto. `std::math` y `std::random` cubren raíces, potencias, medias, dados y barajado (`VELO-SPEC-043`, [`examples/random_and_text.velo`](../examples/random_and_text.velo)).
+- `n.to_string()` convierte enteros, `Decimal` y `Bool` en texto. `std::math` y `std::random` cubren raíces, potencias, medias, trigonometría ([`examples/trigonometry.velo`](../examples/trigonometry.velo)), dados y barajado (`VELO-SPEC-043`, [`examples/random_and_text.velo`](../examples/random_and_text.velo)).
 - Toda declaración sin `pub` es estrictamente privada (`E0206`). Los ciclos de importación se rechazan con `E0205`.
 
 ---

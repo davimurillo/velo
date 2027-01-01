@@ -1531,6 +1531,13 @@ impl<'a> Monomorphizer<'a> {
                     span: expr.span,
                 })
             }
+            ast::ExprKind::TupleIndex { receiver, index, .. } => {
+                let rt = self.infer_expr_type(receiver, env, self_type_name)?;
+                match &deref_type_expr(&rt).kind {
+                    ast::TypeExprKind::Tuple(tys) => tys.get(*index).cloned(),
+                    _ => None,
+                }
+            }
             ast::ExprKind::Field { receiver, field } => {
                 let rt = self.infer_expr_type(receiver, env, self_type_name)?;
                 let base_name = nominal_type_name(deref_type_expr(&rt))?;

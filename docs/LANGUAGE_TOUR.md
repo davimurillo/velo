@@ -106,7 +106,7 @@ import std::finance as fin
 import billing::pricing { gross_usd }
 ```
 
-- `n.to_string()` turns integers, `Decimal` and `Bool` into text. `std::math` and `std::random` cover square roots, powers, averages, dice and shuffling (`VELO-SPEC-043`, [`examples/random_and_text.velo`](../examples/random_and_text.velo)).
+- `n.to_string()` turns integers, `Decimal` and `Bool` into text. `std::math` and `std::random` cover square roots, powers, averages, trigonometry ([`examples/trigonometry.velo`](../examples/trigonometry.velo)), dice and shuffling (`VELO-SPEC-043`, [`examples/random_and_text.velo`](../examples/random_and_text.velo)).
 - Declarations without `pub` are strictly private (`E0206`). Cyclic imports are rejected with `E0205`.
 
 ---
