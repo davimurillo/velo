@@ -11,7 +11,7 @@ El código nativo pedía cada bloque al sistema y no lo devolvía hasta terminar
 
 ## 2. Zona de memoria (`runtime/ffi/src/region.rs`)
 
-Al empezar, `main` reserva un rango de direcciones (`64 GiB`, o la mitad sucesivamente hasta `16 MiB` si el sistema no lo da). Solo se ocupa la memoria que se toca. Cada reserva avanza un tope, siempre múltiplo de 16. Una lista crece en su sitio si no se reservó nada después de ella.
+Al empezar, `main` reserva un rango de direcciones (`64 GiB`, o la mitad sucesivamente hasta `1 MiB` si el sistema no lo da). Solo se ocupa la memoria que se toca. Cada reserva avanza un tope, siempre múltiplo de 16. Una lista crece en su sitio si no se reservó nada después de ella.
 
 Liberar es bajar el tope. Lo liberado se pone a cero: no quedan datos antiguos en memoria y toda reserva empieza a cero.
 
@@ -24,6 +24,8 @@ El análisis es el de WASM, compartido: al volver de una función cuyas reservas
 Los valores nativos viajan en registros, así que solo se mueven los textos y las listas a los que apuntan. Una función por tipo (`velo_region_move_N`) los copia al tope y ajusta sus punteros; después todo baja a la marca. Una lista sin punteros y anterior al bucle no se copia.
 
 ## 4. Resultados
+
+En Linux, con la memoria del proceso limitada a `12 MB`, un bucle de 3 millones de textos termina bien.
 
 Nativo, mediana de 11 ejecuciones con la librería optimizada:
 

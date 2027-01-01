@@ -167,7 +167,8 @@ fn at49c_exported_functions_disable_the_region() {
 /// AT-49d: the same program always compiles to the same bytes.
 #[test]
 fn at49d_compilation_is_reproducible() {
-    let src = velo().parent().unwrap().join("../../benchmarks/decimal_ledger/bench.velo");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let src = root.parent().unwrap().join("benchmarks/decimal_ledger/bench.velo");
     let wasm = std::env::temp_dir().join(format!("velo_same_{}.wasm", std::process::id()));
     let outputs: Vec<_> = (0..4)
         .map(|_| {

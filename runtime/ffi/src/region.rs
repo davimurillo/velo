@@ -18,7 +18,7 @@ const ALIGN: usize = 16;
 const MAX_RESERVE: usize = 1 << 36;
 #[cfg(not(target_pointer_width = "64"))]
 const MAX_RESERVE: usize = 1 << 30;
-const MIN_RESERVE: usize = 1 << 24;
+const MIN_RESERVE: usize = 1 << 20;
 
 #[unsafe(no_mangle)]
 pub static mut velo_region_base: *mut u8 = null_mut();
