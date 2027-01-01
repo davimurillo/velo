@@ -157,6 +157,30 @@ name = "differential_diagnostics"
 path = "integration/differential_diagnostics.rs"
 
 [[test]]
+name = "std_finance_acceptance"
+path = "precision/std_finance_acceptance.rs"
+
+[[test]]
+name = "std_math_text_acceptance"
+path = "semantics/std_math_text_acceptance.rs"
+
+[[test]]
+name = "wasm_call_regions_acceptance"
+path = "precision/wasm_call_regions_acceptance.rs"
+
+[[test]]
+name = "native_decimal_scale_acceptance"
+path = "precision/native_decimal_scale_acceptance.rs"
+
+[[test]]
+name = "std_random_to_string_acceptance"
+path = "semantics/std_random_to_string_acceptance.rs"
+
+[[test]]
+name = "std_time_acceptance"
+path = "semantics/std_time_acceptance.rs"
+
+[[test]]
 name = "wasm_unboxed_decimal_acceptance"
 path = "precision/wasm_unboxed_decimal_acceptance.rs"
 

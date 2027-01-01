@@ -95,6 +95,7 @@ fn print_usage() {
          \t--allow-env[=<KEY>]          Grant sandboxed env/args access during `velo run` / `test`\n\
          \t--env <KEY=VAL>              Pass an explicit env var into `velo run` / `test` (enables env)\n\
          \t--allow-random               Grant OS/WASI CSPRNG access during `velo run` / `test`\n\
+         \t--allow-clock                Grant system clock access during `velo run` / `test`\n\
          \t--seed <u64>                 Set deterministic property/mock seed for `velo test`\n\
          \t--filter <substr>            Run only `test_*` functions matching <substr> (`velo test`)\n\
          \t--mock-fs                    Give each `velo test` case a clean ephemeral virtual FS sandbox\n\
@@ -312,6 +313,9 @@ fn parse_compile_args(args: &[String]) -> Result<ParsedArgs, String> {
             }
             "--allow-random" => {
                 caps.allow_random = true;
+            }
+            "--allow-clock" => {
+                caps.allow_clock = true;
             }
             "--seed" => {
                 i += 1;

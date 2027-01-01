@@ -35,7 +35,7 @@ The following are treated as security bugs:
 
 - **Compiler & core runtime integrity:** Zero third-party Rust crates across all 25 workspace crates; `#![forbid(unsafe_code)]` enforced across compiler crates and `#![no_std]` core runtime crates (`velo-rt-abi`, `velo-rt-core`, `velo-rt-decimal`, `velo-rt-memory`, `velo-rt-task`, `velo-rt-io`).
 - **Safe subset memory safety:** Static CFG/NLL ownership and borrowing verification (`E0401`–`E0404`), mandatory bounds checks on `Vec`, `&[T]`, and `&mut [T]`, deterministic `Arena` lifetime provenance, and explicit opt-in `unsafe { ... }` restricted strictly to `--profile systems` + `effects [sys.unsafe]` (`E0501`–`E0503`).
-- **Dual-layer Default Deny:** Static transitive effect verification at compile time PLUS explicit capability grants at execution time (`--allow-fs`, `--allow-env`, `--allow-random`) enforced identically on WebAssembly/WASI and LLVM Native.
+- **Dual-layer Default Deny:** Static transitive effect verification at compile time PLUS explicit capability grants at execution time (`--allow-fs`, `--allow-env`, `--allow-random`, `--allow-clock`) enforced identically on WebAssembly/WASI and LLVM Native.
 - **Pure-VELO Post-Quantum Cryptography:** `std::sha3` (FIPS 202), `std::crypto::aead` (RFC 8439), `std::crypto::pqc` (`ML-KEM-768` FIPS 203 + `VPQ\x01` sealed envelopes), and `std::crypto::pqc_dsa` (`ML-DSA-65` FIPS 204) use division-free branchless field arithmetic, `ct_eq` / `ct_select_*`, volatile `zeroize`, Move-only secret types, and are cross-verified with **live OpenSSL 3.6.2 wire-interoperability** in CI.
 
 ---

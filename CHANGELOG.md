@@ -14,7 +14,38 @@
 - Intermediate `Decimal`s in WASM live in registers instead of memory: the 5-million ledger goes from `195 ms` to `23 ms`, and from `489 MB` to `9 MB`. Results never change: anything out of the fast range is re-executed by the exact engine.
 - `Decimal` constants are static data and no longer allocate.
 
+### Memory Released After Each Call in WASM (`VELO-SPEC-042`)
+- A function without `&mut` parameters releases what it allocated when it returns, except its result. 30 million calls with `Decimal` ran out of memory; they now use `18 MB`.
+
+### Exact Installments and Safer `std::finance`
+- New `split_exact(total, count, scale)`: installments that always add up to the total (`100.00` in 3 is `33.34, 33.33, 33.33`). `split_installment` returns a single rounded installment, and 3 × `33.33` loses a cent.
+- New `compute_tax_scaled` and `apply_discount_scaled` choose the number of decimals (0 for JPY, 3 for KWD).
+- **Behavior change:** `compute_tax` and `apply_discount` round `amount` to the scale first, so `net + tax == gross` has no extra decimals. Negative tax rates, discounts outside `0..=1` and negative installment counts now return `Err`.
+
+### Generic `std::math` and Quoted CSV
+- `abs`, `min`, `max` and `clamp` work with any numeric type. `abs_i64`, `min_dec` and the other typed names still work.
+- `split_csv_line` and `parse_decimal_csv` understand quotes: `a,"b,c",d` has 3 fields, not 4.
+
+### Numbers to Text, More Math and `std::random` (`VELO-SPEC-043`)
+- `n.to_string()` for integers, `Decimal` and `Bool`, with the same text as `print`.
+- `std::math`: `sqrt`, `pow`, `pow_rounded`, `pow_i64`, `floor`, `ceil`, `trunc`, `sign`, `gcd`, `lcm`, `sum` and `average`.
+- Trigonometry without floating point: `PI`, `sin`, `cos`, `tan`, `deg` and `rad`, with up to 20 decimals.
+- New `std::random`: `random_int(1, 6)`, `shuffle`, `choice` and a `Random` generator that is repeatable with a seed. It is not meant for secrets.
+- `T` is inferred for `&[T]` parameters and for tuple fields such as `abs(pair.1)`; `f::<Int64>(...)` is no longer needed.
+
+### More Text Functions in `std::text`
+- `replace`, `index_of`, `substring`, `repeat`, `pad_left`, `pad_right` and `char_count`, safe with accents and emoji.
+- `format_thousands(1234.50)` gives `1,234.50`, and `format_number(x, ".", ",")` gives `1.234,50`.
+
+### Dates and Time: `std::time` (`VELO-SPEC-044`)
+- `Date` validates dates and calculates due dates, days between dates and weekdays. January 31 plus one month is the last day of February.
+- `now()` and `today()` give the current UTC time. They need the new `clock.read` effect and `--allow-clock`.
+
 ### Fixed
+- Integer methods such as `wrapping_add` failed with `E0901` through a reference (`&Int64`).
+- **Wrong `Decimal` results in native `v0.8.0`:** adding or subtracting values whose scales differ by 20 digits or more could be silently wrong (`0.01 + 0.000000000000000000000000000002`), and a product with more than 38 decimals could return a wrong value such as `0` instead of an error. WASM was not affected.
+- `veloc` mixed up generic functions with the same name in different modules, and could silently call the wrong one. Each module now resolves its own first.
+- `DecimalError::<Variant>` compiled to status `0`; it now carries its real code (`InvalidFormat` is `5`). Unknown variants of `DecimalError` are rejected with `E0201`, and `veloc` also rejects unknown `RoundingMode` variants.
 - Long `Decimal` loops in WASM could exhaust memory and abort (for example, a 30-million-iteration ledger). They now run in constant memory while intermediates fit in `±(2^62 − 1)` units of their scale.
 
 ## `v0.8.0`

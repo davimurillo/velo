@@ -1,0 +1,276 @@
+// VELO Standard Library — `std::time` (VELO-SPEC-044)
+// Calendar dates and UTC time. Only `now` and `today` read the system clock, and they need the
+// `clock.read` effect; everything else is pure calculation.
+
+const MS_PER_DAY: Int64 = 86400000
+
+/// Calendar date between the years 1 and 9999.
+pub struct Date {
+    // Days since 1970-01-01
+    days: Int64,
+}
+
+/// Moment in UTC with millisecond precision, between the years 1 and 9999.
+pub struct DateTime {
+    // Milliseconds since 1970-01-01T00:00:00Z
+    millis: Int64,
+}
+
+/// `true` if `year` has 366 days.
+pub fn is_leap_year(year: Int64) -> Bool {
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// Days of a month (`1..=12`); `0` for any other month.
+pub fn days_in_month(year: Int64, month: Int64) -> Int64 {
+    if month < 1 || month > 12 {
+        return 0
+    }
+    if month == 2 {
+        return if is_leap_year(year) { 29 } else { 28 }
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 {
+        return 30
+    }
+    return 31
+}
+
+// Quotient rounded down, also for negative `a`
+fn div_down(a: Int64, b: Int64) -> Int64 {
+    if a < 0 {
+        return (a + 1) / b - 1
+    }
+    return a / b
+}
+
+// Years are counted from March so that the leap day is the last one
+fn days_from_civil(year: Int64, month: Int64, day: Int64) -> Int64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = div_down(y, 400)
+    let year_of_era = y - era * 400
+    let month_from_march = (month + 9) % 12
+    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year
+    return era * 146097 + day_of_era - 719468
+}
+
+fn civil_from_days(days: Int64) -> (Int64, Int64, Int64) {
+    let shifted = days + 719468
+    let era = div_down(shifted, 146097)
+    let day_of_era = shifted - era * 146097
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+    let day_of_year = day_of_era -(365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+    let month_from_march = (5 * day_of_year + 2) / 153
+    let day = day_of_year -(153 * month_from_march + 2) / 5 + 1
+    let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 }
+    let year = year_of_era + era * 400
+    return (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+fn invalid_format() -> Error {
+    return Error::from_code(5)
+}
+
+fn date_in_range(days: Int64) -> Result<Date, Error> {
+    // 0001-01-01 and 9999-12-31
+    if days < -719162 || days > 2932896 {
+        return Err(invalid_format())
+    }
+    return Ok(Date { days: days })
+}
+
+fn zero_padded(n: Int64, width: Int64) -> String {
+    let mut out = n.to_string()
+    while out.len() < width {
+        out = "0" + out
+    }
+    return out
+}
+
+// Value of `count` digits starting at `at`, or -1 if any of them is not a digit
+fn digits_at(bytes: &[UInt8], at: Int64, count: Int64) -> Int64 {
+    let mut value = 0
+    let mut i = at
+    while i < at + count {
+        if bytes[i] < 0x30u8 || bytes[i] > 0x39u8 {
+            return -1
+        }
+        value = value * 10 + Int64::from_u8(bytes[i] - 0x30u8)
+        i = i + 1
+    }
+    return value
+}
+
+impl Date {
+    /// `Err(InvalidFormat)` if the date does not exist, such as February 30.
+    pub fn new(year: Int64, month: Int64, day: Int64) -> Result<Date, Error> {
+        if year < 1 || year > 9999 || day < 1 || day > days_in_month(year, month) {
+            return Err(invalid_format())
+        }
+        return Ok(Date { days: days_from_civil(year, month, day) })
+    }
+
+    /// Reads a date written as `2026-12-31`.
+    pub fn parse(text: String) -> Result<Date, Error> {
+        let bytes = text.as_bytes()
+        if bytes.len() != 10 || bytes[4] != 0x2Du8 || bytes[7] != 0x2Du8 {
+            return Err(invalid_format())
+        }
+        let digits = bytes.as_slice()
+        return Date::new(digits_at(digits, 0, 4), digits_at(digits, 5, 2), digits_at(digits, 8, 2))
+    }
+
+    pub fn year(&self) -> Int64 {
+        return civil_from_days(self.days).0
+    }
+
+    /// Month, from `1` to `12`.
+    pub fn month(&self) -> Int64 {
+        return civil_from_days(self.days).1
+    }
+
+    /// Day of the month, from `1`.
+    pub fn day(&self) -> Int64 {
+        return civil_from_days(self.days).2
+    }
+
+    /// Day of the week, from `1` (Monday) to `7` (Sunday).
+    pub fn weekday(&self) -> Int64 {
+        // Day 0 of the range, 0001-01-01, was a Monday
+        return (self.days + 719162) % 7 + 1
+    }
+
+    /// `true` on Saturday and Sunday.
+    pub fn is_weekend(&self) -> Bool {
+        return self.weekday() >= 6
+    }
+
+    /// Date `n` days later (earlier if `n` is negative).
+    pub fn add_days(&self, n: Int64) -> Result<Date, Error> {
+        if n < -4000000 || n > 4000000 {
+            return Err(invalid_format())
+        }
+        return date_in_range(self.days + n)
+    }
+
+    /// Same day `n` months later, or the last day of that month if it is shorter: January 31
+    /// plus one month is February 28 or 29. To list monthly due dates, always add to the first
+    /// date (`start.add_months(i)`), so that a short month does not change the following ones.
+    pub fn add_months(&self, n: Int64) -> Result<Date, Error> {
+        if n < -120000 || n > 120000 {
+            return Err(invalid_format())
+        }
+        let ymd = civil_from_days(self.days)
+        let months = ymd.0 * 12 + ymd.1 - 1 + n
+        let year = div_down(months, 12)
+        let month = months - year * 12 + 1
+        let last = days_in_month(year, month)
+        return Date::new(year, month, if ymd.2 > last { last } else { ymd.2 })
+    }
+
+    /// Same day `n` years later; February 29 becomes 28 in years without it.
+    pub fn add_years(&self, n: Int64) -> Result<Date, Error> {
+        if n < -10000 || n > 10000 {
+            return Err(invalid_format())
+        }
+        return self.add_months(n * 12)
+    }
+
+    /// The same date, or the following Monday if it falls on a weekend. Holidays are not
+    /// taken into account.
+    pub fn next_weekday(&self) -> Result<Date, Error> {
+        let w = self.weekday()
+        return self.add_days(if w >= 6 { 8 - w } else { 0 })
+    }
+
+    /// Days from this date to `other`; negative if `other` is earlier.
+    pub fn days_until(&self, other: &Date) -> Int64 {
+        return other.days - self.days
+    }
+
+    pub fn is_before(&self, other: &Date) -> Bool {
+        return self.days < other.days
+    }
+
+    pub fn is_after(&self, other: &Date) -> Bool {
+        return self.days > other.days
+    }
+
+    pub fn is_same(&self, other: &Date) -> Bool {
+        return self.days == other.days
+    }
+
+    /// `2026-12-31`.
+    pub fn to_string(&self) -> String {
+        let ymd = civil_from_days(self.days)
+        return zero_padded(ymd.0, 4) + "-" + zero_padded(ymd.1, 2) + "-" + zero_padded(ymd.2, 2)
+    }
+}
+
+impl DateTime {
+    /// From milliseconds since 1970-01-01T00:00:00Z, the usual format of other systems.
+    pub fn from_millis(millis: Int64) -> Result<DateTime, Error> {
+        let _ = date_in_range(div_down(millis, MS_PER_DAY))?
+        return Ok(DateTime { millis: millis })
+    }
+
+    /// `Err(InvalidFormat)` if the time does not exist, such as `24:00:00`.
+    pub fn new(date: &Date, hour: Int64, minute: Int64, second: Int64) -> Result<DateTime, Error> {
+        if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
+            return Err(invalid_format())
+        }
+        return Ok(DateTime { millis: date.days * MS_PER_DAY + ((hour * 60 + minute) * 60 + second) * 1000 })
+    }
+
+    /// Milliseconds since 1970-01-01T00:00:00Z.
+    pub fn to_millis(&self) -> Int64 {
+        return self.millis
+    }
+
+    /// Date in UTC.
+    pub fn date(&self) -> Date {
+        return Date { days: div_down(self.millis, MS_PER_DAY) }
+    }
+
+    fn millis_of_day(&self) -> Int64 {
+        return self.millis - div_down(self.millis, MS_PER_DAY) * MS_PER_DAY
+    }
+
+    pub fn hour(&self) -> Int64 {
+        return self.millis_of_day() / 3600000
+    }
+
+    pub fn minute(&self) -> Int64 {
+        return self.millis_of_day() / 60000 % 60
+    }
+
+    pub fn second(&self) -> Int64 {
+        return self.millis_of_day() / 1000 % 60
+    }
+
+    pub fn millisecond(&self) -> Int64 {
+        return self.millis_of_day() % 1000
+    }
+
+    /// Milliseconds from this moment to `other`; negative if `other` is earlier.
+    pub fn millis_until(&self, other: &DateTime) -> Int64 {
+        return other.millis - self.millis
+    }
+
+    /// `2026-12-31T23:59:59.000Z`.
+    pub fn to_string(&self) -> String {
+        let time = zero_padded(self.hour(), 2) + ":" + zero_padded(self.minute(), 2) + ":" + zero_padded(self.second(), 2)
+        return self.date().to_string() + "T" + time + "." + zero_padded(self.millisecond(), 3) + "Z"
+    }
+}
+
+/// Current moment in UTC. Needs `effects [clock.read]` and, in the sandbox, `--allow-clock`.
+pub fn now() -> Result<DateTime, Error> effects [clock.read] {
+    return DateTime::from_millis(__velo_clock_now_ms()?)
+}
+
+/// Current date in UTC, which may differ from the local date.
+pub fn today() -> Result<Date, Error> effects [clock.read] {
+    let moment = now()?
+    return Ok(moment.date())
+}

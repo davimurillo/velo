@@ -10,6 +10,7 @@ mod wasm_m14_runtime;
 mod wasm_m17_runtime;
 mod wasm_m19_runtime;
 mod wasm_m20_runtime;
+mod wasm_region;
 mod wasm_runtime;
 mod wasm_unbox;
 
@@ -146,6 +147,8 @@ impl CodegenBackend for WasmWasiBackend {
             }
         }
 
+        let regions = wasm_region::build_regions(ir, &mut wasm, &rt);
+
         // Emit all user IR functions
         for func in &ir.functions {
             let widx = ir_to_wasm_fn[&func.id];
@@ -159,6 +162,7 @@ impl CodegenBackend for WasmWasiBackend {
                 &indirect_types,
                 &ir_strings,
                 &dec_consts,
+                &regions,
             )?;
             wasm.set_func_body(widx, body);
         }
@@ -440,6 +444,7 @@ fn compile_function(
     indirect_types: &HashMap<(Vec<ValType>, Vec<ValType>), u32>,
     strings: &[(i32, i32)],
     dec_consts: &HashMap<(bool, u128, u8), i32>,
+    regions: &wasm_region::Regions,
 ) -> Result<FuncBody, Diagnostic> {
     let mut b = FuncBody::new();
     let param_count = func.params.len() as u32;
@@ -474,6 +479,7 @@ fn compile_function(
     let tmp_ptr2 = param_count + b.add_local(ValType::I32);
     let tmp_i64 = param_count + b.add_local(ValType::I64);
     let tmp_i64_2 = param_count + b.add_local(ValType::I64);
+    let region_mark = param_count + b.add_local(ValType::I32);
 
     let is_void_extern = func.extern_abi.is_some() && func.return_type == IrType::Unit;
 
@@ -490,13 +496,15 @@ fn compile_function(
         val_slots: &val_slots,
         nonzero_ints: &nonzero_ints,
         const_ptrs: &const_ptrs,
+        regions,
+        region_mark,
         tmp_ptr,
         tmp_ptr2,
         tmp_i64,
         tmp_i64_2,
     };
 
-    if let Some(plan) = wasm_unbox::Plan::build(func, &mut b, param_count) {
+    if let Some(plan) = wasm_unbox::Plan::build(func, &mut b, param_count, regions) {
         let pc = param_count + b.add_local(ValType::I32);
         wasm_unbox::emit_function(&mut b, &plan, &ctx, pc, is_void_extern)?;
         return Ok(b);
@@ -577,6 +585,9 @@ struct EmitCtx<'a> {
     nonzero_ints: &'a HashSet<ValueId>,
     /// Static record of each `ConstDecimal`.
     const_ptrs: &'a HashMap<ValueId, i32>,
+    /// Callees whose allocations are released on return (VELO-SPEC-042).
+    regions: &'a wasm_region::Regions,
+    region_mark: u32,
     tmp_ptr: u32,
     tmp_ptr2: u32,
     tmp_i64: u32,
@@ -2542,6 +2553,11 @@ fn emit_inst(
 
         // Calls & I/O
         InstKind::Call { callee, args } => {
+            let region = ctx.regions.get(callee);
+            if region.is_some() {
+                b.global_get(rt.heap_global);
+                b.local_set(ctx.region_mark);
+            }
             for a in args {
                 b.local_get(get(*a));
             }
@@ -2551,6 +2567,9 @@ fn emit_inst(
                 b.i32_const(0);
             }
             b.local_set(dst);
+            if let Some(helper) = region {
+                wasm_region::emit_region_end(b, rt, ctx.region_mark, dst, *helper);
+            }
         }
         InstKind::ExternCall { callee, args } => {
             for a in args {
@@ -2609,6 +2628,10 @@ fn emit_inst(
             b.i32_wrap_i64();
             b.call(rt.wasi_proc_exit);
             b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::ClockNowMs => {
+            b.call(rt.m19.clock_now_ms.unwrap());
             b.local_set(dst);
         }
         InstKind::CryptoRandomBytes(len) => {
@@ -2749,6 +2772,22 @@ fn emit_inst(
             b.local_get(get(*a));
             b.local_get(get(*rhs));
             b.call(rt.m20.crypto_ct_select);
+            b.local_set(dst);
+        }
+        InstKind::ToStr(v) => {
+            let (vslot, vty) = &val_slots[v];
+            b.local_get(*vslot);
+            match vty {
+                IrType::Bool => b.call(rt.bool_to_str),
+                IrType::Decimal => {
+                    b.call(rt.fmt_dec);
+                    b.call(rt.fmt_to_str);
+                }
+                _ => {
+                    b.call(if vty.is_signed_int() { rt.fmt_i64 } else { rt.fmt_u64 });
+                    b.call(rt.fmt_to_str);
+                }
+            }
             b.local_set(dst);
         }
         InstKind::PrintInt(v) => {

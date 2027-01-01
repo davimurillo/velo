@@ -9,10 +9,11 @@
 
 use crate::llvm::{const_ints, dec_scale_hints};
 use crate::wasm_bin::{BlockType, FuncBody, ValType};
+use crate::wasm_region::{Regions, emit_region_end};
 use crate::{EmitCtx, emit_inst};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use velo_diagnostics::Diagnostic;
-use velo_ir::{CmpOp, InstKind, Instruction, IrFunction, IrType, Terminator, ValueId};
+use velo_ir::{CmpOp, FuncId, InstKind, Instruction, IrFunction, IrType, Terminator, ValueId};
 
 /// Largest unboxed magnitude: the sum or difference of two such values never wraps in `i64`.
 pub(crate) const LIM: i64 = (1 << 62) - 1;
@@ -83,7 +84,7 @@ fn pow10(d: u8) -> i64 {
 
 impl Plan {
     /// Builds the plan, or `None` when no intermediate `Decimal` would be saved.
-    pub(crate) fn build(func: &IrFunction, b: &mut FuncBody, param_count: u32) -> Option<Plan> {
+    pub(crate) fn build(func: &IrFunction, b: &mut FuncBody, param_count: u32, regions: &Regions) -> Option<Plan> {
         let insts = || func.blocks.iter().flat_map(|bb| &bb.instructions);
         if insts().count() > MAX_INSTS
             || !insts().any(|i| {
@@ -145,6 +146,10 @@ impl Plan {
                     | InstKind::MoneyAmount(v)
                     | InstKind::ResultUnwrap(v) => native.contains(v),
                     InstKind::LocalGet(l) => locals.contains(&l.0),
+                    // The result of a region call is read before the region is released.
+                    InstKind::Call { callee, .. } => {
+                        regions.contains_key(callee) && is_decimal_box(&i.ty)
+                    }
                     InstKind::LocalSet(l, v) => {
                         if local_ok.contains(&l.0) && native.contains(v) {
                             locals.insert(l.0);
@@ -175,7 +180,7 @@ impl Plan {
         }
         for bb in &func.blocks {
             for i in &bb.instructions {
-                let aware = is_aware(i, &native, &locals);
+                let aware = is_aware(i, &native, &locals, regions);
                 i.kind.for_each_operand(|v| {
                     if native.contains(&v) {
                         if aware {
@@ -283,8 +288,10 @@ impl Plan {
 }
 
 /// Instructions of the specialized copy that read unboxed operands directly.
-fn is_aware(i: &Instruction, native: &HashSet<ValueId>, locals: &HashSet<u32>) -> bool {
+fn is_aware(i: &Instruction, native: &HashSet<ValueId>, locals: &HashSet<u32>, regions: &Regions) -> bool {
     match &i.kind {
+        // Arguments are boxed inside the region, so they are released with it.
+        InstKind::Call { callee, .. } => regions.contains_key(callee),
         InstKind::DecCmp(_, l, r) => native.contains(l) || native.contains(r),
         InstKind::ResultIsOk(v) | InstKind::ResultIsErr(v) => native.contains(v),
         InstKind::LocalSet(l, _) => locals.contains(&l.0),
@@ -360,9 +367,14 @@ struct Emitter<'a, 'b> {
     guards: u32,
     /// Unboxed values the generic copy still needs at the current instruction.
     live: Vec<ValueId>,
+    /// The same, right after the current instruction.
+    live_after: Vec<ValueId>,
     /// `resume` value of the current instruction.
     site: u32,
     used_site: bool,
+    /// `resume` value of the next instruction, for a region call whose result does not fit.
+    site_after: u32,
+    used_after: bool,
     /// Handler of the shared deoptimization block and branch depth to the dispatch loop.
     deopt_pc: i32,
     loop_depth: u32,
@@ -413,7 +425,14 @@ impl Emitter<'_, '_> {
         self.guards = 0;
         self.used_site = true;
         self.b.if_(BlockType::Empty);
-        for v in self.live.clone() {
+        let live = self.live.clone();
+        self.leave(&live, self.site);
+        self.b.end();
+    }
+
+    /// Boxes `live` and jumps to the generic copy at `site`, from one `if` inside the handler.
+    fn leave(&mut self, live: &[ValueId], site: u32) {
+        for &v in live {
             let u = self.p.vals[&v];
             if u.konst.is_some() {
                 self.b.i32_const(self.ctx.const_ptr(v));
@@ -430,12 +449,11 @@ impl Emitter<'_, '_> {
                 }
             }
         }
-        self.b.i32_const(self.site as i32);
+        self.b.i32_const(site as i32);
         self.b.local_set(self.p.resume);
         self.b.i32_const(self.deopt_pc);
         self.b.local_set(self.pc);
         self.b.br(self.loop_depth + 1);
-        self.b.end();
     }
 
     fn box_into(&mut self, u: Unboxed, slot: u32) {
@@ -468,6 +486,11 @@ impl Emitter<'_, '_> {
         if let Some(u) = self.p.vals.get(&v) {
             return Operand { m: u.m, konst: u.konst, scale: u.scale };
         }
+        self.load_boxed(v, m, s)
+    }
+
+    /// Loads the boxed `Decimal` in the slot of `v`, pushing guards that it fits.
+    fn load_boxed(&mut self, v: ValueId, m: u32, s: u32) -> Operand {
         let ptr = self.slot(v);
         let sign = self.p.t2;
         let b = &mut *self.b;
@@ -660,6 +683,10 @@ impl Emitter<'_, '_> {
                 self.b.local_set(self.slot(dst));
                 return true;
             }
+            InstKind::Call { callee, args } if self.ctx.regions.contains_key(callee) => {
+                self.region_call(dst, *callee, args);
+                return true;
+            }
             InstKind::ResultIsOk(v) | InstKind::ResultIsErr(v) if p.vals.contains_key(v) => {
                 self.b.i32_const(matches!(inst.kind, InstKind::ResultIsOk(_)) as i32);
                 self.b.local_set(self.slot(dst));
@@ -780,6 +807,54 @@ impl Emitter<'_, '_> {
             _ => unreachable!("unplanned unboxed instruction"),
         }
         true
+    }
+
+    /// Calls `callee` in a region (VELO-SPEC-042). Unboxed arguments are boxed inside it, and an
+    /// unboxed result is loaded before everything is released, so the call leaves no garbage.
+    fn region_call(&mut self, dst: ValueId, callee: FuncId, args: &[ValueId]) {
+        let (rt, mark) = (self.ctx.rt, self.ctx.region_mark);
+        let helper = self.ctx.regions[&callee];
+        self.b.global_get(rt.heap_global);
+        self.b.local_set(mark);
+        for a in args {
+            match self.p.vals.get(a) {
+                Some(u) if u.konst.is_some() => self.b.i32_const(self.ctx.const_ptr(*a)),
+                Some(u) => {
+                    self.push_m(Operand { m: u.m, konst: None, scale: u.scale });
+                    self.push_scale(u.scale);
+                    self.b.call(rt.dec_box);
+                    if u.is_result {
+                        self.b.i64_extend_i32_u();
+                        self.b.call(rt.res_ok);
+                    }
+                }
+                None => self.b.local_get(self.slot(*a)),
+            }
+        }
+        self.b.call(self.ctx.fn_map[&callee]);
+        let slot = self.slot(dst);
+        self.b.local_set(slot);
+        let Some(&u) = self.p.vals.get(&dst) else {
+            emit_region_end(self.b, rt, mark, slot, helper);
+            return;
+        };
+
+        // The call must not run twice: when its result does not fit, keep it boxed and resume
+        // the generic copy after the call.
+        let o = self.load_boxed(dst, self.p.ta, self.p.sa);
+        self.b.i32_or();
+        self.guards = 0;
+        self.b.if_(BlockType::Empty);
+        emit_region_end(self.b, rt, mark, slot, helper);
+        let after = self.live_after.clone();
+        self.leave(&after, self.site_after);
+        self.b.end();
+        self.used_after = true;
+
+        emit_region_end(self.b, rt, mark, slot, None);
+        self.push_m(o);
+        self.b.local_set(u.m);
+        self.finish(dst, o.scale);
     }
 
     /// Guards that a product stays within `LIM`.
@@ -1032,6 +1107,10 @@ pub(crate) fn emit_function(
             }
             emit_inst(b, inst, ctx)?;
         }
+        if let Some(&h) = resume_pc.get(&(bi, bb.instructions.len())) {
+            b.end();
+            handler = h;
+        }
         emit_terminator(b, &bb.terminator, ctx, pc, is_void_extern, (total - 1 - handler) as u32, |t| {
             block_pc[t] as i32
         });
@@ -1063,7 +1142,13 @@ fn emit_specialized(
                 live.insert(v);
             }
         });
-        let mut live_at: Vec<Vec<ValueId>> = vec![Vec::new(); bb.instructions.len()];
+        let sorted = |live: &HashSet<ValueId>| {
+            let mut l: Vec<ValueId> = live.iter().copied().collect();
+            l.sort_by_key(|v| v.0);
+            l
+        };
+        let mut live_at: Vec<Vec<ValueId>> = vec![Vec::new(); bb.instructions.len() + 1];
+        live_at[bb.instructions.len()] = sorted(&live);
         for (ii, inst) in bb.instructions.iter().enumerate().rev() {
             live.remove(&inst.result);
             inst.kind.for_each_operand(|v| {
@@ -1071,9 +1156,7 @@ fn emit_specialized(
                     live.insert(v);
                 }
             });
-            let mut l: Vec<ValueId> = live.iter().copied().collect();
-            l.sort_by_key(|v| v.0);
-            live_at[ii] = l;
+            live_at[ii] = sorted(&live);
         }
 
         for (ii, inst) in bb.instructions.iter().enumerate() {
@@ -1083,8 +1166,11 @@ fn emit_specialized(
                 b: &mut *b,
                 guards: 0,
                 live: std::mem::take(&mut live_at[ii]),
+                live_after: live_at[ii + 1].iter().copied().filter(|v| *v != inst.result).collect(),
                 site: resume_pc.get(&(bi, ii)).copied().unwrap_or(0) as u32,
                 used_site: false,
+                site_after: resume_pc.get(&(bi, ii + 1)).copied().unwrap_or(0) as u32,
+                used_after: false,
                 deopt_pc: ctx.func.blocks.len() as i32,
                 loop_depth: depth,
                 pc,
@@ -1093,6 +1179,9 @@ fn emit_specialized(
                 debug_assert_eq!(e.guards, 0);
                 if e.used_site {
                     sites.insert((bi, ii));
+                }
+                if e.used_after {
+                    sites.insert((bi, ii + 1));
                 }
             } else {
                 let mut ops = Vec::new();
@@ -1113,8 +1202,11 @@ fn emit_specialized(
                     b: &mut *b,
                     guards: 0,
                     live: Vec::new(),
+                    live_after: Vec::new(),
                     site: 0,
                     used_site: false,
+                    site_after: 0,
+                    used_after: false,
                     deopt_pc: 0,
                     loop_depth: depth,
                     pc,

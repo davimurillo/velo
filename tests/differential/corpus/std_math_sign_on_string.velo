@@ -1,0 +1,6 @@
+import std::math { sign }
+
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    print(sign("a"))
+    return Ok(())
+}

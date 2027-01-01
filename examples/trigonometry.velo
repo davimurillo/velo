@@ -1,0 +1,20 @@
+// Trigonometry with exact decimals: the same digits on every machine.
+
+import std::math { PI, cos, deg, rad, sin, tan }
+
+fn main() -> Result<Unit, DecimalError> effects [io.stdout] {
+    let mode = RoundingMode::HALF_UP
+
+    // Angles are in radians; convert degrees with a few extra decimals
+    let angle = rad(30.0, 20, mode)?
+    print("sin(30) = " + sin(angle, 10, mode)?.to_string())
+    print("cos(30) = " + cos(angle, 10, mode)?.to_string())
+
+    // Height of a tree that casts a 12.5 m shadow with the sun at 40 degrees
+    let height = 12.5 * tan(rad(40.0, 20, mode)?, 10, mode)?
+    print("Height: " + height.round(2, mode)?.to_string() + " m")
+
+    print("Area of a circle of radius 2.5: " + (PI * 2.5 * 2.5).round(4, mode)?.to_string())
+    print("1 radian = " + deg(1.0, 6, mode)?.to_string() + " degrees")
+    return Ok(())
+}

@@ -86,6 +86,7 @@ const PRELUDE_VALUES: &[&str] = &[
     "__velo_env_var",
     "__velo_process_exit",
     "__velo_crypto_random_bytes",
+    "__velo_clock_now_ms",
     "__velo_crypto_zeroize",
     "__velo_crypto_ct_eq",
     "__velo_crypto_ct_select_u8",

@@ -218,14 +218,14 @@ fn fmt_u64(mut v: u64, buf: &mut [u8; 24]) -> usize {
     }
 }
 
-fn out_i64(val: i64) {
+fn with_i64<R>(val: i64, f: impl FnOnce(&[u8]) -> R) -> R {
     let mut buf = [0u8; 24];
     let mut i = fmt_u64(val.unsigned_abs(), &mut buf);
     if val < 0 {
         i -= 1;
         unsafe { *buf.as_mut_ptr().add(i) = b'-' };
     }
-    out_line(unsafe { core::slice::from_raw_parts(buf.as_ptr().add(i), 24 - i) });
+    f(unsafe { core::slice::from_raw_parts(buf.as_ptr().add(i), 24 - i) })
 }
 
 /// Renders a `Decimal` exactly like `impl Display for Decimal` (sign only for a non-zero
@@ -233,7 +233,7 @@ fn out_i64(val: i64) {
 /// Invalid ABI values (scale above `MAX_PRECISION`, magnitude above `MAX_MANTISSA`) render as
 /// `0`, matching `AbiDecimal::to_decimal`. Panic-free: raw pointer writes into an 88-byte buffer
 /// (worst case `-` + 39 digits + `.` + 38 zeros).
-fn out_dec(d: &AbiDecimal) {
+fn with_dec<R>(d: &AbiDecimal, f: impl FnOnce(&[u8]) -> R) -> R {
     let mut mag = (d.lo as u128) | ((d.hi as u128) << 64);
     let mut scale = d.scale as usize;
     if d.scale > velo_rt_decimal::MAX_PRECISION as u32 || mag > velo_rt_decimal::MAX_MANTISSA_U128 {
@@ -288,7 +288,7 @@ fn out_dec(d: &AbiDecimal) {
             put(unsafe { *rp.add(k) });
         }
     }
-    out_line(unsafe { core::slice::from_raw_parts(op, o) });
+    f(unsafe { core::slice::from_raw_parts(op, o) })
 }
 
 #[unsafe(no_mangle)]
@@ -303,7 +303,7 @@ pub unsafe extern "C" fn velo_abi_v0_1_print_str(ptr: *const u8, len: u64) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn velo_abi_v0_1_print_i64(val: i64) {
-    out_i64(val);
+    with_i64(val, out_line);
 }
 
 #[unsafe(no_mangle)]
@@ -313,7 +313,7 @@ pub extern "C" fn velo_abi_v0_1_print_bool(val: i32) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn velo_abi_v0_1_print_dec(dec: *const AbiDecimal) {
-    out_dec(unsafe { &*dec });
+    with_dec(unsafe { &*dec }, out_line);
 }
 
 #[unsafe(no_mangle)]
@@ -1263,6 +1263,31 @@ pub extern "C" fn velo_abi_v0_4_print_u64(v: u64) {
     out_line(unsafe { core::slice::from_raw_parts(buf.as_ptr().add(i), 24 - i) });
 }
 
+/// `.to_string()` of a signed integer (`VELO_ABI_V0_9`): the text `print` writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_9_i64_to_str(v: i64, out: *mut AbiStr) {
+    unsafe { *out = with_i64(v, |s| leak_abi_str(s.to_vec())) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_9_u64_to_str(v: u64, out: *mut AbiStr) {
+    let mut buf = [0u8; 24];
+    let i = fmt_u64(v, &mut buf);
+    let text = unsafe { core::slice::from_raw_parts(buf.as_ptr().add(i), 24 - i) };
+    unsafe { *out = leak_abi_str(text.to_vec()) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_9_dec_to_str(dec: *const AbiDecimal, out: *mut AbiStr) {
+    unsafe { *out = with_dec(&*dec, |s| leak_abi_str(s.to_vec())) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_9_bool_to_str(v: i32, out: *mut AbiStr) {
+    let s: &'static [u8] = if v != 0 { b"true" } else { b"false" };
+    unsafe { *out = AbiStr { ptr: s.as_ptr(), len: s.len() as u64 } };
+}
+
 /// Copies a string's exact UTF-8 bytes into a newly allocated `Bytes` (`Vec<UInt8>`, `elem_size = 1`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn velo_abi_v0_4_str_as_bytes(p: *const u8, l: u64) -> *mut AbiVec {
@@ -1763,6 +1788,23 @@ fn try_fill_mock_random(buf: &mut [u8]) -> bool {
         off += take;
     }
     true
+}
+
+/// Milliseconds since 1970-01-01T00:00Z (`VELO_ABI_V0_9`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velo_abi_v0_9_clock_now_ms(out: *mut i64) -> u32 {
+    if sandbox_active()
+        && std::env::var_os("__VELO_ALLOW_CLOCK").as_deref() != Some(OsStr::new("1"))
+    {
+        return AbiStatus::PermissionDenied as u32;
+    }
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => {
+            unsafe { *out = d.as_millis() as i64 };
+            AbiStatus::Ok as u32
+        }
+        Err(_) => AbiStatus::IoError as u32,
+    }
 }
 
 #[unsafe(no_mangle)]

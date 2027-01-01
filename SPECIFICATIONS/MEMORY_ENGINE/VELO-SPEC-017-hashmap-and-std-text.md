@@ -68,8 +68,12 @@ Escrito en VELO puro e importable mediante `import std::text { ... }`:
 - `pub fn is_blank(s: String) -> Bool`
 - `pub fn normalize_code(s: String) -> String`
 - `pub fn join(parts: &[String], sep: String) -> String`
-- `pub fn split_csv_line(line: String) -> Vec<String>`
+- `pub fn split_csv_line(line: String) -> Vec<String>` (comillas RFC 4180: un campo que empieza por `"` conserva comas y espacios, y `""` es una comilla; los demás campos se recortan)
 - `pub fn parse_decimal_csv(line: String) -> Result<Vec<Decimal>, Error>`
+- `index_of(text, needle) -> Option<Int64>` y `substring(text, start, end) -> Option<String>`: posiciones en bytes, como `.len()`; `substring` devuelve `None` si el rango no es válido o corta un carácter.
+- `replace(text, from, to)`, `repeat(text, times)` y `char_count(text)` (caracteres, no bytes).
+- `pad_left(text, width, fill)` y `pad_right(text, width, fill)`: ancho en caracteres; no recortan.
+- `format_thousands(x)` (`1,234.50`) y `format_number(x, group, point)` (`format_number(x, ".", ",")` da `1.234,50`).
 
 ## 6. Primitivas Aditivas `VELO_ABI_V0_3` (`runtime/ffi`)
 

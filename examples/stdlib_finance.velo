@@ -1,11 +1,11 @@
 // VELO v0.2 Reference Example — Standard Library (`std::math`, `std::finance`) & Imports (M9)
 
-import std::math { abs_dec, clamp_dec }
+import std::math { abs, clamp }
 import std::finance as fin
 
 fn main() -> Result<Unit, Error> effects [io.stdout] {
-    let raw_price = abs_dec(-100.00)
-    let bounded = clamp_dec(raw_price, 10.00, 500.00)
+    let raw_price = abs(-100.00)
+    let bounded = clamp(raw_price, 10.00, 500.00)
     assert(bounded == 100.00)
 
     let excl = fin::compute_tax(bounded, 0.18, fin::TaxMode::Exclusive, RoundingMode::HALF_EVEN).unwrap()
@@ -20,9 +20,16 @@ fn main() -> Result<Unit, Error> effects [io.stdout] {
     assert(incl.tax == 18.00)
     print(incl.net)
 
-    let cuota = fin::split_installment(excl.gross, 3, RoundingMode::HALF_EVEN).unwrap()
-    assert(cuota == 39.33)
-    print(cuota)
+    // One rounded installment (39.33) times 3 loses a cent; `split_exact` always adds up
+    let installment = fin::split_installment(excl.gross, 3, RoundingMode::HALF_EVEN).unwrap()
+    assert(installment == 39.33)
+    let parts = fin::split_exact(excl.gross, 3, 2).unwrap()
+    let mut paid = 0.00
+    for part in parts {
+        print(part)
+        paid = paid + part
+    }
+    assert(paid == excl.gross)
 
     return Ok(())
 }

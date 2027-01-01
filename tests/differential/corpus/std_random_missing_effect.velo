@@ -1,0 +1,5 @@
+import std::random { random_int }
+fn main() -> Result<Unit, Error> effects [io.stdout] {
+    print(random_int(1, 6)?)
+    return Ok(())
+}

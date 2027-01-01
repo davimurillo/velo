@@ -81,6 +81,19 @@ pub enum DecimalError {
 }
 
 impl DecimalError {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "Overflow" => Some(Self::Overflow),
+            "DivisionByZero" => Some(Self::DivisionByZero),
+            "NonTerminatingDivision" => Some(Self::NonTerminatingDivision),
+            "InvalidScale" => Some(Self::InvalidScale),
+            "InvalidFormat" => Some(Self::InvalidFormat),
+            "PrecisionExceeded" => Some(Self::PrecisionExceeded),
+            "CurrencyMismatch" => Some(Self::CurrencyMismatch),
+            _ => None,
+        }
+    }
+
     pub const fn to_abi_status(self) -> AbiStatus {
         match self {
             Self::Overflow | Self::PrecisionExceeded => AbiStatus::Overflow,

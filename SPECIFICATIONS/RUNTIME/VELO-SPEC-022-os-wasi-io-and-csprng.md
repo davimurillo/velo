@@ -22,6 +22,7 @@ Toda operación de sistema o entropía exige declarar explícitamente el efecto 
 | `std::env::args`, `std::env::var` | `env.read` | `env` |
 | `std::process::exit` | `process.exit` | `process` |
 | `std::crypto::random_bytes` | `crypto.random` | `crypto` |
+| `std::time::now`, `std::time::today` | `clock.read` | `clock` |
 
 ## 3. Política de Capacidades en Ejecución (`velo run` — *Default Deny*)
 
@@ -30,6 +31,7 @@ Por defecto, `velo run` ejecuta tanto módulos `wasm32-wasi` como binarios `--ta
 - **`--allow-fs <dir>` / `--allow-fs=<dir>`** *(repetible)*: concede acceso de lectura/escritura exclusivamente dentro de los directorios indicados (WASI `--dir <dir>::<dir>` y verificación canónica de prefijo en runtime nativo). Cualquier intento fuera de los directorios permitidos (incluyendo *path traversal* `..`) retorna `Err(Error(PermissionDenied = 14))`.
 - **`--allow-env` / `--allow-env=<KEY>` / `--env <KEY=VAL>`**: concede acceso a variables de entorno y argumentos CLI (`std::env::args`, `std::env::var`). Sin este flag, retornan `Err(Error(PermissionDenied = 14))`. Las variables internas del sandbox (`__VELO_*`) nunca se exponen a código de usuario.
 - **`--allow-random`**: concede acceso al CSPRNG del sistema operativo / WASI (`std::crypto::random_bytes`). Sin este flag, retorna `Err(Error(PermissionDenied = 14))`.
+- **`--allow-clock`**: concede acceso al reloj del sistema (`std::time::now`, `today`; `VELO-SPEC-044`). Sin este flag, retornan `Err(Error(PermissionDenied = 14))`.
 - **`-- <args...>`**: pasa argumentos de usuario al programa (`std::env::args()` retorna `argv[1..]`, idéntico entre WASM y Nativo).
 
 Los binarios standalone compilados con `velo build` e invocados directamente por el operador heredan los permisos del sistema operativo o del host WASI, manteniendo todas las garantías estáticas de `effects [...]`.

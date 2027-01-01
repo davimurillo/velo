@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use velo_ast::*;
 use velo_diagnostics::{Diagnostic, DiagnosticBag};
 use velo_resolve::{Resolution, SymbolId, SymbolKind};
-use velo_rt_decimal::{Decimal, RoundingMode};
+use velo_rt_decimal::{Decimal, DecimalError, RoundingMode};
 use velo_span::Span;
 use velo_types::{
     CurrencySym, EnumInfo, EnumVariantInfo, FnSignature, IntType, MethodReceiver, MethodSignature,
@@ -1939,7 +1939,15 @@ impl<'a> Checker<'a> {
             return Type::Poison;
         }
         if segments.len() == 2 && segments[0].name == "DecimalError" {
-            return Type::DecimalError;
+            if DecimalError::from_name(&segments[1].name).is_some() {
+                return Type::DecimalError;
+            }
+            self.diags.push(Diagnostic::error(
+                "E0201",
+                format!("unknown DecimalError variant `{}`", segments[1].name),
+                segments[1].span,
+            ));
+            return Type::Poison;
         }
         // Unit enum variant constructor (`EnumName::Variant` or `Self::Variant`)
         if segments.len() == 2 {
@@ -2368,6 +2376,16 @@ impl<'a> Checker<'a> {
                             self.require_same_type(&i32_ty, &ct, args[0].span, "`__velo_process_exit` code");
                         }
                         return Type::Unit;
+                    }
+                    "__velo_clock_now_ms" => {
+                        if !args.is_empty() {
+                            self.diags.push(Diagnostic::error(
+                                "E0303",
+                                format!("`{name}` expects 0 arguments, found {}", args.len()),
+                                span,
+                            ));
+                        }
+                        return Type::Result(Box::new(Type::Int(IntType::I64)), Box::new(Type::Error));
                     }
                     "__velo_crypto_random_bytes" => {
                         let i64_ty = Type::Int(IntType::I64);
@@ -4458,6 +4476,14 @@ impl<'a> Checker<'a> {
                 }
                 _ => {}
             }
+        }
+
+        // `.to_string()`: same text as `print` (VELO-SPEC-043)
+        if method.name == "to_string" && matches!(deref_recv, Type::Int(_) | Type::Bool | Type::Decimal) {
+            if !args.is_empty() {
+                self.diags.push(Diagnostic::error("E0303", "`.to_string()` takes 0 arguments", span));
+            }
+            return Type::String;
         }
 
         // Fixed-width integer methods (VELO-SPEC-020: wrapping_*, rotate_*, wrapping_to_*)

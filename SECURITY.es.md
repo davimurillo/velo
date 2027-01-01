@@ -35,7 +35,7 @@ Se consideran fallos de seguridad críticos:
 
 - **Integridad del compilador y runtime núcleo:** cero crates Rust de terceros en los 25 crates del workspace; `#![forbid(unsafe_code)]` obligatorio en todo el compilador y crates `#![no_std]` del runtime (`velo-rt-abi`, `velo-rt-core`, `velo-rt-decimal`, `velo-rt-memory`, `velo-rt-task`, `velo-rt-io`).
 - **Seguridad de memoria en el subconjunto seguro:** verificación estática de Ownership y Borrowing sobre CFG con NLL (`E0401`–`E0404`), verificación de límites obligatoria en `Vec`, `&[T]` y `&mut [T]`, procedencia de préstamos en `Arena` y bloques `unsafe { ... }` restringidos exclusivamente a `--profile systems` + `effects [sys.unsafe]` (`E0501`–`E0503`).
-- **Doble capa *Default Deny*:** análisis transitivo de efectos en compilación **más** capacidades explícitas en ejecución (`--allow-fs`, `--allow-env`, `--allow-random`) aplicadas de forma idéntica en WebAssembly/WASI y LLVM Nativo.
+- **Doble capa *Default Deny*:** análisis transitivo de efectos en compilación **más** capacidades explícitas en ejecución (`--allow-fs`, `--allow-env`, `--allow-random`, `--allow-clock`) aplicadas de forma idéntica en WebAssembly/WASI y LLVM Nativo.
 - **Criptografía Poscuántica en VELO puro:** `std::sha3` (FIPS 202), `std::crypto::aead` (RFC 8439), `std::crypto::pqc` (`ML-KEM-768` FIPS 203 + sobres `VPQ\x01`) y `std::crypto::pqc_dsa` (`ML-DSA-65` FIPS 204) implementados con aritmética sin ramas ni divisiones, `ct_eq` / `ct_select_*`, `zeroize` volátil, claves Move y **verificados en vivo contra OpenSSL 3.6.2** en pruebas automatizadas.
 
 ---
