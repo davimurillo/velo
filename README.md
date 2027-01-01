@@ -8,7 +8,7 @@
 
 > 🌐 **Language / Idioma:** **English** | [Español (`README.es.md`)](README.es.md)
 >
-> **Published Release:** `v0.8.0` — one-command installer, native exact decimals at C/Rust speed, and a self-hosting compiler [`veloc`](veloc/velo.toml) with full diagnostic parity (`VELO-SPEC-038`–`VELO-SPEC-040`) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
+> **Published Release:** `v0.9.0` — exact decimals up to 8 times faster in WebAssembly, and a wider standard library: dates, random numbers, trigonometry, text and exact installments (`VELO-SPEC-041`–`VELO-SPEC-044`) · **License:** Dual `MIT OR Apache-2.0` ([`VELO-ADR-006`](SPECIFICATIONS/ADR/ADR-006-license-and-v0-2-abi.md))
 
 ---
 
@@ -92,7 +92,7 @@ velo test
 
 - It installs into `~/.velo`, without `sudo`, and verifies the SHA-256 of the download. Everything `velo run` and `velo test` need is included.
 - Put the `export PATH` line in your `~/.zshrc` or `~/.bashrc` to keep it.
-- **Upgrade:** run the installer again. **Specific version:** `curl ... | VELO_VERSION=0.8.0 sh`.
+- **Upgrade:** run the installer again. **Specific version:** `curl ... | VELO_VERSION=0.9.0 sh`.
 - **Uninstall:** `(cd ~/.velo && rm bin/velo lib/libvelo_rt_ffi.a libexec/wasmtime share/licenses/VELO share/licenses/wasmtime)`. It removes only what the installer added; other tools may also use `~/.velo`.
 - Only `velo build --target native` needs a C compiler: `xcode-select --install` on macOS, `clang` 15 or newer on Linux.
 
@@ -182,11 +182,11 @@ velo test
 | Audited Language Specifications | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) | [`SPECIFICATIONS/REGISTRY.md`](SPECIFICATIONS/REGISTRY.md) |
 
 <details>
-<summary><strong>For Developers: Technical Architecture & Milestones (`v0.8.0`, `VELO-SPEC-033`–`040`)</strong></summary>
+<summary><strong>For Developers: Technical Architecture & Milestones (`v0.9.0`, `VELO-SPEC-033`–`044`)</strong></summary>
 
 - **Compiler Pipeline:** `VELO Source` → Lexer → Pratt/Recursive-Descent Parser → AST → Name/Scope → Type & Exact-Decimal Checker → Ownership & Borrowing (CFG + NLL, no mandatory GC) → Transitive Default-Deny Effects (`easy`/`pro`/`systems` profiles) → `VELO IR` → Optimizer → **WebAssembly/WASI** or **LLVM Native** (`VELO_ABI_V0_4` over `#![no_std]` `velo-rt-decimal`). Zero third-party Rust crates across all 25 workspace crates.
 - **Native Decimal Engine:** 128-bit base-10 exact arithmetic (`38` digits, zero `Float64`), fixed `Decimal<P, S>`, 6 rounding modes (`HALF_UP`, `HALF_EVEN`, `DOWN`, `UP`, `FLOOR`, `CEILING`), explicit `div_exact`/`div_round`, and typed `Money<C>`, `Percentage`, `Rate<From, To>`, `DynamicMoney`.
-- **Standard Library (`14` pure-VELO modules in `standard_library/core/`):** `math`, `finance`, `text`, `hash` (SHA-256), `sha3` (FIPS 202), `testing` (SplitMix64 property shrinking & mockable `--mock-fs`/`--mock-random`), `fs`, `io`, `env`, `process`, `crypto` (`zeroize`, `ct_eq`, OS/WASI CSPRNG), `crypto::aead` (ChaCha20-Poly1305), `crypto::pqc` (`ML-KEM-768` + `VPQ\x01`), and `crypto::pqc_dsa` (`ML-DSA-65`, verified against OpenSSL 3.6.2).
+- **Standard Library (`16` pure-VELO modules in `standard_library/core/`):** `math`, `finance`, `text`, `time`, `random`, `hash` (SHA-256), `sha3` (FIPS 202), `testing` (SplitMix64 property shrinking & mockable `--mock-fs`/`--mock-random`), `fs`, `io`, `env`, `process`, `crypto` (`zeroize`, `ct_eq`, OS/WASI CSPRNG), `crypto::aead` (ChaCha20-Poly1305), `crypto::pqc` (`ML-KEM-768` + `VPQ\x01`), and `crypto::pqc_dsa` (`ML-DSA-65`, verified against OpenSSL 3.6.2).
 - **Concurrency & Interop:** Scoped `TaskGroup<T>` (`fail_fast` + `CancelToken`), C99/C++11 FFI (`--emit-c-header`, `#[repr(C)]`), WebAssembly JS/TS bindings (`--emit-web-bindings`), and zero-dependency LSP 3.17 (`velo lsp`).
 - **Self-Hosting Compiler [`veloc/`](veloc/velo.toml) (100% Pure VELO — 17 Modules):**
   - **Stage 1 (`VELO-SPEC-031`, `VELO-SPEC-032`):** Full lexer, arena AST, Pratt parser, and static/decimal/effect checker (`veloc check [--deny unused-result]`).
@@ -195,6 +195,7 @@ velo test
   - **Stage 3 Part 1 (`VELO-SPEC-035`, `v0.7.0`):** Monomorphized generics, `trait` & conditional `impl Trait for Type` (`generics.velo`), first-class `fn(...)`, capturing closures (`call_indirect` + WASM Table/Element sections) and `.filter`/`.map`/`.fold`, controlled heap `Box<T>` + recursive ADTs + canonical `Decimal` hashing, and `--profile systems` (`unsafe`, raw pointers `*const T`/`*mut T`, `Arena`, and `std::crypto` in `codegen_rt_sys.velo` + WASI `random_get`).
   - **Stage 3 Part 2 (`VELO-SPEC-036`, `v0.7.0`):** `extern "C"` FFI (`"env"` imports & unmangled C-ABI exports), cooperative structured concurrency (`TaskGroup<T>`, `CancelToken`, `TaskReport<T>` in `codegen_rt_task.velo`), and pure-VELO `std::*` module loading (`std::text`, `std::math`, `std::finance`, `std::hash`, `std::sha3`, `std::testing`) with full language parity.
   - **Release `v0.7.0` (`VELO-SPEC-037`):** Three-way bootstrap fixed point (`veloc2.wasm == veloc3.wasm ==` LLVM Native `veloc` output) and Benchmark 6: native `veloc` compiles its own 16 modules in `~0.36 s` (`1.19x` Stage 0 Rust).
-  - **Release `v0.8.0` (`VELO-SPEC-038`–`040`):** `veloc` reports the same errors as Stage 0 over a 305-program differential corpus (ownership checker in pure VELO), inline scale-specialized native `Decimal`, `~33 KB` native binaries, and prebuilt packages for macOS and Linux.
+  - **Release `v0.8.0` (`VELO-SPEC-038`–`VELO-SPEC-040`):** `veloc` reports the same errors as Stage 0 over a 305-program differential corpus (ownership checker in pure VELO), inline scale-specialized native `Decimal`, `~33 KB` native binaries, and prebuilt packages for macOS and Linux.
+  - **Release `v0.9.0` (`VELO-SPEC-041`–`044`):** unboxed `Decimal` and per-call memory release in WASM, `.to_string()`, wider `std::math` and `std::text`, `std::random`, and `std::time` with the `clock.read` effect (`--allow-clock`).
 
 </details>

@@ -16,12 +16,16 @@ fn v0_8_docs_changelog_and_registry_are_published() {
         "README.es.md",
         "CHANGELOG.md",
         "CHANGELOG.es.md",
-        "SPECIFICATIONS/REGISTRY.md",
     ] {
         let text = read(rel);
         assert!(text.contains("`v0.8.0`"), "{rel} missing v0.8.0");
         assert!(text.contains("VELO-SPEC-040"), "{rel} missing VELO-SPEC-040");
     }
+    let row = "| `VELO-SPEC-040` | 0.8.0 |";
+    assert!(
+        read("SPECIFICATIONS/REGISTRY.md").contains(row),
+        "REGISTRY.md missing {row}"
+    );
 }
 
 #[test]
