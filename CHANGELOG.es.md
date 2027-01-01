@@ -22,10 +22,15 @@
 - **Cambio de comportamiento:** algunos programas dejan de compilar. `let mut fila = tabla[0]` seguido de `tabla` daba dos variables que compartían el mismo `Vec`: cambiar una cambiaba la otra. Ahora es un error (`E0402` o `E0403`) que sugiere qué escribir. Leer (`let fila = tabla[0]`) sigue sin copiar nada.
 - Nuevo `.clone()` para obtener una copia independiente de cualquier valor: `Vec`, `HashMap`, `HashSet`, `Box`, `Option`, `Result`, `struct`, `enum` y tuplas.
 - Los elementos se pueden cambiar en su sitio: `tabla[0].push(5)`, `pedidos[i].lineas.push(x)` y `&mut tabla[0]`.
-- La regla se comprueba al compilar. No añade trabajo al ejecutar el programa. En nativo, las copias hechas en un bucle no se liberan hasta que termina el programa.
+- La regla se comprueba al compilar. No añade trabajo al ejecutar el programa.
+
+### Memoria Liberada en Nativo (`VELO-SPEC-048`)
+- Los programas nativos liberan memoria al terminar cada función y durante los bucles largos, como WASM. 200.000 copias de una lista pasan de `4 GB` a `2 MB` y van 10 veces más rápido; 3 millones de textos pasan de `98 MB` a `2 MB`, un 40 % más rápido. `veloc` nativo se compila a sí mismo con `222 MB` en vez de `1.486 MB`, un 20 % más rápido.
+- No se aplica a los bucles que modifican un `HashMap` que sigue en uso, a los closures ni al código externo, ni a los programas que exportan funciones a C.
 
 ### Corregido
 - `let mut r = &x` permitía cambiar `x` aunque fuera inmutable. Ahora es `E0401`.
+- Los programas con `Decimal` se compilaban cada vez a un archivo distinto, aunque equivalente. Ahora el mismo programa da siempre el mismo archivo.
 - El compilador no terminaba nunca si una variable se movía en varios sitios dentro de bucles anidados.
 
 ## `v0.9.0`

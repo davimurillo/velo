@@ -10,7 +10,7 @@
 
 use crate::wasm_bin::{BlockType, FuncBody, ValType, WasmModule};
 use crate::wasm_region::{
-    Regions, allocating_functions, build_move_value, escaping_functions, is_movable, is_read_only,
+    Regions, transitive, build_move_value, escaping_functions, is_movable, is_read_only,
     is_scalar, never_allocates,
 };
 use crate::wasm_runtime::RuntimeFuncs;
@@ -40,11 +40,11 @@ fn push_release_limit(b: &mut FuncBody) {
 }
 
 /// A natural loop that can release memory at its back edges.
-struct Loop {
-    header: usize,
-    blocks: HashSet<usize>,
+pub(crate) struct Loop {
+    pub(crate) header: usize,
+    pub(crate) blocks: HashSet<usize>,
     /// Locals that may reach memory allocated inside the loop and are read again after it.
-    moved: BTreeSet<u32>,
+    pub(crate) moved: BTreeSet<u32>,
     /// Every local read before being written from the header on.
     live: BTreeSet<u32>,
 }
@@ -79,25 +79,33 @@ pub(crate) struct EdgeState {
     pub(crate) caches: Vec<u32>,
 }
 
+/// The loops of each function that can release memory. `allocates` says which instructions of the
+/// backend leave memory behind: a loop without any is not worth the check.
+pub(crate) fn find_loops(
+    ir: &IrModule,
+    regions: &Regions,
+    allocates: &dyn Fn(&Instruction) -> bool,
+) -> HashMap<FuncId, Vec<Loop>> {
+    let escaping = escaping_functions(ir);
+    let allocating = transitive(ir, allocates);
+    let loops = |f| Analysis::new(ir, f, regions, &escaping, &allocating, allocates).loops();
+    ir.functions.iter().map(|f| (f.id, loops(f))).filter(|(_, l)| !l.is_empty()).collect()
+}
+
 pub(crate) fn build_loops(
     ir: &IrModule,
     m: &mut WasmModule,
     rt: &RuntimeFuncs,
     regions: &Regions,
 ) -> Loops {
-    let escaping = escaping_functions(ir);
-    let allocating = allocating_functions(ir);
-    let mut funcs = HashMap::new();
+    let funcs = find_loops(ir, regions, &|i| !never_allocates(i));
     let mut movers: HashMap<String, u32> = HashMap::new();
     for f in &ir.functions {
-        let a = Analysis::new(ir, f, regions, &escaping, &allocating);
-        let loops = a.loops();
-        if loops.is_empty() {
-            continue;
-        }
+        let Some(loops) = funcs.get(&f.id) else { continue };
         let locals = loops.iter().flat_map(|l| &l.moved).map(|l| &f.locals[*l as usize].ty);
         // Values the specialized copy may box while inside a loop.
-        let boxes = a.insts().map(|i| &i.ty).chain(f.locals.iter().map(|l| &l.ty));
+        let insts = f.blocks.iter().flat_map(|bb| &bb.instructions);
+        let boxes = insts.map(|i| &i.ty).chain(f.locals.iter().map(|l| &l.ty));
         let boxes = boxes.filter(|t| is_boxed_decimal(t));
         for ty in locals.chain(boxes) {
             movers.entry(format!("{ty:?}")).or_insert_with(|| {
@@ -107,7 +115,6 @@ pub(crate) fn build_loops(
                 idx
             });
         }
-        funcs.insert(f.id, loops);
     }
     let slide = if funcs.is_empty() { 0 } else { build_slide(m, rt) };
     Loops { funcs, movers, slide }
@@ -303,6 +310,7 @@ struct Analysis<'a> {
     regions: &'a Regions,
     escaping: &'a HashSet<FuncId>,
     allocating: &'a HashSet<FuncId>,
+    allocates: &'a dyn Fn(&Instruction) -> bool,
     callees: HashMap<FuncId, &'a IrFunction>,
     defs: HashMap<ValueId, (usize, &'a Instruction)>,
 }
@@ -314,6 +322,7 @@ impl<'a> Analysis<'a> {
         regions: &'a Regions,
         escaping: &'a HashSet<FuncId>,
         allocating: &'a HashSet<FuncId>,
+        allocates: &'a dyn Fn(&Instruction) -> bool,
     ) -> Self {
         let mut defs = HashMap::new();
         for (bi, bb) in func.blocks.iter().enumerate() {
@@ -322,7 +331,7 @@ impl<'a> Analysis<'a> {
             }
         }
         let callees = ir.functions.iter().map(|f| (f.id, f)).collect();
-        Analysis { ir, func, regions, escaping, allocating, callees, defs }
+        Analysis { ir, func, regions, escaping, allocating, allocates, callees, defs }
     }
 
     fn insts(&self) -> impl Iterator<Item = &'a Instruction> + use<'a> {
@@ -570,7 +579,7 @@ impl<'a> Analysis<'a> {
             InstKind::Call { callee, .. } => {
                 self.allocating.contains(callee) && self.regions.get(callee) != Some(&None)
             }
-            _ => !never_allocates(i),
+            _ => (self.allocates)(i),
         }
     }
 

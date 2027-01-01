@@ -5,6 +5,7 @@
 
 pub mod bindings;
 pub mod llvm;
+mod llvm_region;
 pub mod wasm_bin;
 mod wasm_m14_runtime;
 mod wasm_m17_runtime;

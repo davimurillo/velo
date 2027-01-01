@@ -22,10 +22,15 @@
 - **Behavior change:** some programs no longer compile. `let mut row = table[0]` followed by `table` gave two variables that shared the same `Vec`: changing one changed the other. It is now an error (`E0402` or `E0403`) that suggests what to write instead. Reading (`let row = table[0]`) still copies nothing.
 - New `.clone()` for an independent copy of any value: `Vec`, `HashMap`, `HashSet`, `Box`, `Option`, `Result`, `struct`, `enum` and tuples.
 - Elements can be changed in place: `table[0].push(5)`, `orders[i].lines.push(x)` and `&mut table[0]`.
-- The rule is checked when compiling. It adds no work when the program runs. In native code, copies made in a loop are not released until the program ends.
+- The rule is checked when compiling. It adds no work when the program runs.
+
+### Memory Released in Native Code (`VELO-SPEC-048`)
+- Native programs now release memory when a function returns and during long loops, like WASM. 200,000 copies of a list go from `4 GB` to `2 MB` and run 10 times faster; 3 million texts go from `98 MB` to `2 MB`, 40% faster. Native `veloc` compiles itself in `222 MB` instead of `1,486 MB`, 20% faster.
+- It does not apply to loops that modify a `HashMap` still in use, closures or external code, nor to programs that export functions to C.
 
 ### Fixed
 - `let mut r = &x` allowed changing `x` even if it was immutable. It is now `E0401`.
+- Programs with `Decimal` compiled to a different file each time, although equivalent. The same program now always gives the same file.
 - The compiler never finished if a variable was moved in several places inside nested loops.
 
 ## `v0.9.0`

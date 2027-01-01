@@ -5,6 +5,7 @@
 //! by `#![no_std]` `velo-rt-decimal`). All `Decimal` values live on the native stack
 //! via `alloca %VeloDec` with zero heap allocation.
 
+use crate::llvm_region::NativeRegions;
 use crate::{CodegenBackend, Target};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -606,6 +607,7 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare ptr @velo_abi_v0_2_vec_elem_ptr(ptr, i64)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_2_vec_pop_ptr(ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_alloc(i64, i64)").unwrap();
+    out.push_str(crate::llvm_region::DECLARATIONS);
     writeln!(out, "declare ptr @velo_abi_v0_3_vec_data_ptr(ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_3_slice_check_bounds(i64, i64, i64)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_slice_elem_ptr(ptr, i64, i64, i64)").unwrap();
@@ -720,11 +722,16 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         })
         .collect();
 
+    // The region has no locks: a host thread could call an exported function (VELO-SPEC-048).
+    let uses_region = module.entry.is_some()
+        && module.functions.iter().all(|f| f.extern_abi.is_none());
+    let mut regions = NativeRegions::new(module, uses_region);
     let mut dec_specs: BTreeSet<(u8, u8, u8, u8)> = BTreeSet::new();
     for func in &module.functions {
-        emit_function(module, func, &fn_names, &mut dec_specs, &mut out);
+        emit_function(module, func, &fn_names, &mut regions, &mut dec_specs, &mut out);
         writeln!(out).unwrap();
     }
+    regions.emit_helpers(&mut out);
     emit_dec_specializations(&dec_specs, &mut out);
 
     // Emit native C `main() -> i32` wrapper ONLY when the VELO module defines `fn main()`
@@ -735,6 +742,9 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         let entry_fn = &module.functions[entry_id.0 as usize];
         let ret_ty = llvm_type(&entry_fn.return_type);
         let sym = &fn_names[&entry_id];
+        if uses_region {
+            writeln!(out, "  call void @velo_abi_v0_10_region_init()").unwrap();
+        }
         match &entry_fn.return_type {
             IrType::Result(_, _) => {
                 writeln!(out, "  %res = call {ret_ty} {sym}()").unwrap();
@@ -1064,7 +1074,7 @@ fn is_dec_like_type(ty: &IrType) -> bool {
     }
 }
 
-fn llvm_type(ty: &IrType) -> String {
+pub(crate) fn llvm_type(ty: &IrType) -> String {
     match ty {
         IrType::Unit
         | IrType::Bool
@@ -1127,7 +1137,7 @@ fn llvm_align_up(off: usize, align: usize) -> usize {
 }
 
 /// Conservative exact 64-bit ABI `(size, align)` of an LLVM IR type for enum payload sizing.
-fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
+pub(crate) fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
     match ty {
         IrType::I8 | IrType::U8 => (1, 1),
         IrType::I16 | IrType::U16 => (2, 2),
@@ -1257,6 +1267,7 @@ fn emit_function(
     module: &IrModule,
     func: &IrFunction,
     fn_names: &HashMap<FuncId, String>,
+    regions: &mut NativeRegions<'_>,
     dec_specs: &mut BTreeSet<(u8, u8, u8, u8)>,
     out: &mut String,
 ) {
@@ -1312,15 +1323,17 @@ fn emit_function(
     }
 
     if let Some(pl) = &plan {
-        for v in &pl.vals {
+        // In order, so that the same program always compiles to the same code.
+        for v in pl.vals.iter().collect::<BTreeSet<_>>() {
             writeln!(out, "  %uv_{} = alloca i128", v).unwrap();
         }
-        for l in pl.locals.keys() {
+        for l in pl.locals.keys().collect::<BTreeSet<_>>() {
             writeln!(out, "  %ul_{} = alloca i128", l).unwrap();
         }
         writeln!(out, "  %deopt_at = alloca i32").unwrap();
     }
 
+    regions.emit_slots(func, out);
     writeln!(out, "  br label %bb0").unwrap();
 
     let mut tmp_counter: u32 = 0;
@@ -3241,6 +3254,7 @@ fn emit_function(
                         writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                     } else {
                         let tr = next_tmp();
+                        let mark = regions.emit_call_start(*callee, out, &mut next_tmp);
                         writeln!(
                             out,
                             "  %t{tr} = call {dst_ty} {}({})",
@@ -3249,6 +3263,9 @@ fn emit_function(
                         )
                         .unwrap();
                         writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
+                        if let Some(mark) = mark {
+                            regions.emit_call_end(&inst.ty, mark, dst, out, &mut next_tmp);
+                        }
                     }
                 }
                 InstKind::ExternCall { callee, args } => {
@@ -3893,6 +3910,7 @@ fn emit_function(
                 }
             }
             Some(Terminator::Jump(target)) => {
+                regions.emit_edge(func, bb.id.0, target.0, out, &mut next_tmp);
                 writeln!(out, "  br label %{pfx}{}", target.0).unwrap();
             }
             Some(Terminator::Branch {

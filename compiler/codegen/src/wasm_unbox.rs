@@ -222,7 +222,8 @@ impl Plan {
 
         let mut slot = |ty| param_count + b.add_local(ty);
         let mut unboxed_locals = BTreeMap::new();
-        for l in &locals {
+        // In order, so that the same program always compiles to the same bytes.
+        for l in &locals.iter().copied().collect::<BTreeSet<u32>>() {
             let m = slot(ValType::I64);
             let scale = match local_scale.get(l).copied().flatten() {
                 Some(s) => Scale::Static(s),

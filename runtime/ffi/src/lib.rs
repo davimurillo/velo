@@ -5,6 +5,8 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod region;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -518,15 +520,13 @@ pub unsafe extern "C" fn velo_abi_v0_2_str_concat(
     } else {
         unsafe { slice::from_raw_parts(p2, l2 as usize) }
     };
-    let mut buf = Vec::with_capacity(s1.len() + s2.len());
-    buf.extend_from_slice(s1);
-    buf.extend_from_slice(s2);
-    let len = buf.len() as u64;
-    let leaked = Box::leak(buf.into_boxed_slice());
+    let p = region::alloc(s1.len() + s2.len());
     unsafe {
+        std::ptr::copy_nonoverlapping(s1.as_ptr(), p, s1.len());
+        std::ptr::copy_nonoverlapping(s2.as_ptr(), p.add(s1.len()), s2.len());
         *out = AbiStr {
-            ptr: leaked.as_ptr(),
-            len,
+            ptr: p,
+            len: (s1.len() + s2.len()) as u64,
         };
     }
 }
@@ -569,15 +569,17 @@ pub extern "C" fn velo_abi_v0_2_vec_new(elem_size: i64, init_cap: i64) -> *mut A
     let esz = elem_size.max(1) as usize;
     let cap = init_cap.max(4) as usize;
     let byte_len = cap.checked_mul(esz).unwrap_or_else(|| trap_status(AbiStatus::Overflow));
-    let mut storage = vec![0u8; byte_len].into_boxed_slice();
-    let data = storage.as_mut_ptr();
-    std::mem::forget(storage);
-    Box::into_raw(Box::new(AbiVec {
-        data,
-        len: 0,
-        cap: cap as i64,
-        elem_size: esz as i64,
-    }))
+    let v = region::alloc(std::mem::size_of::<AbiVec>()).cast::<AbiVec>();
+    let data = region::alloc(byte_len);
+    unsafe {
+        v.write(AbiVec {
+            data,
+            len: 0,
+            cap: cap as i64,
+            elem_size: esz as i64,
+        });
+    }
+    v
 }
 
 #[unsafe(no_mangle)]
@@ -597,15 +599,9 @@ pub unsafe extern "C" fn velo_abi_v0_2_vec_push(v: *mut AbiVec, elem_ptr: *const
         let new_bytes = new_cap
             .checked_mul(esz)
             .unwrap_or_else(|| trap_status(AbiStatus::Overflow));
-        let mut new_storage = vec![0u8; new_bytes].into_boxed_slice();
-        let old_bytes = (vec_ref.len as usize) * esz;
-        if old_bytes > 0 {
-            let old_slice = unsafe { slice::from_raw_parts(vec_ref.data, old_bytes) };
-            new_storage[..old_bytes].copy_from_slice(old_slice);
-        }
-        let new_ptr = new_storage.as_mut_ptr();
-        std::mem::forget(new_storage);
-        vec_ref.data = new_ptr;
+        let old_bytes = (vec_ref.cap as usize) * esz;
+        let used = (vec_ref.len as usize) * esz;
+        vec_ref.data = unsafe { region::grow(vec_ref.data, old_bytes, used, new_bytes) };
         vec_ref.cap = new_cap as i64;
     }
     let dst = unsafe { vec_ref.data.add((vec_ref.len as usize) * esz) };
@@ -640,14 +636,9 @@ pub unsafe extern "C" fn velo_abi_v0_2_vec_pop_ptr(v: *mut AbiVec) -> *const u8 
 #[unsafe(no_mangle)]
 pub extern "C" fn velo_abi_v0_3_alloc(size: u64, align: u64) -> *mut u8 {
     let sz = (size as usize).max(1);
-    let al = (align as usize).max(1).next_power_of_two();
-    let layout = std::alloc::Layout::from_size_align(sz, al)
-        .unwrap_or_else(|_| trap_status(AbiStatus::Overflow));
-    let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
-    if ptr.is_null() {
-        trap_status(AbiStatus::Overflow);
-    }
-    ptr
+    let al = align as usize;
+    debug_assert!(al <= 16);
+    region::alloc(sz)
 }
 
 /// VELO_ABI_V0_3: Returns the backing contiguous data pointer of an `AbiVec`.
@@ -690,12 +681,12 @@ unsafe fn raw_bytes<'a>(ptr: *const u8, len: u64) -> &'a [u8] {
     }
 }
 
-fn leak_abi_str(buf: Vec<u8>) -> AbiStr {
-    let len = buf.len() as u64;
-    let leaked = Box::leak(buf.into_boxed_slice());
+fn new_abi_str(text: &[u8]) -> AbiStr {
+    let p = region::alloc(text.len());
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len()) };
     AbiStr {
-        ptr: leaked.as_ptr(),
-        len,
+        ptr: p,
+        len: text.len() as u64,
     }
 }
 
@@ -757,7 +748,7 @@ pub unsafe extern "C" fn velo_abi_v0_3_str_to_upper(p: *const u8, l: u64, out: *
     let s = unsafe { raw_bytes(p, l) };
     let buf: Vec<u8> = s.iter().map(|&b| b.to_ascii_uppercase()).collect();
     unsafe {
-        *out = leak_abi_str(buf);
+        *out = new_abi_str(&buf);
     }
 }
 
@@ -766,7 +757,7 @@ pub unsafe extern "C" fn velo_abi_v0_3_str_to_lower(p: *const u8, l: u64, out: *
     let s = unsafe { raw_bytes(p, l) };
     let buf: Vec<u8> = s.iter().map(|&b| b.to_ascii_lowercase()).collect();
     unsafe {
-        *out = leak_abi_str(buf);
+        *out = new_abi_str(&buf);
     }
 }
 
@@ -1266,7 +1257,7 @@ pub extern "C" fn velo_abi_v0_4_print_u64(v: u64) {
 /// `.to_string()` of a signed integer (`VELO_ABI_V0_9`): the text `print` writes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn velo_abi_v0_9_i64_to_str(v: i64, out: *mut AbiStr) {
-    unsafe { *out = with_i64(v, |s| leak_abi_str(s.to_vec())) };
+    unsafe { *out = with_i64(v, new_abi_str) };
 }
 
 #[unsafe(no_mangle)]
@@ -1274,12 +1265,12 @@ pub unsafe extern "C" fn velo_abi_v0_9_u64_to_str(v: u64, out: *mut AbiStr) {
     let mut buf = [0u8; 24];
     let i = fmt_u64(v, &mut buf);
     let text = unsafe { core::slice::from_raw_parts(buf.as_ptr().add(i), 24 - i) };
-    unsafe { *out = leak_abi_str(text.to_vec()) };
+    unsafe { *out = new_abi_str(text) };
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn velo_abi_v0_9_dec_to_str(dec: *const AbiDecimal, out: *mut AbiStr) {
-    unsafe { *out = with_dec(&*dec, |s| leak_abi_str(s.to_vec())) };
+    unsafe { *out = with_dec(&*dec, new_abi_str) };
 }
 
 #[unsafe(no_mangle)]
@@ -1320,7 +1311,7 @@ pub unsafe extern "C" fn velo_abi_v0_4_str_from_utf8(
     };
     match std::str::from_utf8(bytes) {
         Ok(_) => {
-            let owned = leak_abi_str(bytes.to_vec());
+            let owned = new_abi_str(bytes);
             unsafe {
                 *out_str = owned;
             }
@@ -1645,7 +1636,7 @@ pub unsafe extern "C" fn velo_abi_v0_4_env_args(out_vec: *mut *mut AbiVec) -> u3
             }
             return AbiStatus::InvalidUtf8 as u32;
         };
-        let abi_s = leak_abi_str(s.as_bytes().to_vec());
+        let abi_s = new_abi_str(s.as_bytes());
         unsafe {
             velo_abi_v0_2_vec_push(vec_ptr, (&abi_s as *const AbiStr).cast::<u8>());
         }
@@ -1693,7 +1684,7 @@ pub unsafe extern "C" fn velo_abi_v0_4_env_var(
     match std::env::var(name) {
         Ok(val) => {
             unsafe {
-                *out_str = leak_abi_str(val.into_bytes());
+                *out_str = new_abi_str(val.as_bytes());
             }
             AbiStatus::Ok as u32
         }

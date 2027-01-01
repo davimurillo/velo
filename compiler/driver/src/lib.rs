@@ -512,7 +512,11 @@ pub fn find_native_runtime_lib() -> Option<PathBuf> {
     if let Ok(exe) = env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        candidates.push(dir.join("libvelo_rt_ffi.a"));
+        // An optimized `velo` never links the unoptimized runtime built next to it.
+        let own = dir.join("libvelo_rt_ffi.a");
+        if own.is_file() {
+            return Some(own);
+        }
         if let Some(parent) = dir.parent() {
             candidates.push(parent.join("release/libvelo_rt_ffi.a"));
             candidates.push(parent.join("debug/libvelo_rt_ffi.a"));

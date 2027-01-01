@@ -48,8 +48,6 @@ La regla no genera código: solo trabaja al compilar.
 
 `tests/semantics/exclusive_collections_acceptance.rs` (`AT-48a`–`AT-48e`). Además se compararon programas aleatorios con un modelo en el que cada copia es independiente: ninguno de los aceptados compartía memoria en WASM, en nativo ni en `veloc`.
 
-## 6. Límites
-
-En nativo, la memoria de una copia hecha en un bucle no se libera hasta que termina el programa: 200.000 copias de una lista de 1.000 enteros ocupan `4,9 GB` (`9 MB` en WASM).
+## 6. Diferencia entre compiladores
 
 `v.push(v[0])` es `E0403` en `velo`; `veloc` lo acepta y da el resultado correcto.

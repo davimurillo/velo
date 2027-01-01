@@ -21,19 +21,9 @@ pub(crate) type Regions = HashMap<FuncId, Option<u32>>;
 
 /// Finds the callees eligible for a region and emits their result-moving helpers.
 pub(crate) fn build_regions(ir: &IrModule, m: &mut WasmModule, rt: &RuntimeFuncs) -> Regions {
-    let escapes = escaping_functions(ir);
-    let allocates = allocating_functions(ir);
     let mut helpers: HashMap<String, u32> = HashMap::new();
     let mut regions = Regions::new();
-    for f in &ir.functions {
-        if f.extern_abi.is_some()
-            || escapes.contains(&f.id)
-            || !allocates.contains(&f.id)
-            || !f.params.iter().all(|(_, t)| is_read_only(ir, t, &mut Vec::new()))
-            || !is_movable(ir, &f.return_type, false)
-        {
-            continue;
-        }
+    for f in region_callees(ir, |i| !never_allocates(i)) {
         let helper = (!is_scalar(&f.return_type)).then(|| {
             *helpers.entry(format!("{:?}", f.return_type)).or_insert_with(|| {
                 let v = ir_to_valtype(&f.return_type);
@@ -45,6 +35,22 @@ pub(crate) fn build_regions(ir: &IrModule, m: &mut WasmModule, rt: &RuntimeFuncs
         regions.insert(f.id, helper);
     }
     regions
+}
+
+/// The functions whose allocations are all dead when they return, except their result.
+pub(crate) fn region_callees(
+    ir: &IrModule,
+    allocates: impl Fn(&Instruction) -> bool,
+) -> impl Iterator<Item = &IrFunction> {
+    let escapes = escaping_functions(ir);
+    let allocates = transitive(ir, allocates);
+    ir.functions.iter().filter(move |f| {
+        f.extern_abi.is_none()
+            && !escapes.contains(&f.id)
+            && allocates.contains(&f.id)
+            && f.params.iter().all(|(_, t)| is_read_only(ir, t, &mut Vec::new()))
+            && is_movable(ir, &f.return_type, false)
+    })
 }
 
 /// Functions that may store a pointer where no parameter or result shows it.
@@ -63,13 +69,9 @@ pub(crate) fn escaping_functions(ir: &IrModule) -> HashSet<FuncId> {
     })
 }
 
-pub(crate) fn allocating_functions(ir: &IrModule) -> HashSet<FuncId> {
-    transitive(ir, |i| !never_allocates(i))
-}
-
 /// Functions that satisfy `pred` in some instruction, directly or through calls. An indirect call
 /// may reach any function, so it counts as soon as one function of the module satisfies `pred`.
-fn transitive(ir: &IrModule, pred: impl Fn(&Instruction) -> bool) -> HashSet<FuncId> {
+pub(crate) fn transitive(ir: &IrModule, pred: impl Fn(&Instruction) -> bool) -> HashSet<FuncId> {
     let insts = |f: &IrFunction| -> Vec<Instruction> {
         f.blocks.iter().flat_map(|bb| bb.instructions.iter().cloned()).collect()
     };
@@ -211,7 +213,7 @@ pub(crate) fn is_scalar(ty: &IrType) -> bool {
     )
 }
 
-fn is_decimal_box(ty: &IrType) -> bool {
+pub(crate) fn is_decimal_box(ty: &IrType) -> bool {
     matches!(
         ty,
         IrType::Decimal | IrType::DecimalFixed { .. } | IrType::Money(_) | IrType::Rate { .. }
