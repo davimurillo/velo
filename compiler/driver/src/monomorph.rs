@@ -1842,6 +1842,7 @@ impl<'a> Monomorphizer<'a> {
                     ("String", "trim" | "to_upper" | "to_lower") => {
                         Some(simple_type_expr("String", expr.span))
                     }
+                    (_, "clone") => Some(deref_type_expr(&rt).clone()),
                     (_, "to_string") => Some(simple_type_expr("String", expr.span)),
                     ("String", "split") => Some(ast::TypeExpr {
                         id: ast::NodeId(0),

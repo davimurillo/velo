@@ -20,10 +20,24 @@ use velo_ir::{
     FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, LocalId, Terminator, ValueId,
 };
 
-/// Memory a loop may pile up before its first release. Afterwards the limit also grows with what
-/// survived, so the copying stays proportional to the memory allocated. A smaller value made
-/// `veloc` up to 40% slower compiling itself, for 40 MB less memory.
-const MIN_RELEASE: i32 = 8 * 1024 * 1024;
+/// Memory a loop may pile up before releasing it: a fixed minimum, so that a small program fits in
+/// 1 MiB, plus a fraction (`1 / 2^MEMORY_SHIFT`) of the memory the program already uses. A fixed
+/// small limit made `veloc` 27% slower compiling itself. After a release the limit also grows with
+/// what survived, so the copying stays proportional to the memory allocated.
+const MIN_RELEASE: i32 = 256 * 1024;
+const MEMORY_SHIFT: i32 = 3;
+/// How much the limit grows with what survived: twice, or 8 times if less than half was released.
+/// A loop that only fills a collection would otherwise spend its time copying it.
+const GROWTH_SHIFT: i32 = 1;
+const POOR_GROWTH_SHIFT: i32 = 3;
+
+fn push_release_limit(b: &mut FuncBody) {
+    b.memory_size();
+    b.i32_const(16 - MEMORY_SHIFT); // pages to bytes, then the fraction
+    b.i32_shl();
+    b.i32_const(MIN_RELEASE);
+    b.i32_add();
+}
 
 /// A natural loop that can release memory at its back edges.
 struct Loop {
@@ -161,7 +175,7 @@ impl FuncLoops<'_> {
         if !l.blocks.contains(&from) {
             b.global_get(heap);
             b.local_set(mark);
-            b.i32_const(MIN_RELEASE);
+            push_release_limit(b);
             b.local_set(limit);
             return;
         }
@@ -201,13 +215,22 @@ impl FuncLoops<'_> {
             b.local_set(slot);
         }
 
-        // limit = MIN_RELEASE + 2 * retained
+        // limit = release limit + (retained << growth)
+        let retained = top;
         b.global_get(heap);
         b.local_get(mark);
         b.i32_sub();
+        b.local_tee(retained);
+        b.i32_const(GROWTH_SHIFT);
+        b.i32_const(POOR_GROWTH_SHIFT);
+        b.local_get(retained);
         b.i32_const(1);
         b.i32_shl();
-        b.i32_const(MIN_RELEASE);
+        b.local_get(delta);
+        b.i32_lt_u();
+        b.select();
+        b.i32_shl();
+        push_release_limit(b);
         b.i32_add();
         b.local_set(limit);
         b.end();
@@ -612,6 +635,7 @@ impl<'a> Analysis<'a> {
             InstKind::Borrow { local, .. }
             | InstKind::BorrowField { local, .. }
             | InstKind::LocalGet(local) => local.0,
+            InstKind::VecElemRef { vec, .. } => return self.target(*vec),
             _ => return None,
         };
         (!self.has_reference(self.local_type(l))).then_some(l)
@@ -723,6 +747,7 @@ impl<'a> Analysis<'a> {
                 vs.iter().all(|v| plain(&self.defs[v].1.ty) || self.is_fresh(*v, seen))
             }
             InstKind::MakeSome(v) => plain(&self.defs[v].1.ty) || self.is_fresh(*v, seen),
+            InstKind::VecCopy(_) => matches!(&i.ty, IrType::Vec(t) if plain(t)),
             InstKind::MakeNone | InstKind::MapNew | InstKind::MakeDynamicMoney { .. } => true,
             InstKind::StrSplit { .. } => true,
             InstKind::MapKeys(_) | InstKind::MapValues(_) => match &i.ty {
@@ -739,6 +764,7 @@ impl<'a> Analysis<'a> {
             InstKind::ParamGet(_) => plain(&i.ty) && !self.ir.is_type_copy(&i.ty),
             // The result could be part of an argument.
             InstKind::Call { callee, .. } => self.callees.get(callee).is_some_and(|f| {
+                f.name.starts_with("__clone_") ||
                 f.params.iter().all(|(_, p)| {
                     !self.contains(p, &|t| *t == i.ty || matches!(t, IrType::MutSlice(_)))
                 }) && (plain(&i.ty) || f.params.iter().all(|(_, p)| plain(p)))

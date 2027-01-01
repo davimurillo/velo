@@ -1,10 +1,11 @@
 //! Acceptance tests for WASM loop regions (`VELO-SPEC-045`): a long loop releases what its past
 //! iterations allocated, and everything still reachable survives. The native backend does not
-//! share this code, so parity checks every result. Memory is released every 8 MiB or more, so each
+//! share this code, so parity checks every result. Memory is released every 256 KiB or more, so each
 //! iteration also allocates a discarded text (`pad`) to force many releases.
 
+use std::process::Command;
 use velo_acceptance_tests::{assert_wasm_and_native_parity, compile_and_run};
-use velo_driver::CompileOptions;
+use velo_driver::{CompileOptions, compile_source_to_wasm, find_wasmtime};
 
 fn parity(name: &str, source: &str) -> String {
     let out = assert_wasm_and_native_parity(name, source, CompileOptions::default());
@@ -190,4 +191,41 @@ fn main() effects [io.stdout] {
          long text number 15000\nvalue 0\nvalue 5000\nvalue 10000\nvalue 15000\nk0\nk5000\n\
          k10000\nk15000\n"
     );
+}
+
+/// AT-46e: a long loop fits in the memory of a small device. 3 million iterations build a
+/// `Result`, a `struct` and a text each, with WASM memory capped at 1 MiB.
+#[test]
+fn at46e_a_long_loop_fits_in_1_mib() {
+    let src = r#"struct Reading { value: Decimal, sensor: Int64 }
+
+fn read(i: Int64) -> Result<Reading, Error> {
+    return Ok(Reading { value: 21.5, sensor: i % 7 })
+}
+
+fn main() -> Unit effects [io.stdout] {
+    let mut total = 0
+    let mut letters = 0
+    for i in 0..3000000 {
+        let mut r = read(i).unwrap()
+        r.sensor = r.sensor + 1
+        total = total + r.sensor
+        let line = "sensor " + r.sensor.to_string()
+        letters = letters + line.len()
+    }
+    print(total)
+    print(letters)
+}
+"#;
+    let compiled = compile_source_to_wasm("at46e", src, CompileOptions::default());
+    let path = std::env::temp_dir().join(format!("velo_at46e_{}.wasm", std::process::id()));
+    std::fs::write(&path, compiled.wasm_bytes.as_ref().expect("compiles")).unwrap();
+    let out = Command::new(find_wasmtime().expect("wasmtime"))
+        .args(["run", "-W", "max-memory-size=1048576"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "11999994\n24000000\n");
 }

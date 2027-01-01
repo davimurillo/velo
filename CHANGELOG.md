@@ -11,12 +11,22 @@
 ## `v0.10.0` (in development)
 
 ### Memory Released During Loops in WASM (`VELO-SPEC-045`)
-- A long loop releases what its past iterations created and keeps only what is still in use. A program with 3 million iterations of `Result`, `struct` and text goes from `251 MB` to `28 MB`, in the same time.
+- A long loop releases what its past iterations created and keeps only what is still in use. A program with 3 million iterations of `Result`, `struct` and text goes from `251 MB` to `9 MB`, in the same time. It fits in `1 MB` of WASM memory. Loops that build many large lists with `push` take about 9% longer, using `11 MB` instead of `380 MB`.
 - It does not apply when the loop modifies a `HashMap` that is still in use or stores text or elements through a `&mut` parameter.
 
 ### Fixed: Copies That Changed the Original (`VELO-SPEC-046`)
 - In WASM, changing a `struct` or tuple read from a `Result` with `unwrap()` or `?` also changed the value stored in the `Result`. Native code was correct.
 - The `veloc` compiler had the same bug with almost any copy: variables, fields, `Vec`, `HashMap`, `Option`, parameters and closures. All three code generators now give the same result.
+
+### One Owner per Collection (`VELO-SPEC-047`)
+- **Behavior change:** some programs no longer compile. `let mut row = table[0]` followed by `table` gave two variables that shared the same `Vec`: changing one changed the other. It is now an error (`E0402` or `E0403`) that suggests what to write instead. Reading (`let row = table[0]`) still copies nothing.
+- New `.clone()` for an independent copy of any value: `Vec`, `HashMap`, `HashSet`, `Box`, `Option`, `Result`, `struct`, `enum` and tuples.
+- Elements can be changed in place: `table[0].push(5)`, `orders[i].lines.push(x)` and `&mut table[0]`.
+- The rule is checked when compiling. It adds no work when the program runs. In native code, copies made in a loop are not released until the program ends.
+
+### Fixed
+- `let mut r = &x` allowed changing `x` even if it was immutable. It is now `E0401`.
+- The compiler never finished if a variable was moved in several places inside nested loops.
 
 ## `v0.9.0`
 

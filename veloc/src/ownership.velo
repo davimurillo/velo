@@ -15,6 +15,7 @@
 // - `E0404`: `return` of a reference whose loan points to a local the function owns.
 
 import diag { DiagBag }
+import sharing { check_sharing }
 import ir {
     IrModule,
     ir_type_is_copy,
@@ -78,6 +79,7 @@ pub fn check_ownership(ir: &IrModule, diags: &mut DiagBag) -> Unit {
         }
         fi = fi + 1
     }
+    check_sharing(ir, diags)
 }
 
 fn check_fn_moves(ir: &IrModule, fi: Int64) -> DiagBag {

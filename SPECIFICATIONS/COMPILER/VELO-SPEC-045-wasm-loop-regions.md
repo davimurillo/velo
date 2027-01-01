@@ -15,7 +15,7 @@ Al entrar en el bucle se anota el tope de la memoria. Al final de una vuelta, lo
 
 ### 2.1 Cuándo se libera
 
-Solo al acumular `8 MiB` más el doble de lo que sobrevivió la última vez. Así lo copiado es siempre proporcional a lo reservado, y una vuelta normal solo paga una comparación.
+Al acumular `256 KiB`, más un octavo de la memoria que ya usa el programa, más el doble de lo que sobrevivió la última vez (8 veces si se liberó menos de la mitad: un bucle que solo llena una colección no debe pasar el tiempo copiándola). Un programa pequeño cabe así en `1 MiB`, uno grande libera menos a menudo, y lo copiado es siempre proporcional a lo reservado, y una vuelta normal solo paga una comparación.
 
 ### 2.2 Cuándo se aplica
 
@@ -36,10 +36,12 @@ En la copia especializada, los `Decimal` en registros no se mueven y sus copias 
 
 | Programa (3 millones de vueltas) | `v0.9.0` | Ahora |
 |---|---:|---:|
-| `Result`, `struct` y textos | `169 MB` | `28 MB` |
-| Lo mismo, guardando una línea de cada 30.000 en un `Vec` | `251 MB` | `28 MB` |
+| `Result`, `struct` y textos | `169 MB` | `9 MB` |
+| Lo mismo, guardando una línea de cada 30.000 en un `Vec` | `251 MB` | `9 MB` |
 
-`veloc` compilándose a sí mismo pasa de `1.240 MB` a `172 MB`. El tiempo no cambia en estos programas, en `veloc` ni en los benchmarks del repositorio. Con un umbral de `64 KiB`, `veloc` tardaba un 30-40 % más a cambio de solo `40 MB` menos.
+`veloc` compilándose a sí mismo pasa de `1.240 MB` a `189 MB`. El tiempo no cambia en estos programas ni en los benchmarks del repositorio. Crear 200 listas de 100.000 elementos con `push` sí tarda un 9 % más (`339` → `369 ms`), a cambio de pasar de `380 MB` a `11 MB`. Con un umbral fijo de `8 MiB`, estos programas necesitaban `16 MiB`; con uno fijo de `256 KiB`, `veloc` tardaba un 27 % más.
+
+Si el dispositivo no puede duplicar la memoria, se pide solo la necesaria.
 
 ## 4. Límites conocidos
 
@@ -47,9 +49,10 @@ En la copia especializada, los `Decimal` en registros no se mueven y sus copias 
 - Los textos que comparten memoria (por ejemplo, varios `trim` de un mismo texto) se copian por separado al moverlos.
 - `veloc` (`codegen_wasm.velo`) todavía no emite regiones.
 
-## 5. Criterios de Aceptación (`AT-46a..d`)
+## 5. Criterios de Aceptación (`AT-46a..e`)
 
 - `AT-46a`: un bucle que reserva 6 GiB en total termina.
 - `AT-46b`: acumuladores de cada tipo sobreviven en bucles anidados con `continue` y `break`.
 - `AT-46c`: el paso al motor exacto a mitad de un bucle conserva los valores.
 - `AT-46d`: la memoria compartida (`&mut`, `HashMap`) no se libera.
+- `AT-46e`: 3 millones de vueltas con `Result`, `struct` y textos caben en `1 MiB`.

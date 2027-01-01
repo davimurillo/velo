@@ -11,12 +11,22 @@
 ## `v0.10.0` (en desarrollo)
 
 ### Memoria Liberada Durante los Bucles en WASM (`VELO-SPEC-045`)
-- Un bucle largo libera lo que crearon sus vueltas anteriores y conserva solo lo que sigue en uso. Un programa de 3 millones de vueltas con `Result`, `struct` y textos pasa de `251 MB` a `28 MB`, en el mismo tiempo.
+- Un bucle largo libera lo que crearon sus vueltas anteriores y conserva solo lo que sigue en uso. Un programa de 3 millones de vueltas con `Result`, `struct` y textos pasa de `251 MB` a `9 MB`, en el mismo tiempo. Cabe en `1 MB` de memoria WASM. Los bucles que crean muchas listas grandes con `push` tardan un 9 % más, y usan `11 MB` en vez de `380 MB`.
 - No se aplica si el bucle modifica un `HashMap` que sigue en uso o guarda textos o elementos a través de un parámetro `&mut`.
 
 ### Corregido: Copias que Cambiaban el Original (`VELO-SPEC-046`)
 - En WASM, modificar una `struct` o tupla obtenida de un `Result` con `unwrap()` o `?` cambiaba también el valor guardado en el `Result`. El código nativo era correcto.
 - El compilador `veloc` tenía el mismo fallo con casi cualquier copia: variables, campos, `Vec`, `HashMap`, `Option`, parámetros y closures. Ahora los tres generadores dan el mismo resultado.
+
+### Un Solo Dueño por Colección (`VELO-SPEC-047`)
+- **Cambio de comportamiento:** algunos programas dejan de compilar. `let mut fila = tabla[0]` seguido de `tabla` daba dos variables que compartían el mismo `Vec`: cambiar una cambiaba la otra. Ahora es un error (`E0402` o `E0403`) que sugiere qué escribir. Leer (`let fila = tabla[0]`) sigue sin copiar nada.
+- Nuevo `.clone()` para obtener una copia independiente de cualquier valor: `Vec`, `HashMap`, `HashSet`, `Box`, `Option`, `Result`, `struct`, `enum` y tuplas.
+- Los elementos se pueden cambiar en su sitio: `tabla[0].push(5)`, `pedidos[i].lineas.push(x)` y `&mut tabla[0]`.
+- La regla se comprueba al compilar. No añade trabajo al ejecutar el programa. En nativo, las copias hechas en un bucle no se liberan hasta que termina el programa.
+
+### Corregido
+- `let mut r = &x` permitía cambiar `x` aunque fuera inmutable. Ahora es `E0401`.
+- El compilador no terminaba nunca si una variable se movía en varios sitios dentro de bucles anidados.
 
 ## `v0.9.0`
 

@@ -182,6 +182,7 @@ pub const IR_OP_STR_ENDS_WITH: Int64 = 55
 pub const IR_OP_STR_TRIM: Int64 = 56
 pub const IR_OP_TO_STR: Int64 = 177
 pub const IR_OP_CLOCK_NOW: Int64 = 178
+pub const IR_OP_VEC_COPY: Int64 = 179
 pub const IR_OP_STR_TO_UPPER: Int64 = 57
 pub const IR_OP_STR_TO_LOWER: Int64 = 58
 pub const IR_OP_STR_SPLIT: Int64 = 59
@@ -653,6 +654,56 @@ pub fn ir_type_is_copy(ir: &IrModule, ty: Int64, sub: Int64, depth: Int64) -> Bo
     return true
 }
 
+/// Whether a `(ty, sub)` value holds a `Vec`, `HashMap`, `HashSet`, `Box` or another handle.
+pub fn ir_holds_collection(ir: &IrModule, ty: Int64, sub: Int64, depth: Int64) -> Bool {
+    if depth > 32 || ty == IR_TY_VEC || ty == IR_TY_MAP || ty == IR_TY_SET || ty == IR_TY_BOX || ty == IR_TY_ARENA || ty == IR_TY_TASK_GROUP || ty == IR_TY_TASK_REPORT || ty == IR_TY_FN {
+        return true
+    }
+    if sub < 0 {
+        return false
+    }
+    if ty == IR_TY_OPTION || ty == IR_TY_RESULT {
+        if sub >= ir.td_p0.len() {
+            return false
+        }
+        if ir_holds_collection(ir, ir.td_p0[sub], ir.td_s0[sub], depth + 1) {
+            return true
+        }
+        return ty == IR_TY_RESULT && ir_holds_collection(ir, ir.td_p1[sub], ir.td_s1[sub], depth + 1)
+    }
+    if ty == IR_TY_STRUCT || ty == IR_TY_TUPLE {
+        let is_struct = ty == IR_TY_STRUCT
+        let st = if is_struct { ir.struct_f_starts[sub] } else { ir.tuple_starts[sub] }
+        let n = if is_struct { ir.struct_f_counts[sub] } else { ir.tuple_counts[sub] }
+        let mut i = 0
+        while i < n {
+            let ft = if is_struct { ir.struct_f_tys[st + i] } else { ir.tuple_elem_tys[st + i] }
+            let fs = if is_struct { ir.struct_f_subs[st + i] } else { ir.tuple_elem_subs[st + i] }
+            if ir_holds_collection(ir, ft, fs, depth + 1) {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+    if ty == IR_TY_ENUM {
+        let vst = ir.enum_v_starts[sub]
+        let mut v = 0
+        while v < ir.enum_v_counts[sub] {
+            let pst = ir.enum_v_p_starts[vst + v]
+            let mut j = 0
+            while j < ir.enum_v_p_counts[vst + v] {
+                if ir_holds_collection(ir, ir.enum_p_tys[pst + j], ir.enum_p_subs[pst + j], depth + 1) {
+                    return true
+                }
+                j = j + 1
+            }
+            v = v + 1
+        }
+    }
+    return false
+}
+
 fn strip_mod_qualifier(raw: String) -> String {
     // Only `::` before the first `<` qualifies a module path; a turbofish `Name::<T>` keeps its
     // name (`Pair::<String, Decimal>` -> `Pair<String, Decimal>`, not `<String, Decimal>`).
@@ -826,6 +877,8 @@ pub struct IrModule {
     //            2 = user shared borrow, 3 = user mutable borrow.
     pub local_names: Vec<String>,
     pub local_ref_kinds: Vec<Int64>,
+    // Locals declared with `let mut`.
+    pub local_muts: Vec<Bool>,
     // Loans (E0403): a local that holds a reference records the owner local it borrows
     // (`-1` = none) and whether the loan is mutable (Stage 0 `local_borrows` provenance).
     pub local_loan_roots: Vec<Int64>,
@@ -923,6 +976,7 @@ impl IrModule {
             call_args: Vec::<Int64>::new(),
             local_names: Vec::<String>::new(),
             local_ref_kinds: Vec::<Int64>::new(),
+            local_muts: Vec::<Bool>::new(),
             param_ref_kinds: Vec::<Int64>::new(),
             local_loan_roots: Vec::<Int64>::new(),
             local_loan_muts: Vec::<Int64>::new(),
@@ -1479,6 +1533,8 @@ struct IrBuilder {
     pub fn_wrapper_sig_map: HashMap<Int64, Int64>,
     pub wrap_f_ids: Vec<Int64>,
     pub wrap_target_ids: Vec<Int64>,
+    pub clone_map: HashMap<Int64, Int64>,
+    pub clone_f_ids: Vec<Int64>,
     pub clos_f_ids: Vec<Int64>,
     pub clos_mods: Vec<Int64>,
     pub clos_body_ids: Vec<Int64>,
@@ -1495,6 +1551,8 @@ struct IrBuilder {
     pub clos_cp_ref_flags: Vec<Int64>,
     // Locals that own their value (parameters and `let`): returning one needs no copy.
     pub owned_locals: HashMap<Int64, Bool>,
+    // Locals bound by `for` and `match` to a struct or tuple that stays in its owner.
+    pub place_locals: HashMap<Int64, Bool>,
     pub clos_cp_tys: Vec<Int64>,
     pub clos_cp_subs: Vec<Int64>,
     pub clos_cap_names: Vec<String>,
@@ -1584,6 +1642,8 @@ impl IrBuilder {
             fn_wrapper_sig_map: HashMap::<Int64, Int64>::new(),
             wrap_f_ids: Vec::<Int64>::new(),
             wrap_target_ids: Vec::<Int64>::new(),
+            clone_map: HashMap::<Int64, Int64>::new(),
+            clone_f_ids: Vec::<Int64>::new(),
             clos_f_ids: Vec::<Int64>::new(),
             clos_mods: Vec::<Int64>::new(),
             clos_body_ids: Vec::<Int64>::new(),
@@ -1599,6 +1659,7 @@ impl IrBuilder {
             clos_cp_names: Vec::<String>::new(),
             clos_cp_ref_flags: Vec::<Int64>::new(),
             owned_locals: HashMap::<Int64, Bool>::new(),
+            place_locals: HashMap::<Int64, Bool>::new(),
             clos_cp_tys: Vec::<Int64>::new(),
             clos_cp_subs: Vec::<Int64>::new(),
             clos_cap_names: Vec::<String>::new(),
@@ -1663,6 +1724,7 @@ impl IrBuilder {
         self.mod_ir.local_subs.push(sub_ty)
         self.mod_ir.local_names.push(name + "")
         self.mod_ir.local_ref_kinds.push(0)
+        self.mod_ir.local_muts.push(false)
         self.mod_ir.local_ref_flags.push(0)
         self.mod_ir.local_loan_roots.push(-1)
         self.mod_ir.local_loan_muts.push(0)
@@ -1795,6 +1857,10 @@ impl IrBuilder {
         } else if op == IR_OP_LOCAL_SET {
             let fl = self.mod_ir.inst_ref_flags[rhs]
             self.add_local_ref_flags(lhs, fl)
+            let sty = self.mod_ir.inst_tys[rhs]
+            if (sty == IR_TY_STRUCT || sty == IR_TY_TUPLE) && self.reads_from_place(rhs) {
+                self.place_locals.insert(lhs, true)
+            }
         } else if op == IR_OP_BOX_AS_REF {
             self.add_value_ref_flags(vid, 1)
         } else if op == IR_OP_MAKE_SOME || op == IR_OP_MAKE_OK || op == IR_OP_MAKE_ERR || op == IR_OP_BOX_NEW {
@@ -1828,10 +1894,31 @@ impl IrBuilder {
             return val
         }
         let sub = self.mod_ir.inst_subs[val]
-        if sub < 0 || !ir_type_is_copy(&self.mod_ir, ty, sub, 0) {
+        if sub < 0 {
             return val
         }
-        return self.copy_fields(val, ty, sub)
+        // A value read from a place that keeps it is copied even if it holds texts; only its
+        // collections would stay shared, and the ownership rule covers those (VELO-SPEC-047).
+        let copied = if self.reads_from_place(val) { !ir_holds_collection(&self.mod_ir, ty, sub, 0) } else { ir_type_is_copy(&self.mod_ir, ty, sub, 0) }
+        return if copied { self.copy_fields(val, ty, sub) } else { val }
+    }
+
+    /// Whether `val` is a field, element or payload of something stored in a variable.
+    fn reads_from_place(&self, val: Int64) -> Bool {
+        let mut v = val
+        let mut steps = 0
+        while true {
+            let op = self.mod_ir.inst_ops[v]
+            if op == IR_OP_LOCAL_GET {
+                return steps > 0 || self.place_locals.contains_key(self.mod_ir.inst_lhs[v])
+            }
+            if op != IR_OP_FIELD_GET && op != IR_OP_MAP_GET && op != IR_OP_BOX_AS_REF && !is_place_read_op(op) {
+                return false
+            }
+            v = self.mod_ir.inst_lhs[v]
+            steps = steps + 1
+        }
+        return false
     }
 
     fn copy_fields(&mut self, val: Int64, ty: Int64, sub: Int64) -> Int64 {
@@ -1878,6 +1965,9 @@ impl IrBuilder {
             if mn == "as_mut_slice" || mn == "as_mut" {
                 return 2
             }
+        }
+        if init_id >= 0 && init_id < cur_ast.expr_kinds.len() && cur_ast.expr_kinds[init_id] == EXPR_METHOD && cur_ast.expr_texts[init_id] == "clone" {
+            return 0
         }
         if val >= 0 && val < self.mod_ir.inst_ops.len() && self.mod_ir.inst_ops[val] == IR_OP_LOCAL_GET {
             return self.mod_ir.local_ref_kinds[self.mod_ir.inst_lhs[val]]
@@ -2504,8 +2594,8 @@ impl IrBuilder {
         self.struct_map.insert(mangled + "", sid)
         self.struct_map.insert(velo_ty + "", sid)
 
-        let saved_names = self.type_subst_names
-        let saved_vals = self.type_subst_vals
+        let saved_names = self.type_subst_names.clone()
+        let saved_vals = self.type_subst_vals.clone()
         let saved_owner = self.cur_self_owner + ""
 
         let mut raw_f_names = Vec::<String>::new()
@@ -2606,8 +2696,8 @@ impl IrBuilder {
         self.enum_map.insert(mangled + "", eid)
         self.enum_map.insert(velo_ty + "", eid)
 
-        let saved_names = self.type_subst_names
-        let saved_vals = self.type_subst_vals
+        let saved_names = self.type_subst_names.clone()
+        let saved_vals = self.type_subst_vals.clone()
         let saved_owner = self.cur_self_owner + ""
 
         let mut raw_v_names = Vec::<String>::new()
@@ -2732,8 +2822,8 @@ impl IrBuilder {
     deps: &[Ast],
     root_ast: &Ast,
     ) -> Int64 {
-        let saved_names = self.type_subst_names
-        let saved_vals = self.type_subst_vals
+        let saved_names = self.type_subst_names.clone()
+        let saved_vals = self.type_subst_vals.clone()
         let saved_owner = self.cur_self_owner + ""
         let mut tp_n_vec = Vec::<String>::new()
         let mut tp_v_vec = Vec::<String>::new()
@@ -3864,6 +3954,7 @@ impl IrBuilder {
             if mfid >= 0 {
                 return (self.mod_ir.fn_ret_types[mfid], self.mod_ir.fn_ret_subs[mfid])
             }
+            if mname == "clone" { return recv_t }
             if mname == "to_string" { return (IR_TY_STR, 0) }
             if recv_t.0 == IR_TY_STR && (mname == "trim" || mname == "to_upper" || mname == "to_lower") { return (IR_TY_STR, 0) }
             if mname == "len" || mname == "capacity" || mname == "used" || mname == "remaining" { return (IR_TY_I64, 0) }
@@ -4251,6 +4342,10 @@ impl IrBuilder {
             let ann_rk = ref_kind_of_type(ann + "")
             let rk = if ann_rk != 0 { ann_rk } else { self.value_ref_kind(cur_ast, init_id, val) }
             self.set_local_ref_kind(loc_id, rk)
+            if cur_ast.stmt_rhs[sid] != 0 {
+                let ms = self.mod_ir.local_muts.as_mut_slice()
+                ms[loc_id] = true
+            }
             self.owned_locals.insert(loc_id, true)
             let lr = self.loan_root_of(cur_ast, init_id)
             self.set_loan(loc_id, lr)
@@ -4616,6 +4711,8 @@ impl IrBuilder {
         let col = cur_ast.expr_cols[eid]
         let own_ctx = self.own_ctx
         self.own_ctx = 0
+        // `&mut x.f` and `&mut x[i]` borrow `x` mutably.
+        let place_ctx = if own_ctx == 3 { 3 } else { 2 }
 
         if k == EXPR_METHOD && self.method_wrap_eid != eid {
             // Lower the call, then re-classify borrowed builtin-method arguments (VELO-SPEC-038).
@@ -4826,7 +4923,7 @@ impl IrBuilder {
             let base_id = cur_ast.expr_lhs[eid]
             let idx_p = parse_int_64(cur_ast.expr_texts[eid])
             let eidx = if idx_p.0 { idx_p.1 } else { 0 }
-            let tv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0, 2)
+            let tv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0, place_ctx)
             let tid = self.mod_ir.inst_subs[tv]
             if self.mod_ir.inst_tys[tv] != IR_TY_TUPLE || tid < 0 || tid >= self.mod_ir.tuple_counts.len() || eidx < 0 || eidx >= self.mod_ir.tuple_counts[tid] {
                 let tlen = if self.mod_ir.inst_tys[tv] == IR_TY_TUPLE && tid >= 0 && tid < self.mod_ir.tuple_counts.len() { self.mod_ir.tuple_counts[tid] } else { 0 }
@@ -4931,7 +5028,7 @@ impl IrBuilder {
         if k == EXPR_FIELD {
             let base_id = cur_ast.expr_lhs[eid]
             let fname = cur_ast.expr_texts[eid]
-            let mut bv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0, 2)
+            let mut bv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, base_id, IR_TY_INVALID, 0, place_ctx)
             if self.mod_ir.inst_tys[bv] == IR_TY_BOX {
                 let bx_s = self.mod_ir.inst_subs[bv]
                 if bx_s >= 0 && bx_s < self.mod_ir.td_p0.len() {
@@ -4953,7 +5050,7 @@ impl IrBuilder {
         if k == EXPR_INDEX {
             let col_id = cur_ast.expr_lhs[eid]
             let idx_id = cur_ast.expr_rhs[eid]
-            let cv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, col_id, IR_TY_INVALID, 0, 2)
+            let cv = self.lower_expr_borrowed(cur_ast, cur_mod, deps, root_ast, col_id, IR_TY_INVALID, 0, place_ctx)
             let cty = self.mod_ir.inst_tys[cv]
             let csub = self.mod_ir.inst_subs[cv]
             let ety = if csub >= 0 && csub < self.mod_ir.td_p0.len() { self.mod_ir.td_p0[csub] } else { IR_TY_I64 }
@@ -5736,6 +5833,10 @@ impl IrBuilder {
                 if mname == "policy_name" && argc == 0 {
                     return self.emit(IR_OP_TASK_REPORT_POLICY, IR_TY_STR, 0, rv, 0, 0)
                 }
+            }
+
+            if mname == "clone" && argc == 0 {
+                return self.clone_value(rv)
             }
 
             if mname == "to_string" && argc == 0 && (is_int_family(rty) || rty == IR_TY_BOOL || rty == IR_TY_DEC) {
@@ -6811,6 +6912,276 @@ impl IrBuilder {
         self.type_subst_vals = Vec::<String>::new()
     }
 
+    /// Whether two holders of the same `(ty, sub)` value would share memory that can change.
+    fn shares_memory(&self, ty: Int64, sub: Int64, depth: Int64) -> Bool {
+        if ty == IR_TY_VEC || ty == IR_TY_MAP || ty == IR_TY_SET || ty == IR_TY_BOX || ty == IR_TY_STRUCT || ty == IR_TY_TUPLE {
+            return true
+        }
+        if depth > 32 {
+            return true
+        }
+        if ty == IR_TY_OPTION || ty == IR_TY_RESULT {
+            if sub < 0 || sub >= self.mod_ir.td_p0.len() {
+                return false
+            }
+            if self.shares_memory(self.mod_ir.td_p0[sub], self.mod_ir.td_s0[sub], depth + 1) {
+                return true
+            }
+            return ty == IR_TY_RESULT && self.shares_memory(self.mod_ir.td_p1[sub], self.mod_ir.td_s1[sub], depth + 1)
+        }
+        if ty == IR_TY_ENUM && sub >= 0 && sub < self.mod_ir.enum_v_starts.len() {
+            let vst = self.mod_ir.enum_v_starts[sub]
+            let mut v = 0
+            while v < self.mod_ir.enum_v_counts[sub] {
+                let pst = self.mod_ir.enum_v_p_starts[vst + v]
+                let mut j = 0
+                while j < self.mod_ir.enum_v_p_counts[vst + v] {
+                    if self.shares_memory(self.mod_ir.enum_p_tys[pst + j], self.mod_ir.enum_p_subs[pst + j], depth + 1) {
+                        return true
+                    }
+                    j = j + 1
+                }
+                v = v + 1
+            }
+        }
+        return false
+    }
+
+    /// `.clone()`: a value that shares no changeable memory with `val` (VELO-SPEC-047).
+    fn clone_value(&mut self, val: Int64) -> Int64 {
+        let ty = self.mod_ir.inst_tys[val]
+        let sub = self.mod_ir.inst_subs[val]
+        if !self.shares_memory(ty, sub, 0) {
+            // The value itself, no longer a reference to it.
+            let fs = self.mod_ir.inst_ref_flags.as_mut_slice()
+            fs[val] = 0
+            return val
+        }
+        let fid = self.ensure_clone_fn(ty, sub)
+        let ca_start = self.mod_ir.call_args.len()
+        self.mod_ir.call_args.push(val)
+        return self.emit(IR_OP_CALL, ty, sub, fid, ca_start, 1)
+    }
+
+    /// The function that clones a `(ty, sub)`; its body is lowered later, so types that contain
+    /// themselves work.
+    fn ensure_clone_fn(&mut self, ty: Int64, sub: Int64) -> Int64 {
+        let key = sub * 64 + ty
+        match self.clone_map.get(key) {
+            Some(f) => { return f },
+            None => {},
+        }
+        let fid = self.mod_ir.fn_names.len()
+        let p_start = self.mod_ir.param_types.len()
+        self.mod_ir.param_types.push(ty)
+        self.mod_ir.param_subs.push(sub)
+        self.mod_ir.param_ref_kinds.push(1)
+        self.mod_ir.fn_names.push("__clone_" + int_to_str(fid))
+        self.mod_ir.fn_is_pub.push(false)
+        self.mod_ir.fn_ret_types.push(ty)
+        self.mod_ir.fn_ret_subs.push(sub)
+        self.mod_ir.fn_ret_ref_flags.push(0)
+        self.mod_ir.fn_effects.push("")
+        self.mod_ir.fn_extern_abi.push("")
+        self.mod_ir.fn_p_starts.push(p_start)
+        self.mod_ir.fn_p_counts.push(1)
+        self.mod_ir.fn_local_starts.push(0)
+        self.mod_ir.fn_local_counts.push(0)
+        self.mod_ir.fn_bb_starts.push(0)
+        self.mod_ir.fn_bb_counts.push(0)
+        self.clone_map.insert(key, fid)
+        self.clone_f_ids.push(fid)
+        return fid
+    }
+
+    fn lower_one_clone(&mut self, fid: Int64) -> Unit {
+        self.cur_fn = fid
+        self.var_names = Vec::<String>::new()
+        self.var_locs = Vec::<Int64>::new()
+        self.var_depths = Vec::<Int64>::new()
+        self.scope_depth = 0
+        let loc_start = self.mod_ir.local_types.len()
+        let lss = self.mod_ir.fn_local_starts.as_mut_slice()
+        lss[fid] = loc_start
+        let bbs_start = self.mod_ir.bb_term_kinds.len()
+        let bss = self.mod_ir.fn_bb_starts.as_mut_slice()
+        bss[fid] = bbs_start
+        let entry_bb = self.alloc_bb()
+        self.start_bb(entry_bb)
+        let ty = self.mod_ir.fn_ret_types[fid]
+        let sub = self.mod_ir.fn_ret_subs[fid]
+        let src = self.emit(IR_OP_PARAM, ty, sub, 0, 0, 0)
+        let out = self.lower_clone_body(src, ty, sub)
+        self.finish_bb(IR_TERM_RETURN, out, -1, -1)
+        self.cur_fn = -1
+    }
+
+    fn lower_clone_body(&mut self, src: Int64, ty: Int64, sub: Int64) -> Int64 {
+        if ty == IR_TY_STRUCT || ty == IR_TY_TUPLE {
+            let is_struct = ty == IR_TY_STRUCT
+            let cnt = if is_struct { self.mod_ir.struct_f_counts[sub] } else { self.mod_ir.tuple_counts[sub] }
+            let start = if is_struct { self.mod_ir.struct_f_starts[sub] } else { self.mod_ir.tuple_starts[sub] }
+            let mut vals = Vec::<Int64>::new()
+            let mut i = 0
+            while i < cnt {
+                let ft = if is_struct { self.mod_ir.struct_f_tys[start + i] } else { self.mod_ir.tuple_elem_tys[start + i] }
+                let fs = if is_struct { self.mod_ir.struct_f_subs[start + i] } else { self.mod_ir.tuple_elem_subs[start + i] }
+                let fv = self.emit(if is_struct { IR_OP_FIELD_GET } else { IR_OP_TUPLE_GET }, ft, fs, src, i, 0)
+                vals.push(self.clone_value(fv))
+                i = i + 1
+            }
+            let ca_start = self.mod_ir.call_args.len()
+            i = 0
+            while i < cnt {
+                self.mod_ir.call_args.push(vals[i])
+                i = i + 1
+            }
+            return self.emit(if is_struct { IR_OP_STRUCT_NEW } else { IR_OP_TUPLE_NEW }, ty, sub, ca_start, cnt, 0)
+        }
+        if ty == IR_TY_BOX {
+            let it = self.mod_ir.td_p0[sub]
+            let is = self.mod_ir.td_s0[sub]
+            let iv = self.emit(IR_OP_BOX_GET, it, is, src, 0, 0)
+            let cv = self.clone_value(iv)
+            return self.emit(IR_OP_BOX_NEW, ty, sub, cv, 0, 0)
+        }
+        if ty == IR_TY_VEC {
+            let out = self.emit(IR_OP_VEC_COPY, ty, sub, src, 0, 0)
+            let et = self.mod_ir.td_p0[sub]
+            let es = self.mod_ir.td_s0[sub]
+            if self.shares_memory(et, es, 0) {
+                let lp = self.open_clone_loop(src)
+                let ev = self.emit(IR_OP_VEC_GET, et, es, src, lp.0, ir_elem_size(et))
+                let cv = self.clone_value(ev)
+                let _ = self.emit(IR_OP_VEC_SET, IR_TY_UNIT, ir_elem_size(et), out, lp.0, cv)
+                self.close_clone_loop(lp)
+            }
+            return out
+        }
+        if ty == IR_TY_MAP || ty == IR_TY_SET {
+            let kt = self.mod_ir.td_p0[sub]
+            let ks = self.mod_ir.td_s0[sub]
+            let kk = map_key_kind(kt)
+            let out = self.emit(if ty == IR_TY_MAP { IR_OP_MAP_NEW } else { IR_OP_SET_NEW }, ty, sub, kk, 0, 0)
+            let k_td = self.mod_ir.add_td(kt, ks, 0, 0)
+            let keys = self.emit(if ty == IR_TY_MAP { IR_OP_MAP_KEYS } else { IR_OP_SET_TO_VEC }, IR_TY_VEC, k_td, src, 0, 0)
+            let mut vals = -1
+            let vt = self.mod_ir.td_p1[sub]
+            let vs = self.mod_ir.td_s1[sub]
+            if ty == IR_TY_MAP {
+                let v_td = self.mod_ir.add_td(vt, vs, 0, 0)
+                vals = self.emit(IR_OP_MAP_VALUES, IR_TY_VEC, v_td, src, 0, 0)
+            }
+            let lp = self.open_clone_loop(keys)
+            let kv = self.emit(IR_OP_VEC_GET, kt, ks, keys, lp.0, ir_elem_size(kt))
+            if ty == IR_TY_MAP {
+                let vv = self.emit(IR_OP_VEC_GET, vt, vs, vals, lp.0, ir_elem_size(vt))
+                let cv = self.clone_value(vv)
+                let _ = self.emit(IR_OP_MAP_INSERT, IR_TY_UNIT, kk, out, kv, cv)
+            } else {
+                let _ = self.emit(IR_OP_SET_INSERT, IR_TY_BOOL, 0, out, kv, kk)
+            }
+            self.close_clone_loop(lp)
+            return out
+        }
+        // `Option`, `Result` and enums: one case per variant.
+        let res = self.bind_local("", ty, sub)
+        let merge_bb = self.alloc_bb()
+        let cnt = if ty == IR_TY_ENUM { self.mod_ir.enum_v_counts[sub] } else { 2 }
+        let tag = if ty == IR_TY_ENUM { self.emit(IR_OP_ENUM_TAG, IR_TY_I64, 0, src, 0, 0) } else { -1 }
+        let mut k = 0
+        while k < cnt {
+            let mut next_bb = -1
+            if k < cnt - 1 {
+                let case_bb = self.alloc_bb()
+                next_bb = self.alloc_bb()
+                let cond = if ty == IR_TY_ENUM {
+                    let n = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, k, 0, 0)
+                    self.emit(IR_OP_INT_CMP, IR_TY_BOOL, 0, tag, n, CMP_EQ)
+                } else {
+                    self.emit(if ty == IR_TY_OPTION { IR_OP_IS_SOME } else { IR_OP_IS_OK }, IR_TY_BOOL, 0, src, 0, 0)
+                }
+                self.finish_bb(IR_TERM_BRANCH, cond, case_bb, next_bb)
+                self.start_bb(case_bb)
+            }
+            let v = self.clone_case(src, ty, sub, k)
+            let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, res, v, 0)
+            self.finish_bb(IR_TERM_JUMP, -1, merge_bb, -1)
+            if next_bb >= 0 {
+                self.start_bb(next_bb)
+            }
+            k = k + 1
+        }
+        self.start_bb(merge_bb)
+        return self.emit(IR_OP_LOCAL_GET, ty, sub, res, 0, 0)
+    }
+
+    /// Clone of `src`, known to be the variant `k` (`Some` and `Ok` are 0).
+    fn clone_case(&mut self, src: Int64, ty: Int64, sub: Int64, k: Int64) -> Int64 {
+        if ty == IR_TY_OPTION {
+            if k == 1 {
+                return self.emit(IR_OP_MAKE_NONE, ty, sub, 0, 0, 0)
+            }
+            let pt = self.mod_ir.td_p0[sub]
+            let ps = self.mod_ir.td_s0[sub]
+            let p = self.emit(IR_OP_UNWRAP_SOME, pt, ps, src, 0, 0)
+            let c = self.clone_value(p)
+            return self.emit(IR_OP_MAKE_SOME, ty, sub, c, 0, 0)
+        }
+        if ty == IR_TY_RESULT {
+            let pt = if k == 0 { self.mod_ir.td_p0[sub] } else { self.mod_ir.td_p1[sub] }
+            let ps = if k == 0 { self.mod_ir.td_s0[sub] } else { self.mod_ir.td_s1[sub] }
+            let p = self.emit(if k == 0 { IR_OP_UNWRAP_OK } else { IR_OP_UNWRAP_ERR }, pt, ps, src, 0, 0)
+            let c = self.clone_value(p)
+            return self.emit(if k == 0 { IR_OP_MAKE_OK } else { IR_OP_MAKE_ERR }, ty, sub, c, 0, 0)
+        }
+        let vx = self.mod_ir.enum_v_starts[sub] + k
+        let pst = self.mod_ir.enum_v_p_starts[vx]
+        let cnt = self.mod_ir.enum_v_p_counts[vx]
+        let mut vals = Vec::<Int64>::new()
+        let mut j = 0
+        while j < cnt {
+            let pt = self.mod_ir.enum_p_tys[pst + j]
+            let ps = self.mod_ir.enum_p_subs[pst + j]
+            let p = self.emit(IR_OP_ENUM_PAYLOAD, pt, ps, src, j, 0)
+            vals.push(self.clone_value(p))
+            j = j + 1
+        }
+        let ca_start = self.mod_ir.call_args.len()
+        j = 0
+        while j < cnt {
+            self.mod_ir.call_args.push(vals[j])
+            j = j + 1
+        }
+        return self.emit(IR_OP_ENUM_NEW, ty, sub, k, ca_start, cnt)
+    }
+
+    /// Opens a loop over the indexes of the vector `vec`: `(index, index local, header, exit)`.
+    fn open_clone_loop(&mut self, vec: Int64) -> (Int64, Int64, Int64, Int64) {
+        let len = self.emit(IR_OP_VEC_LEN, IR_TY_I64, 0, vec, 0, 0)
+        let at = self.bind_local("", IR_TY_I64, 0)
+        let zero = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, 0, 0, 0)
+        let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, at, zero, 0)
+        let header_bb = self.alloc_bb()
+        let body_bb = self.alloc_bb()
+        let exit_bb = self.alloc_bb()
+        self.finish_bb(IR_TERM_JUMP, -1, header_bb, -1)
+        self.start_bb(header_bb)
+        let i = self.emit(IR_OP_LOCAL_GET, IR_TY_I64, 0, at, 0, 0)
+        let more = self.emit(IR_OP_INT_CMP, IR_TY_BOOL, 0, i, len, CMP_LT)
+        self.finish_bb(IR_TERM_BRANCH, more, body_bb, exit_bb)
+        self.start_bb(body_bb)
+        return (i, at, header_bb, exit_bb)
+    }
+
+    fn close_clone_loop(&mut self, lp: (Int64, Int64, Int64, Int64)) -> Unit {
+        let one = self.emit(IR_OP_CONST_I64, IR_TY_I64, 0, 1, 0, 0)
+        let next = self.emit(IR_OP_INT_ADD, IR_TY_I64, 0, lp.0, one, 0)
+        let _ = self.emit(IR_OP_LOCAL_SET, IR_TY_UNIT, 0, lp.1, next, 0)
+        self.finish_bb(IR_TERM_JUMP, -1, lp.2, -1)
+        self.start_bb(lp.3)
+    }
+
     fn lower_one_wrapper(&mut self, wq: Int64) -> Unit {
         let wf_id = self.wrap_f_ids[wq]
         let target_f = self.wrap_target_ids[wq]
@@ -6880,7 +7251,8 @@ impl IrBuilder {
         let mut mq = 0
         let mut cq = 0
         let mut wq = 0
-        while mq < self.mono_f_ids.len() || cq < self.clos_f_ids.len() || wq < self.wrap_f_ids.len() {
+        let mut kq = 0
+        while mq < self.mono_f_ids.len() || cq < self.clos_f_ids.len() || wq < self.wrap_f_ids.len() || kq < self.clone_f_ids.len() {
             while mq < self.mono_f_ids.len() {
                 self.lower_one_mono_fn(mq, deps, root_ast)
                 mq = mq + 1
@@ -6892,6 +7264,11 @@ impl IrBuilder {
             while wq < self.wrap_f_ids.len() {
                 self.lower_one_wrapper(wq)
                 wq = wq + 1
+            }
+            while kq < self.clone_f_ids.len() {
+                let f = self.clone_f_ids[kq]
+                self.lower_one_clone(f)
+                kq = kq + 1
             }
         }
     }

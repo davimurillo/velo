@@ -280,6 +280,7 @@ assert(word.rotate_right(8).wrapping_to_u8() == 0xABu8)
 ## 12. Controlled Heap (`Box<T>`), Recursive ADTs, Mutable Slices `&mut [T]` & `HashSet<T>` (`VELO-SPEC-021`)
 
 - **`Box<T>` & safe recursive types:** Single-owner heap indirection (`Box::new`, `.as_ref()`, `.as_mut()`, `.set()`, `.into_inner()`, `*b` on `Copy`, Move semantics `E0402`) breaks infinite inline recursion cycles (`E0311`) cleanly for recursive `enum` ASTs and `struct` linked lists.
+- **One owner per collection (`VELO-SPEC-047`):** two variables never share a `Vec`, `HashMap`, `HashSet` or `Box`. Reading an element (`let row = table[0]`) copies nothing; to change it, do it in place (`table[0].push(5)`, `&mut table[0]`) or ask for a copy with `table[0].clone()`. Any other way of sharing it is `E0402` or `E0403`.
 - **Mutable slices `&mut [T]`:** Zero-copy bounds-checked mutable views (`v.as_mut_slice()`, `v.slice_mut(a, b)`, `ms[a..b]`, `ms[i] = val`, `ms.swap(i, j)`, `v.swap(i, j)`, `ms.as_slice()`) guarded by CFG/NLL borrow exclusivity (`E0401`/`E0402`/`E0403`/`E0404`) and deterministic `AbiStatus::IndexOutOfBounds (9)` traps.
 - **Deterministic `HashSet<T>`:** Insertion-ordered FNV-1a set over `String`, all 8 integer types, `Bool`, and canonical `Decimal` (`1.0 == 1.00`) with `.insert()`, `.contains()`, `.remove()`, `.to_vec()`, and `for` iteration (`E0313` rejects unsupported elements like `Float64`).
 

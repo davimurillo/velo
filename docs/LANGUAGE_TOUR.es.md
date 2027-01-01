@@ -280,6 +280,7 @@ assert(word.rotate_right(8).wrapping_to_u8() == 0xABu8)
 ## 12. Heap Controlado (`Box<T>`), ADTs Recursivos, Slices Mutables `&mut [T]` y `HashSet<T>` (`VELO-SPEC-021`)
 
 - **`Box<T>` y tipos recursivos seguros:** Propiedad única en heap (`Box::new`, `.as_ref()`, `.as_mut()`, `.set()`, `.into_inner()`, `*b` sobre `Copy`, semántica Move `E0402`) que rompe limpiamente los ciclos de recursión inline (`E0311`) para árboles AST `enum` y listas enlazadas `struct`.
+- **Un solo dueño por colección (`VELO-SPEC-047`):** dos variables nunca comparten un `Vec`, `HashMap`, `HashSet` o `Box`. Leer un elemento (`let fila = tabla[0]`) no copia nada; para cambiarlo, hazlo en su sitio (`tabla[0].push(5)`, `&mut tabla[0]`) o pide una copia con `tabla[0].clone()`. Cualquier otra forma de compartirlo es `E0402` o `E0403`.
 - **Slices mutables `&mut [T]`:** Vistas mutables cero-copia verificadas por límites (`v.as_mut_slice()`, `v.slice_mut(a, b)`, `ms[a..b]`, `ms[i] = val`, `ms.swap(i, j)`, `v.swap(i, j)`, `ms.as_slice()`) protegidas por exclusividad CFG/NLL (`E0401`/`E0402`/`E0403`/`E0404`) y traps deterministas `AbiStatus::IndexOutOfBounds (9)`.
 - **`HashSet<T>` determinista:** Conjunto con orden de inserción preservado y hash FNV-1a sobre `String`, los 8 tipos enteros, `Bool` y `Decimal` canónico (`1.0 == 1.00`) con `.insert()`, `.contains()`, `.remove()`, `.to_vec()` e iteración `for` (`E0313` rechaza tipos no soportados como `Float64`).
 

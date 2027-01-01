@@ -13,7 +13,7 @@ En WASM ambas se guardan como un puntero a sus campos, así que compartir el pun
 
 ## 2. `velo` (`compiler/codegen/src/lib.rs`)
 
-`ResultUnwrap` copia el contenido `Copy`, como ya hacían las demás lecturas. Afectaba a `unwrap()` y a `?`.
+`ResultUnwrap` copia el contenido `Copy`, como ya hacían las demás lecturas. Afectaba a `unwrap()` y a `?`. La copia se omite si el `Result` es el valor sin nombre de una llamada que acaba de construirlo (`wasm_copy.rs`): nadie más puede verlo.
 
 ## 3. `veloc` (`veloc/src/ir.velo`)
 
@@ -31,7 +31,7 @@ Los tipos del IR de `veloc` no distinguen `T` de `&mut T`. Cada valor, variable 
 
 ## 4. Coste
 
-Compilar `veloc` con `veloc` tarda lo mismo (`0.43 s`).
+Compilar `veloc` con `veloc` tarda lo mismo (`0.43 s`). En `velo`, 20 millones de `leer(i).unwrap()` no tardan más que antes de la corrección.
 
 ## 5. Pruebas
 
@@ -39,4 +39,4 @@ Compilar `veloc` con `veloc` tarda lo mismo (`0.43 s`).
 
 ## 6. Límites
 
-Leer un elemento que no es `Copy` (`let mut fila = tabla[0]` con `Vec<Vec<Int64>>`) no lo copia: `fila` y `tabla[0]` siguen compartiendo memoria.
+Una `struct` con una colección dentro no se copia al leerla. `VELO-SPEC-047` impide que el programa la comparta.

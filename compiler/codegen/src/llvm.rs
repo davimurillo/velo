@@ -1234,6 +1234,25 @@ fn llvm_enum_payload_words(module: &IrModule, eid: velo_ir::EnumId) -> usize {
     max_payload_bytes.div_ceil(8)
 }
 
+/// Stores a reference to the element at `%t{ep}`: aggregates are referenced by address, any other
+/// value (a `Vec` is a handle) by itself.
+fn store_element_ref(
+    out: &mut String,
+    ref_ty: &IrType,
+    dst: u32,
+    ep: u32,
+    next_tmp: &mut impl FnMut() -> u32,
+    dst_ty: &str,
+) {
+    if matches!(ref_ty, IrType::Ref { inner, .. } if inner.is_aggregate()) {
+        writeln!(out, "  store ptr %t{ep}, ptr %val_{dst}").unwrap();
+    } else {
+        let v = next_tmp();
+        writeln!(out, "  %t{v} = load {dst_ty}, ptr %t{ep}").unwrap();
+        writeln!(out, "  store {dst_ty} %t{v}, ptr %val_{dst}").unwrap();
+    }
+}
+
 fn emit_function(
     module: &IrModule,
     func: &IrFunction,
@@ -2408,6 +2427,59 @@ fn emit_function(
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {dst_ty}, ptr %t{ep}").unwrap();
                     writeln!(out, "  store {dst_ty} %t{ev}, ptr %val_{dst}").unwrap();
+                }
+                InstKind::VecElemRef { vec, index } => {
+                    let (vp, iv, ep) = (next_tmp(), next_tmp(), next_tmp());
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
+                    writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv})"
+                    )
+                    .unwrap();
+                    store_element_ref(&mut *out, &inst.ty, dst, ep, &mut next_tmp, &dst_ty);
+                }
+                InstKind::SliceElemRef { slice, index } => {
+                    let IrType::Ref { inner, .. } = &inst.ty else {
+                        unreachable!("checked by the verifier")
+                    };
+                    let (esz, _) = llvm_type_size_align(module, inner);
+                    let (sv, sdata, slen) = (next_tmp(), next_tmp(), next_tmp());
+                    let (iv, ep) = (next_tmp(), next_tmp());
+                    writeln!(out, "  %t{sv} = load %VeloSlice, ptr %val_{}", slice.0).unwrap();
+                    writeln!(out, "  %t{sdata} = extractvalue %VeloSlice %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{slen} = extractvalue %VeloSlice %t{sv}, 1").unwrap();
+                    writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_slice_elem_ptr_inl(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{iv})"
+                    )
+                    .unwrap();
+                    store_element_ref(&mut *out, &inst.ty, dst, ep, &mut next_tmp, &dst_ty);
+                }
+                InstKind::VecCopy(src) => {
+                    let IrType::Vec(elem) = &inst.ty else { unreachable!("checked by the verifier") };
+                    let (esz, _) = llvm_type_size_align(module, elem);
+                    let (sp, len, vp) = (next_tmp(), next_tmp(), next_tmp());
+                    let (from, to, bytes, lp) = (next_tmp(), next_tmp(), next_tmp(), next_tmp());
+                    writeln!(out, "  %t{sp} = load ptr, ptr %val_{}", src.0).unwrap();
+                    writeln!(out, "  %t{len} = call i64 @velo_vec_len_inl(ptr %t{sp})").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{vp} = call ptr @velo_abi_v0_2_vec_new(i64 {esz}, i64 %t{len})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{from} = load ptr, ptr %t{sp}").unwrap();
+                    writeln!(out, "  %t{to} = load ptr, ptr %t{vp}").unwrap();
+                    writeln!(out, "  %t{bytes} = mul i64 %t{len}, {esz}").unwrap();
+                    writeln!(
+                        out,
+                        "  call void @llvm.memcpy.p0.p0.i64(ptr %t{to}, ptr %t{from}, i64 %t{bytes}, i1 false)"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{lp} = getelementptr inbounds i8, ptr %t{vp}, i64 8").unwrap();
+                    writeln!(out, "  store i64 %t{len}, ptr %t{lp}").unwrap();
+                    writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecSet { vec, index, value } => {
                     let vty = llvm_type(&val_types[value]);

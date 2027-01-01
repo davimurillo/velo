@@ -442,7 +442,14 @@ fn build_alloc(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_const(-1);
     b.i32_eq();
     b.if_(BlockType::Empty);
+    // A small device may not have twice the memory, but still have what is needed.
+    b.local_get(needed);
+    b.memory_grow();
+    b.i32_const(-1);
+    b.i32_eq();
+    b.if_(BlockType::Empty);
     b.unreachable();
+    b.end();
     b.end();
     b.end();
 

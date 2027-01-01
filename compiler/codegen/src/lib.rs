@@ -10,6 +10,7 @@ mod wasm_m14_runtime;
 mod wasm_m17_runtime;
 mod wasm_m19_runtime;
 mod wasm_m20_runtime;
+mod wasm_copy;
 mod wasm_loop;
 mod wasm_region;
 mod wasm_runtime;
@@ -150,6 +151,7 @@ impl CodegenBackend for WasmWasiBackend {
 
         let regions = wasm_region::build_regions(ir, &mut wasm, &rt);
         let loops = wasm_loop::build_loops(ir, &mut wasm, &rt, &regions);
+        let fresh_results = wasm_copy::fresh_result_functions(ir);
 
         // Emit all user IR functions
         for func in &ir.functions {
@@ -166,6 +168,7 @@ impl CodegenBackend for WasmWasiBackend {
                 &dec_consts,
                 &regions,
                 &loops,
+                &fresh_results,
             )?;
             wasm.set_func_body(widx, body);
         }
@@ -449,6 +452,7 @@ fn compile_function(
     dec_consts: &HashMap<(bool, u128, u8), i32>,
     regions: &wasm_region::Regions,
     loops: &wasm_loop::Loops,
+    fresh_results: &HashSet<FuncId>,
 ) -> Result<FuncBody, Diagnostic> {
     let mut b = FuncBody::new();
     let param_count = func.params.len() as u32;
@@ -486,6 +490,7 @@ fn compile_function(
     let region_mark = param_count + b.add_local(ValType::I32);
 
     let loops = loops.for_function(func, &mut b, param_count);
+    let owned_results = wasm_copy::owned_results(func, fresh_results);
 
     let is_void_extern = func.extern_abi.is_some() && func.return_type == IrType::Unit;
 
@@ -504,6 +509,7 @@ fn compile_function(
         const_ptrs: &const_ptrs,
         regions,
         loops: &loops,
+        owned_results: &owned_results,
         region_mark,
         tmp_ptr,
         tmp_ptr2,
@@ -597,11 +603,23 @@ struct EmitCtx<'a> {
     regions: &'a wasm_region::Regions,
     /// Loops that release memory at their back edges (VELO-SPEC-045).
     loops: &'a wasm_loop::FuncLoops<'a>,
+    /// Results whose payload needs no copy when read (VELO-SPEC-046).
+    owned_results: &'a HashSet<ValueId>,
     region_mark: u32,
     tmp_ptr: u32,
     tmp_ptr2: u32,
     tmp_i64: u32,
     tmp_i64_2: u32,
+}
+
+/// Turns the address of a place into a reference to it: aggregates are referenced by address, any
+/// other value (a `Vec` is a handle) by itself.
+fn load_unless_aggregate(b: &mut FuncBody, ref_ty: &IrType) {
+    if let IrType::Ref { inner, .. } = ref_ty
+        && !inner.is_aggregate()
+    {
+        emit_wasm_load(b, inner, 0);
+    }
 }
 
 fn emit_wasm_load(b: &mut FuncBody, ty: &IrType, off: u32) {
@@ -1916,6 +1934,51 @@ fn emit_inst(
             }
             b.local_set(dst);
         }
+        InstKind::VecElemRef { vec, index } => {
+            b.local_get(get(*vec));
+            b.local_get(get(*index));
+            b.call(rt.vec_elem_ptr);
+            load_unless_aggregate(b, &inst.ty);
+            b.local_set(dst);
+        }
+        InstKind::SliceElemRef { slice, index } => {
+            let IrType::Ref { inner, .. } = &inst.ty else { unreachable!("checked by the verifier") };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, inner);
+            b.local_get(get(*slice));
+            b.i32_wrap_i64();
+            b.local_get(get(*slice));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.i32_const(elem_sz as i32);
+            b.local_get(get(*index));
+            b.call(rt.slice_elem_ptr);
+            load_unless_aggregate(b, &inst.ty);
+            b.local_set(dst);
+        }
+        InstKind::VecCopy(src) => {
+            let IrType::Vec(elem) = &inst.ty else { unreachable!("checked by the verifier") };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, elem);
+            b.i32_const(elem_sz as i32);
+            b.local_get(get(*src));
+            b.i32_load(2, 4);
+            b.i32_const(4); // capacity: the length, and at least 4
+            b.i32_or();
+            b.call(rt.vec_new);
+            b.local_set(dst);
+            b.local_get(dst);
+            b.local_get(get(*src));
+            b.i32_load(2, 4);
+            b.i32_store(2, 4);
+            b.local_get(dst);
+            b.i32_load(2, 0);
+            b.local_get(get(*src));
+            b.i32_load(2, 0);
+            b.local_get(get(*src));
+            b.i32_load(2, 4);
+            b.i32_const(elem_sz as i32);
+            b.i32_mul();
+            b.call(rt.mem_copy);
+        }
         InstKind::VecSet { vec, index, value } => {
             let elem_ty = val_slots[value].1.clone();
             b.local_get(get(*vec));
@@ -2527,7 +2590,10 @@ fn emit_inst(
                 b.i32_wrap_i64();
             }
             // A `Copy` payload stays in the `Result`: changing what was read must not change it.
-            if inst.ty.is_aggregate() && ctx.module.is_type_copy(&inst.ty) {
+            if inst.ty.is_aggregate()
+                && ctx.module.is_type_copy(&inst.ty)
+                && !ctx.owned_results.contains(res)
+            {
                 let (sz, _) = wasm_type_layout(ctx.module, &inst.ty);
                 b.i32_const(sz as i32);
                 b.call(rt.mem_clone);

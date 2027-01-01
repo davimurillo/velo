@@ -166,6 +166,8 @@ pub(crate) fn never_allocates(i: &Instruction) -> bool {
         | InstKind::VecLen(_)
         | InstKind::VecSet { .. }
         | InstKind::VecSwap { .. }
+        | InstKind::VecElemRef { .. }
+        | InstKind::SliceElemRef { .. }
         | InstKind::SliceFromVec { .. }
         | InstKind::SliceSub { .. }
         | InstKind::SliceLen(_)
