@@ -57,3 +57,4 @@ Especificar el modelo de concurrencia estructurada de VELO (`TaskGroup<T>`, `Can
 
 - En `v0.3.0`, tanto el backend **WebAssembly/WASI** como **LLVM Nativo** ejecutan la máquina de estados estructurada determinista de `TaskGroup<T>` con planificación cooperativa sobre `VELO IR` + `CancelToken` compartido, garantizando **paridad bit-a-bit** de resultados, conteos de cancelación, limpiezas y errores secundarios sin condiciones de carrera ni falsas garantías.
 - El crate modular `#![no_std]` `runtime/task` (`velo-rt-task`, `unsafe_code = "forbid"`) define formalmente `TaskPolicy`, `TaskState`, `TaskOutcome` y la máquina de transiciones base del runtime de tareas para su evolución multi-hilo nativa en `v0.4.0`.
+- Desde `v0.10.0`, el código nativo ejecuta en paralelo las tareas sin efectos, con el mismo resultado (`VELO-SPEC-049`).

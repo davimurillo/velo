@@ -446,6 +446,25 @@ fn build_str_split(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_gt_u();
     b.br_if(1);
 
+    // Go to the next place where the separator can start.
+    b.local_get(hp);
+    b.local_get(i);
+    b.i32_add();
+    b.local_get(hp);
+    b.local_get(hl);
+    b.i32_add();
+    b.local_get(sp);
+    b.i32_load8_u(0, 0);
+    b.call(rt.find_byte);
+    b.local_get(hp);
+    b.i32_sub();
+    b.local_tee(i);
+    b.local_get(sl);
+    b.i32_add();
+    b.local_get(hl);
+    b.i32_gt_u();
+    b.br_if(1);
+
     b.i32_const(1);
     b.local_set(matched);
     b.i32_const(0);

@@ -5,12 +5,13 @@
 //! by `#![no_std]` `velo-rt-decimal`). All `Decimal` values live on the native stack
 //! via `alloca %VeloDec` with zero heap allocation.
 
+use crate::llvm_region::NativeRegions;
 use crate::{CodegenBackend, Target};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use velo_diagnostics::Diagnostic;
 use velo_ir::{
-    CmpOp, FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, Terminator, ValueId,
+    CmpOp, FuncId, InstKind, Instruction, IrFunction, IrModule, IrType, SysOp, Terminator, ValueId,
 };
 use velo_rt_abi::AbiStatus;
 
@@ -37,7 +38,8 @@ const VEC_INLINE_LL: &str = r#"
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 ; VELO-SPEC-039 §2.6: inline vector/slice element access (same semantics and trap status 9 as the
 ; runtime `velo_abi_v0_2_vec_elem_ptr` / `velo_abi_v0_3_slice_elem_ptr`, without a call per element).
-define internal ptr @velo_vec_elem_ptr_inl(ptr %v, i64 %idx) alwaysinline {
+; The element size is always a constant here, equal to the one in the header.
+define internal ptr @velo_vec_elem_ptr_inl(ptr %v, i64 %idx, i64 %esz) alwaysinline {
   %lp = getelementptr inbounds i8, ptr %v, i64 8
   %len = load i64, ptr %lp
   %ok = icmp ult i64 %idx, %len
@@ -47,8 +49,6 @@ oob:
   unreachable
 in:
   %data = load ptr, ptr %v
-  %ep = getelementptr inbounds i8, ptr %v, i64 24
-  %esz = load i64, ptr %ep
   %off = mul i64 %idx, %esz
   %r = getelementptr inbounds i8, ptr %data, i64 %off
   ret ptr %r
@@ -69,7 +69,7 @@ in:
   %r = getelementptr inbounds i8, ptr %data, i64 %off
   ret ptr %r
 }
-define internal void @velo_vec_push_inl(ptr %v, ptr %elem) alwaysinline {
+define internal void @velo_vec_push_inl(ptr %v, ptr %elem, i64 %esz) alwaysinline {
   %lp = getelementptr inbounds i8, ptr %v, i64 8
   %len = load i64, ptr %lp
   %cp = getelementptr inbounds i8, ptr %v, i64 16
@@ -78,8 +78,6 @@ define internal void @velo_vec_push_inl(ptr %v, ptr %elem) alwaysinline {
   br i1 %room, label %fast, label %slow, !prof !{!"branch_weights", i32 1000, i32 1}
 fast:
   %data = load ptr, ptr %v
-  %ep = getelementptr inbounds i8, ptr %v, i64 24
-  %esz = load i64, ptr %ep
   %off = mul i64 %len, %esz
   %dst = getelementptr inbounds i8, ptr %data, i64 %off
   call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %elem, i64 %esz, i1 false)
@@ -606,6 +604,22 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
     writeln!(out, "declare ptr @velo_abi_v0_2_vec_elem_ptr(ptr, i64)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_2_vec_pop_ptr(ptr)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_alloc(i64, i64)").unwrap();
+    out.push_str(crate::llvm_region::DECLARATIONS);
+    out.push_str(crate::llvm_region::BATCH_DECLARATIONS);
+    out.push_str(
+        "declare i32 @velo_abi_v0_10_str_adopt(ptr, ptr)
+declare i32 @velo_abi_v0_10_bytes_append(ptr, ptr, i64)
+declare ptr @velo_abi_v0_10_bytes_zero(i64)
+declare i32 @velo_abi_v0_10_bytes_clear(ptr)
+declare i64 @velo_abi_v0_10_bytes_find(ptr, i64, i8 zeroext, i64)
+declare i32 @velo_abi_v0_10_fs_open_read(ptr, i64, ptr)
+declare i32 @velo_abi_v0_10_fs_open_write(ptr, i64, i32, ptr)
+declare i32 @velo_abi_v0_10_fs_read(i64, ptr, i64, ptr)
+declare i32 @velo_abi_v0_10_fs_write(i64, ptr, i64)
+declare i32 @velo_abi_v0_10_fs_close(i64)
+declare i32 @velo_abi_v0_10_io_write(ptr, i64)
+",
+    );
     writeln!(out, "declare ptr @velo_abi_v0_3_vec_data_ptr(ptr)").unwrap();
     writeln!(out, "declare void @velo_abi_v0_3_slice_check_bounds(i64, i64, i64)").unwrap();
     writeln!(out, "declare ptr @velo_abi_v0_3_slice_elem_ptr(ptr, i64, i64, i64)").unwrap();
@@ -720,11 +734,17 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         })
         .collect();
 
+    // The region has no locks: a host thread could call an exported function (VELO-SPEC-048).
+    let uses_region = module.entry.is_some()
+        && module.functions.iter().all(|f| f.extern_abi.is_none());
+    let mut regions = NativeRegions::new(module, uses_region);
     let mut dec_specs: BTreeSet<(u8, u8, u8, u8)> = BTreeSet::new();
     for func in &module.functions {
-        emit_function(module, func, &fn_names, &mut dec_specs, &mut out);
+        emit_function(module, func, &fn_names, &mut regions, &mut dec_specs, &mut out);
         writeln!(out).unwrap();
     }
+    regions.emit_batches(&fn_names, &mut out);
+    regions.emit_helpers(&mut out);
     emit_dec_specializations(&dec_specs, &mut out);
 
     // Emit native C `main() -> i32` wrapper ONLY when the VELO module defines `fn main()`
@@ -735,6 +755,9 @@ pub fn emit_llvm_ir(module: &IrModule) -> String {
         let entry_fn = &module.functions[entry_id.0 as usize];
         let ret_ty = llvm_type(&entry_fn.return_type);
         let sym = &fn_names[&entry_id];
+        if uses_region {
+            writeln!(out, "  call void @velo_abi_v0_10_region_init()").unwrap();
+        }
         match &entry_fn.return_type {
             IrType::Result(_, _) => {
                 writeln!(out, "  %res = call {ret_ty} {sym}()").unwrap();
@@ -1064,7 +1087,7 @@ fn is_dec_like_type(ty: &IrType) -> bool {
     }
 }
 
-fn llvm_type(ty: &IrType) -> String {
+pub(crate) fn llvm_type(ty: &IrType) -> String {
     match ty {
         IrType::Unit
         | IrType::Bool
@@ -1127,7 +1150,7 @@ fn llvm_align_up(off: usize, align: usize) -> usize {
 }
 
 /// Conservative exact 64-bit ABI `(size, align)` of an LLVM IR type for enum payload sizing.
-fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
+pub(crate) fn llvm_type_size_align(module: &IrModule, ty: &IrType) -> (usize, usize) {
     match ty {
         IrType::I8 | IrType::U8 => (1, 1),
         IrType::I16 | IrType::U16 => (2, 2),
@@ -1234,10 +1257,139 @@ fn llvm_enum_payload_words(module: &IrModule, eid: velo_ir::EnumId) -> usize {
     max_payload_bytes.div_ceil(8)
 }
 
+/// Moves the stack slots of temporaries to the start of the function. In a loop, each iteration
+/// would take more stack.
+fn hoist_allocas(out: &mut String, entry_end: usize) {
+    let is_slot = |l: &&str| l.starts_with("  %t") && l.contains(" = alloca ");
+    if !out[entry_end..].lines().any(|l| is_slot(&l)) {
+        return;
+    }
+    let body = out.split_off(entry_end);
+    for keep in [true, false] {
+        for l in body.lines().filter(|l| is_slot(l) == keep) {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+}
+
+/// Calls the runtime function of `op`: each argument as in C, then where to leave the result. It
+/// returns the status.
+fn emit_sys(
+    op: SysOp,
+    args: &[ValueId],
+    ty: &IrType,
+    dst: u32,
+    val_types: &HashMap<ValueId, IrType>,
+    out: &mut String,
+    next_tmp: &mut impl FnMut() -> u32,
+) {
+    let dst_ty = llvm_type(ty);
+    let name = match op {
+        // Both are a pointer and a length.
+        SysOp::StrBytes => {
+            let t = next_tmp();
+            writeln!(out, "  %t{t} = load {dst_ty}, ptr %val_{}", args[0].0).unwrap();
+            writeln!(out, "  store {dst_ty} %t{t}, ptr %val_{dst}").unwrap();
+            return;
+        }
+        SysOp::StrAdopt => "str_adopt",
+        SysOp::BytesAppend => "bytes_append",
+        SysOp::BytesZero => "bytes_zero",
+        SysOp::BytesClear => "bytes_clear",
+        SysOp::BytesFind => "bytes_find",
+        SysOp::FsOpenRead => "fs_open_read",
+        SysOp::FsOpenWrite => "fs_open_write",
+        SysOp::FsRead => "fs_read",
+        SysOp::FsWrite => "fs_write",
+        SysOp::FsClose => "fs_close",
+        SysOp::IoWrite => "io_write",
+    };
+    let mut passed = vec![];
+    for a in args {
+        let (v, t) = (next_tmp(), llvm_type(&val_types[a]));
+        writeln!(out, "  %t{v} = load {t}, ptr %val_{}", a.0).unwrap();
+        if matches!(val_types[a], IrType::String | IrType::Slice(_) | IrType::MutSlice(_)) {
+            let [p, n] = [(); 2].map(|()| next_tmp());
+            writeln!(out, "  %t{p} = extractvalue {t} %t{v}, 0").unwrap();
+            writeln!(out, "  %t{n} = extractvalue {t} %t{v}, 1").unwrap();
+            passed.push(format!("ptr %t{p}, i64 %t{n}"));
+        } else {
+            let ext = if val_types[a] == IrType::U8 { " zeroext" } else { "" };
+            passed.push(format!("{t}{ext} %t{v}"));
+        }
+    }
+    let payload = match ty {
+        IrType::Result(ok, _) if **ok != IrType::Unit => Some((next_tmp(), llvm_type(ok))),
+        _ => None,
+    };
+    if let Some((slot, t)) = &payload {
+        writeln!(out, "  %t{slot} = alloca {t}\n  store {t} zeroinitializer, ptr %t{slot}").unwrap();
+        passed.push(format!("ptr %t{slot}"));
+    }
+    let st = next_tmp();
+    let passed = passed.join(", ");
+    if !matches!(ty, IrType::Result(..) | IrType::Unit) {
+        writeln!(out, "  %t{st} = call {dst_ty} @velo_abi_v0_10_{name}({passed})").unwrap();
+        writeln!(out, "  store {dst_ty} %t{st}, ptr %val_{dst}").unwrap();
+        return;
+    }
+    writeln!(out, "  %t{st} = call i32 @velo_abi_v0_10_{name}({passed})").unwrap();
+    if *ty == IrType::Unit {
+        writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+        return;
+    }
+    let [failed, tag, r1, mut r] = [(); 4].map(|()| next_tmp());
+    writeln!(
+        out,
+        "  %t{failed} = icmp ne i32 %t{st}, 0
+  %t{tag} = zext i1 %t{failed} to i32
+  %t{r1} = insertvalue {dst_ty} zeroinitializer, i32 %t{tag}, 0
+  %t{r} = insertvalue {dst_ty} %t{r1}, i32 %t{st}, 1"
+    )
+    .unwrap();
+    if let Some((slot, t)) = payload {
+        let [v, full] = [(); 2].map(|()| next_tmp());
+        writeln!(out, "  %t{v} = load {t}, ptr %t{slot}").unwrap();
+        writeln!(out, "  %t{full} = insertvalue {dst_ty} %t{r}, {t} %t{v}, 2").unwrap();
+        r = full;
+    }
+    writeln!(out, "  store {dst_ty} %t{r}, ptr %val_{dst}").unwrap();
+}
+
+/// Size of the elements of a `Vec`, given by value or by reference.
+fn vec_elem_size(module: &IrModule, ty: &IrType) -> usize {
+    match ty {
+        IrType::Ref { inner, .. } => vec_elem_size(module, inner),
+        IrType::Vec(elem) => llvm_type_size_align(module, elem).0,
+        other => unreachable!("not a Vec: {other:?}"),
+    }
+}
+
+/// Stores a reference to the element at `%t{ep}`: aggregates are referenced by address, any other
+/// value (a `Vec` is a handle) by itself.
+fn store_element_ref(
+    out: &mut String,
+    ref_ty: &IrType,
+    dst: u32,
+    ep: u32,
+    next_tmp: &mut impl FnMut() -> u32,
+    dst_ty: &str,
+) {
+    if matches!(ref_ty, IrType::Ref { inner, .. } if inner.is_aggregate()) {
+        writeln!(out, "  store ptr %t{ep}, ptr %val_{dst}").unwrap();
+    } else {
+        let v = next_tmp();
+        writeln!(out, "  %t{v} = load {dst_ty}, ptr %t{ep}").unwrap();
+        writeln!(out, "  store {dst_ty} %t{v}, ptr %val_{dst}").unwrap();
+    }
+}
+
 fn emit_function(
     module: &IrModule,
     func: &IrFunction,
     fn_names: &HashMap<FuncId, String>,
+    regions: &mut NativeRegions<'_>,
     dec_specs: &mut BTreeSet<(u8, u8, u8, u8)>,
     out: &mut String,
 ) {
@@ -1293,15 +1445,18 @@ fn emit_function(
     }
 
     if let Some(pl) = &plan {
-        for v in &pl.vals {
+        // In order, so that the same program always compiles to the same code.
+        for v in pl.vals.iter().collect::<BTreeSet<_>>() {
             writeln!(out, "  %uv_{} = alloca i128", v).unwrap();
         }
-        for l in pl.locals.keys() {
+        for l in pl.locals.keys().collect::<BTreeSet<_>>() {
             writeln!(out, "  %ul_{} = alloca i128", l).unwrap();
         }
         writeln!(out, "  %deopt_at = alloca i32").unwrap();
     }
 
+    let entry_end = out.len();
+    regions.emit_slots(func, out);
     writeln!(out, "  br label %bb0").unwrap();
 
     let mut tmp_counter: u32 = 0;
@@ -1318,6 +1473,7 @@ fn emit_function(
     for &spec in passes {
     let pfx = if plan.is_some() && !spec { "gbb" } else { "bb" };
     for bb in &func.blocks {
+        let mut next_call = None;
         writeln!(out, "{pfx}{}:", bb.id.0).unwrap();
         for inst in &bb.instructions {
             let dst = inst.result.0;
@@ -2320,7 +2476,7 @@ fn emit_function(
                 InstKind::CancelTokenCancel(tok) => {
                     let tp = next_tmp();
                     writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", tok.0).unwrap();
-                    writeln!(out, "  store i32 1, ptr %t{tp}").unwrap();
+                    writeln!(out, "  store atomic i32 1, ptr %t{tp} monotonic, align 4").unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::CancelTokenIsCancelled(tok) => {
@@ -2329,7 +2485,7 @@ fn emit_function(
                     let tc = next_tmp();
                     let tz = next_tmp();
                     writeln!(out, "  %t{tp} = load ptr, ptr %val_{}", tok.0).unwrap();
-                    writeln!(out, "  %t{tv} = load i32, ptr %t{tp}").unwrap();
+                    writeln!(out, "  %t{tv} = load atomic i32, ptr %t{tp} monotonic, align 4").unwrap();
                     writeln!(out, "  %t{tc} = icmp ne i32 %t{tv}, 0").unwrap();
                     writeln!(out, "  %t{tz} = zext i1 %t{tc} to i32").unwrap();
                     writeln!(out, "  store i32 %t{tz}, ptr %val_{dst}").unwrap();
@@ -2369,7 +2525,7 @@ fn emit_function(
                     for ev in elems {
                         writeln!(
                             out,
-                            "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{})",
+                            "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{}, i64 {esz})",
                             ev.0
                         )
                         .unwrap();
@@ -2384,17 +2540,19 @@ fn emit_function(
                     writeln!(out, "  store i64 %t{lv}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecPush { vec, value } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
                     let vp = next_tmp();
                     writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
                     writeln!(
                         out,
-                        "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{})",
+                        "  call void @velo_vec_push_inl(ptr %t{vp}, ptr %val_{}, i64 {esz})",
                         value.0
                     )
                     .unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecGet { vec, index } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
                     let vp = next_tmp();
                     let iv = next_tmp();
                     let ep = next_tmp();
@@ -2403,13 +2561,68 @@ fn emit_function(
                     writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv})"
+                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv}, i64 {esz})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {dst_ty}, ptr %t{ep}").unwrap();
                     writeln!(out, "  store {dst_ty} %t{ev}, ptr %val_{dst}").unwrap();
                 }
+                InstKind::VecElemRef { vec, index } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
+                    let (vp, iv, ep) = (next_tmp(), next_tmp(), next_tmp());
+                    writeln!(out, "  %t{vp} = load ptr, ptr %val_{}", vec.0).unwrap();
+                    writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv}, i64 {esz})"
+                    )
+                    .unwrap();
+                    store_element_ref(&mut *out, &inst.ty, dst, ep, &mut next_tmp, &dst_ty);
+                }
+                InstKind::SliceElemRef { slice, index } => {
+                    let IrType::Ref { inner, .. } = &inst.ty else {
+                        unreachable!("checked by the verifier")
+                    };
+                    let (esz, _) = llvm_type_size_align(module, inner);
+                    let (sv, sdata, slen) = (next_tmp(), next_tmp(), next_tmp());
+                    let (iv, ep) = (next_tmp(), next_tmp());
+                    writeln!(out, "  %t{sv} = load %VeloSlice, ptr %val_{}", slice.0).unwrap();
+                    writeln!(out, "  %t{sdata} = extractvalue %VeloSlice %t{sv}, 0").unwrap();
+                    writeln!(out, "  %t{slen} = extractvalue %VeloSlice %t{sv}, 1").unwrap();
+                    writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
+                    writeln!(
+                        out,
+                        "  %t{ep} = call ptr @velo_slice_elem_ptr_inl(ptr %t{sdata}, i64 %t{slen}, i64 {esz}, i64 %t{iv})"
+                    )
+                    .unwrap();
+                    store_element_ref(&mut *out, &inst.ty, dst, ep, &mut next_tmp, &dst_ty);
+                }
+                InstKind::VecCopy(src) => {
+                    let IrType::Vec(elem) = &inst.ty else { unreachable!("checked by the verifier") };
+                    let (esz, _) = llvm_type_size_align(module, elem);
+                    let (sp, len, vp) = (next_tmp(), next_tmp(), next_tmp());
+                    let (from, to, bytes, lp) = (next_tmp(), next_tmp(), next_tmp(), next_tmp());
+                    writeln!(out, "  %t{sp} = load ptr, ptr %val_{}", src.0).unwrap();
+                    writeln!(out, "  %t{len} = call i64 @velo_vec_len_inl(ptr %t{sp})").unwrap();
+                    writeln!(
+                        out,
+                        "  %t{vp} = call ptr @velo_abi_v0_2_vec_new(i64 {esz}, i64 %t{len})"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{from} = load ptr, ptr %t{sp}").unwrap();
+                    writeln!(out, "  %t{to} = load ptr, ptr %t{vp}").unwrap();
+                    writeln!(out, "  %t{bytes} = mul i64 %t{len}, {esz}").unwrap();
+                    writeln!(
+                        out,
+                        "  call void @llvm.memcpy.p0.p0.i64(ptr %t{to}, ptr %t{from}, i64 %t{bytes}, i1 false)"
+                    )
+                    .unwrap();
+                    writeln!(out, "  %t{lp} = getelementptr inbounds i8, ptr %t{vp}, i64 8").unwrap();
+                    writeln!(out, "  store i64 %t{len}, ptr %t{lp}").unwrap();
+                    writeln!(out, "  store ptr %t{vp}, ptr %val_{dst}").unwrap();
+                }
                 InstKind::VecSet { vec, index, value } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
                     let vty = llvm_type(&val_types[value]);
                     let vp = next_tmp();
                     let iv = next_tmp();
@@ -2419,7 +2632,7 @@ fn emit_function(
                     writeln!(out, "  %t{iv} = load i64, ptr %val_{}", index.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv})"
+                        "  %t{ep} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{iv}, i64 {esz})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{ev} = load {vty}, ptr %val_{}", value.0).unwrap();
@@ -2518,6 +2731,7 @@ fn emit_function(
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::VecSwap { vec, i, j } => {
+                    let esz = vec_elem_size(module, &val_types[vec]);
                     let elem_ty = match &val_types[vec] {
                         IrType::Vec(e) => e.as_ref().clone(),
                         IrType::Ref { inner, .. } => match inner.as_ref() {
@@ -2539,12 +2753,12 @@ fn emit_function(
                     writeln!(out, "  %t{tj} = load i64, ptr %val_{}", j.0).unwrap();
                     writeln!(
                         out,
-                        "  %t{pi} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{ti})"
+                        "  %t{pi} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{ti}, i64 {esz})"
                     )
                     .unwrap();
                     writeln!(
                         out,
-                        "  %t{pj} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{tj})"
+                        "  %t{pj} = call ptr @velo_vec_elem_ptr_inl(ptr %t{vp}, i64 %t{tj}, i64 {esz})"
                     )
                     .unwrap();
                     writeln!(out, "  %t{vi} = load {elty}, ptr %t{pi}").unwrap();
@@ -2814,7 +3028,21 @@ fn emit_function(
                         writeln!(out, "  store %VeloFn %t{t1}, ptr %val_{dst}").unwrap();
                     }
                 }
+                InstKind::BatchStart { calls, arg, len } => {
+                    regions.emit_batch_start(dst, *calls, *arg, *len, out, &mut next_tmp);
+                }
+                InstKind::BatchNext { batch, index } => {
+                    next_call = regions.has_batch(*batch).then_some((*batch, *index));
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::BatchEnd(batch) => {
+                    regions.emit_batch_end(*batch, out, &mut next_tmp);
+                    writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
                 InstKind::CallIndirect { callee, args } => {
+                    let batched = next_call.take().map(|(batch, index)| {
+                        regions.emit_batch_call(batch, index, &inst.ty, dst, out, &mut next_tmp)
+                    });
                     let cfn = next_tmp();
                     let fnp = next_tmp();
                     let envp = next_tmp();
@@ -2835,6 +3063,9 @@ fn emit_function(
                     }
                     writeln!(out, ")").unwrap();
                     writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
+                    if let Some(done) = batched {
+                        writeln!(out, "  br label %{done}\n{done}:").unwrap();
+                    }
                 }
 
                 // DynamicMoney (`%VeloDynMoney = type { %VeloStr, %VeloDec }`)
@@ -3169,6 +3400,7 @@ fn emit_function(
                         writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                     } else {
                         let tr = next_tmp();
+                        let mark = regions.emit_call_start(*callee, out, &mut next_tmp);
                         writeln!(
                             out,
                             "  %t{tr} = call {dst_ty} {}({})",
@@ -3177,6 +3409,9 @@ fn emit_function(
                         )
                         .unwrap();
                         writeln!(out, "  store {dst_ty} %t{tr}, ptr %val_{dst}").unwrap();
+                        if let Some(mark) = mark {
+                            regions.emit_call_end(&inst.ty, mark, dst, out, &mut next_tmp);
+                        }
                     }
                 }
                 InstKind::ExternCall { callee, args } => {
@@ -3243,6 +3478,9 @@ fn emit_function(
                     writeln!(out, "  %t{tl} = extractvalue %VeloStr %t{ts}, 1").unwrap();
                     writeln!(out, "  call void @velo_abi_v0_4_io_eprint_str(ptr %t{tp}, i64 %t{tl})").unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
+                }
+                InstKind::Sys { op, args } => {
+                    emit_sys(*op, args, &inst.ty, dst, &val_types, out, &mut next_tmp);
                 }
                 InstKind::FsReadBytes(path) => {
                     let ps = next_tmp();
@@ -3524,11 +3762,12 @@ fn emit_function(
                     .unwrap();
                     writeln!(out, "  store ptr %t{np}, ptr %val_{dst}").unwrap();
                 }
+                // The pointer may be a device: every access happens, and in order (VELO-SPEC-050).
                 InstKind::PtrRead(ptr) => {
                     let pv = next_tmp();
                     let v = next_tmp();
                     writeln!(out, "  %t{pv} = load ptr, ptr %val_{}", ptr.0).unwrap();
-                    writeln!(out, "  %t{v} = load {dst_ty}, ptr %t{pv}").unwrap();
+                    writeln!(out, "  %t{v} = load volatile {dst_ty}, ptr %t{pv}").unwrap();
                     writeln!(out, "  store {dst_ty} %t{v}, ptr %val_{dst}").unwrap();
                 }
                 InstKind::PtrWrite { ptr, value } => {
@@ -3537,7 +3776,7 @@ fn emit_function(
                     let v = next_tmp();
                     writeln!(out, "  %t{pv} = load ptr, ptr %val_{}", ptr.0).unwrap();
                     writeln!(out, "  %t{v} = load {vty}, ptr %val_{}", value.0).unwrap();
-                    writeln!(out, "  store {vty} %t{v}, ptr %t{pv}").unwrap();
+                    writeln!(out, "  store volatile {vty} %t{v}, ptr %t{pv}").unwrap();
                     writeln!(out, "  store i32 0, ptr %val_{dst}").unwrap();
                 }
                 InstKind::ArenaNew(cap) => {
@@ -3821,6 +4060,7 @@ fn emit_function(
                 }
             }
             Some(Terminator::Jump(target)) => {
+                regions.emit_edge(func, bb.id.0, target.0, out, &mut next_tmp);
                 writeln!(out, "  br label %{pfx}{}", target.0).unwrap();
             }
             Some(Terminator::Branch {
@@ -3849,6 +4089,7 @@ fn emit_function(
     }
 
     writeln!(out, "}}").unwrap();
+    hoist_allocas(out, entry_end);
 }
 
 /// Largest `Decimal` mantissa magnitude (`10^38 - 1`).

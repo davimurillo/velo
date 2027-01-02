@@ -207,6 +207,7 @@ fn sum_values<T: Valued, U: Valued>(a: &T, b: &U) -> Decimal {
 - **Uniform function values (`fn(P1, ...) -> R`):** Pass named functions or by-value capturing closures (`|x| ...`, `|| ...`) as arguments, store them in variables, or return them from higher-order functions. Closures move non-`Copy` captures (`E0402`), forbid capturing references/slices (`E0312`), and are pure by default (`E0501`).
 - **Bounds-checked immutable slices (`&[T]`):** Slice vectors (`v[1..4]`, `v.as_slice()`) and sub-slice (`s[0..2]`) without copying elements; out-of-bounds ranges or indices trap deterministically with `AbiStatus::IndexOutOfBounds (9)`, and NLL borrow provenance prevents mutating the backing `Vec` while a slice is live (`E0403`) or returning a dangling slice (`E0404`).
 - **Functional combinators:** Chain `.filter()`, `.map()`, and `.fold()` over both `Vec<T>` and `&[T]` with left-to-right determinism.
+- **Several cores in native code (`VELO-SPEC-049`):** `.map()` and `.filter()` share large work among the cores, with the same result. `VELO_THREADS=n` sets the maximum number of threads.
 
 ```velo
 fn make_tax_multiplier(rate: Decimal) -> fn(Decimal) -> Decimal {
@@ -244,6 +245,7 @@ assert(join(balances.keys().as_slice(), ", ") == "USD")
 
 - **Default `fail_fast` policy:** `TaskGroup::<T>::new()` cancels sibling tasks immediately on the first unrecovered error (`AbiStatus::TaskCancelled = 11`), waits for every registered cleanup hook (`spawn_with_cleanup`), and preserves all secondary sibling/cleanup errors in `TaskReport<T>`.
 - **Default-Deny effect (`E0501`):** Creating, spawning into, cancelling, or running a `TaskGroup<T>` requires `effects [concurrency.task]` (or parent `effects [concurrency]`), and `.run()` consumes ownership of the group (`E0402` on reuse). Cancellation never silently rolls back already-completed external effects.
+- **Several cores in native code (`VELO-SPEC-049`):** tasks without effects run in parallel when that saves time. The result is the same as with one thread.
 
 ```velo
 fn run_quotes() -> Result<Decimal, Error> effects [concurrency.task] {
@@ -280,6 +282,7 @@ assert(word.rotate_right(8).wrapping_to_u8() == 0xABu8)
 ## 12. Controlled Heap (`Box<T>`), Recursive ADTs, Mutable Slices `&mut [T]` & `HashSet<T>` (`VELO-SPEC-021`)
 
 - **`Box<T>` & safe recursive types:** Single-owner heap indirection (`Box::new`, `.as_ref()`, `.as_mut()`, `.set()`, `.into_inner()`, `*b` on `Copy`, Move semantics `E0402`) breaks infinite inline recursion cycles (`E0311`) cleanly for recursive `enum` ASTs and `struct` linked lists.
+- **One owner per collection (`VELO-SPEC-047`):** two variables never share a `Vec`, `HashMap`, `HashSet` or `Box`. Reading an element (`let row = table[0]`) copies nothing; to change it, do it in place (`table[0].push(5)`, `&mut table[0]`) or ask for a copy with `table[0].clone()`. Any other way of sharing it is `E0402` or `E0403`.
 - **Mutable slices `&mut [T]`:** Zero-copy bounds-checked mutable views (`v.as_mut_slice()`, `v.slice_mut(a, b)`, `ms[a..b]`, `ms[i] = val`, `ms.swap(i, j)`, `v.swap(i, j)`, `ms.as_slice()`) guarded by CFG/NLL borrow exclusivity (`E0401`/`E0402`/`E0403`/`E0404`) and deterministic `AbiStatus::IndexOutOfBounds (9)` traps.
 - **Deterministic `HashSet<T>`:** Insertion-ordered FNV-1a set over `String`, all 8 integer types, `Bool`, and canonical `Decimal` (`1.0 == 1.00`) with `.insert()`, `.contains()`, `.remove()`, `.to_vec()`, and `for` iteration (`E0313` rejects unsupported elements like `Float64`).
 
@@ -311,6 +314,7 @@ assert(!tags.insert("core"))
 
 ## 13. Real OS/WASI I/O & Cryptographic Entropy (`VELO-SPEC-022`)
 
+- **Files in parts (`VELO-SPEC-050`):** `fs::open_read(path)?` gives a reader (`read_line`, `read`, `close`); `fs::create(path)?` and `fs::append(path)?` give a writer (`write_line`, `write`, `flush`, `close`). `io::output()` groups what is printed. Call `close()` at the end, or pending data is lost.
 - **Standard modules:** `std::fs` (`read_bytes`, `read_to_string`, `write_bytes`, `write_string`, `exists`), `std::io` (`eprint`, `read_line`), `std::env` (`args`, `var`), `std::process` (`exit`), and `std::crypto` (`random_bytes`).
 - **Dual-layer Default Deny:** Every operation requires explicit compile-time `effects [...]` (`fs.read`, `fs.write`, `io.stderr`, `io.stdin`, `env.read`, `process.exit`, `crypto.random`, `clock.read` → `E0501`) AND explicit runtime capability flags in `velo run` (`--allow-fs <dir>`, `--allow-env`, `--env K=V`, `--allow-random`, `--allow-clock`, `-- <args>`), returning `AbiStatus::PermissionDenied (14)` otherwise in both WASM/WASI and LLVM Native.
 - **Dates (`std::time`):** `Date` handles leap years, month ends and due dates without any permission. `now()` and `today()` read the clock (UTC) and need `clock.read` and `--allow-clock` (`VELO-SPEC-044`, [`examples/due_dates.velo`](../examples/due_dates.velo)).

@@ -1,7 +1,13 @@
-/// VELO Standard Library — `std::fs` (`VELO-SPEC-022`, M19)
+/// VELO Standard Library — `std::fs` (`VELO-SPEC-022`, M19; `VELO-SPEC-050`)
 ///
 /// Filesystem operations under strict Default-Deny effects (`fs.read`, `fs.write`)
 /// and runtime sandbox capabilities (`--allow-fs <dir>`).
+///
+/// `read_*` and `write_*` handle a whole file at once. `open_read`, `create` and `append` work in
+/// parts, with the same little memory for a file, pipe or device of any size.
+
+/// Memory of a `Reader` or a `Writer`.
+const BLOCK: Int64 = 16384
 
 /// Reads the raw bytes of a file. Requires `effects [fs.read]`.
 pub fn read_bytes(path: String) -> Result<Bytes, Error> effects [fs.read] {
@@ -11,7 +17,7 @@ pub fn read_bytes(path: String) -> Result<Bytes, Error> effects [fs.read] {
 /// Reads a file as strict RFC 3629 UTF-8 text (`AbiStatus::InvalidUtf8 = 17` on invalid bytes).
 pub fn read_to_string(path: String) -> Result<String, Error> effects [fs.read] {
     let raw = __velo_fs_read_bytes(path)?
-    return String::from_utf8(raw)
+    return __velo_str_adopt(raw)
 }
 
 /// Creates or truncates a file and writes a byte slice to it. Requires `effects [fs.write]`.
@@ -21,11 +27,143 @@ pub fn write_bytes(path: String, data: &[UInt8]) -> Result<Unit, Error> effects 
 
 /// Creates or truncates a file and writes UTF-8 text to it. Requires `effects [fs.write]`.
 pub fn write_string(path: String, content: String) -> Result<Unit, Error> effects [fs.write] {
-    let raw = content.as_bytes()
-    return __velo_fs_write_bytes(path, raw.as_slice())
+    return __velo_fs_write_bytes(path, __velo_str_bytes(content))
 }
 
 /// Checks whether a file exists (`Ok(true)` / `Ok(false)`), or returns `Err(PermissionDenied = 14)` when denied.
 pub fn exists(path: String) -> Result<Bool, Error> effects [fs.read] {
     return __velo_fs_exists(path)
+}
+
+/// Memory for `Reader::read`: `size` bytes, all zero.
+pub fn buffer(size: Int64) -> Bytes {
+    return __velo_bytes_zero(size)
+}
+
+/// A file open for reading.
+pub struct Reader {
+    file: Int64,
+    block: Bytes,
+    start: Int64,
+    end: Int64,
+}
+
+/// Opens a file, pipe or device for reading. Requires `effects [fs.read]`.
+pub fn open_read(path: String) -> Result<Reader, Error> effects [fs.read] {
+    let file = __velo_fs_open_read(path)?
+    return Ok(Reader { file: file, block: __velo_bytes_zero(BLOCK), start: 0, end: 0 })
+}
+
+impl Reader {
+    /// Reads into `into` what is available, waiting only if there is nothing yet, and returns how
+    /// many bytes it read. 0 is the end of the file.
+    pub fn read(&mut self, into: &mut [UInt8]) -> Result<Int64, Error> effects [fs.read] {
+        if self.start < self.end {
+            let mut n = 0
+            while n < into.len() && self.start < self.end {
+                into[n] = self.block[self.start]
+                self.start = self.start + 1
+                n = n + 1
+            }
+            return Ok(n)
+        }
+        return __velo_fs_read(self.file, into)
+    }
+
+    /// Reads a line as strict UTF-8 text, without its `\n` or `\r\n`. `None` is the end of the file.
+    pub fn read_line(&mut self) -> Result<Option<String>, Error> effects [fs.read] {
+        let mut line: Bytes = Vec::new()
+        let mut started = false
+        while true {
+            if self.start == self.end {
+                self.start = 0
+                self.end = 0
+                self.end = __velo_fs_read(self.file, self.block.as_mut_slice())?
+                if self.end == 0 {
+                    if !started {
+                        return Ok(None)
+                    }
+                    return Ok(Some(__velo_str_adopt(line)?))
+                }
+            }
+            started = true
+            let all = self.block.as_slice()
+            let at = __velo_bytes_find(all[0..self.end], 10u8, self.start)
+            if at >= 0 {
+                __velo_bytes_append(&mut line, all[self.start..at])
+                self.start = at + 1
+                if line.len() > 0 && line[line.len() - 1] == 13u8 {
+                    line.pop()
+                }
+                return Ok(Some(__velo_str_adopt(line)?))
+            }
+            __velo_bytes_append(&mut line, all[self.start..self.end])
+            self.start = self.end
+        }
+        return Ok(None)
+    }
+
+    /// Closes the file. The reader can not be used afterwards.
+    pub fn close(self) -> Result<Unit, Error> {
+        return __velo_fs_close(self.file)
+    }
+}
+
+/// A file open for writing. It groups small writes: `flush` or `close` send the last ones.
+pub struct Writer {
+    file: Int64,
+    block: Bytes,
+}
+
+/// Creates or truncates a file to write it in parts. Requires `effects [fs.write]`.
+pub fn create(path: String) -> Result<Writer, Error> effects [fs.write] {
+    let file = __velo_fs_open_write(path, false)?
+    return Ok(Writer { file: file, block: Vec::new() })
+}
+
+/// Opens a file, or creates it, to write after what it has. Requires `effects [fs.write]`.
+pub fn append(path: String) -> Result<Writer, Error> effects [fs.write] {
+    let file = __velo_fs_open_write(path, true)?
+    return Ok(Writer { file: file, block: Vec::new() })
+}
+
+impl Writer {
+    pub fn write_bytes(&mut self, data: &[UInt8]) -> Result<Unit, Error> effects [fs.write] {
+        if self.block.len() + data.len() > BLOCK {
+            self.flush()?
+            if data.len() >= BLOCK {
+                return __velo_fs_write(self.file, data)
+            }
+        }
+        __velo_bytes_append(&mut self.block, data)
+        return Ok(())
+    }
+
+    pub fn write(&mut self, text: String) -> Result<Unit, Error> effects [fs.write] {
+        return self.write_bytes(__velo_str_bytes(text))
+    }
+
+    /// Writes the text and a line break.
+    pub fn write_line(&mut self, text: String) -> Result<Unit, Error> effects [fs.write] {
+        self.write_bytes(__velo_str_bytes(text))?
+        return self.write_bytes(__velo_str_bytes("\n"))
+    }
+
+    /// Sends to the file what is still in memory.
+    pub fn flush(&mut self) -> Result<Unit, Error> effects [fs.write] {
+        if self.block.len() > 0 {
+            let sent = __velo_fs_write(self.file, self.block.as_slice())
+            __velo_bytes_clear(&mut self.block)
+            return sent
+        }
+        return Ok(())
+    }
+
+    /// Flushes and closes the file, even if flushing fails. The writer can not be used afterwards.
+    pub fn close(self) -> Result<Unit, Error> effects [fs.write] {
+        let mut w = self
+        let sent = w.flush()
+        __velo_fs_close(w.file)?
+        return sent
+    }
 }

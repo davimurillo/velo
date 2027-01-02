@@ -128,6 +128,7 @@ import ir {
     IR_OP_VEC_GET,
     IR_OP_VEC_SET,
     IR_OP_VEC_AS_SLICE,
+    IR_OP_VEC_COPY,
     IR_OP_SLICE_SUB,
     IR_OP_SLICE_LEN,
     IR_OP_SLICE_GET,
@@ -3034,6 +3035,12 @@ dst: Int64,
             if op == IR_OP_VEC_SET { b.call(col.vec_set_64) } else { b.call(col.slice_set_64) }
         }
         b.i32_const(0)
+        b.local_set(dst)
+        return true
+    }
+    if op == IR_OP_VEC_COPY {
+        b.local_get(val_slots[lhs])
+        b.call(col.vec_copy)
         b.local_set(dst)
         return true
     }

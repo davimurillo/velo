@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use velo_diagnostics::{Diagnostic, DiagnosticBag};
-use velo_ir::{InstKind, IrFunction, IrModule};
+use velo_ir::{InstKind, IrFunction, IrModule, SysOp};
 use velo_span::Span;
 
 /// VELO language profiles over the same semantic & IR kernel (VELO-SPEC-008 §4).
@@ -200,6 +200,13 @@ fn primitive_effect(kind: &InstKind) -> Option<&'static str> {
         InstKind::IoReadLineBytes => Some("io.stdin"),
         InstKind::FsReadBytes(_) | InstKind::FsExists(_) => Some("fs.read"),
         InstKind::FsWriteBytes { .. } => Some("fs.write"),
+        InstKind::Sys { op, .. } => match op {
+            SysOp::FsOpenRead | SysOp::FsRead => Some("fs.read"),
+            SysOp::FsOpenWrite | SysOp::FsWrite => Some("fs.write"),
+            SysOp::IoWrite => Some("io.stdout"),
+            // Closing needs a file that was opened with permission; the rest only uses memory.
+            _ => None,
+        },
         InstKind::EnvArgs | InstKind::EnvVar(_) => Some("env.read"),
         InstKind::ProcessExit(_) => Some("process.exit"),
         InstKind::CryptoRandomBytes(_) => Some("crypto.random"),

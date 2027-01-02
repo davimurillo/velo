@@ -8,6 +8,48 @@
 
 ---
 
+## `v0.10.0` (en desarrollo)
+
+### Memoria Liberada Durante los Bucles en WASM (`VELO-SPEC-045`)
+- Un bucle largo libera lo que crearon sus vueltas anteriores y conserva solo lo que sigue en uso. Un programa de 3 millones de vueltas con `Result`, `struct` y textos pasa de `251 MB` a `9 MB`, en el mismo tiempo. Cabe en `1 MB` de memoria WASM. Los bucles que crean muchas listas grandes con `push` tardan un 9 % más, y usan `11 MB` en vez de `380 MB`.
+- No se aplica si el bucle modifica un `HashMap` que sigue en uso o guarda textos o elementos a través de un parámetro `&mut`.
+
+### Corregido: Copias que Cambiaban el Original (`VELO-SPEC-046`)
+- En WASM, modificar una `struct` o tupla obtenida de un `Result` con `unwrap()` o `?` cambiaba también el valor guardado en el `Result`. El código nativo era correcto.
+- El compilador `veloc` tenía el mismo fallo con casi cualquier copia: variables, campos, `Vec`, `HashMap`, `Option`, parámetros y closures. Ahora los tres generadores dan el mismo resultado.
+
+### Un Solo Dueño por Colección (`VELO-SPEC-047`)
+- **Cambio de comportamiento:** algunos programas dejan de compilar. `let mut fila = tabla[0]` seguido de `tabla` daba dos variables que compartían el mismo `Vec`: cambiar una cambiaba la otra. Ahora es un error (`E0402` o `E0403`) que sugiere qué escribir. Leer (`let fila = tabla[0]`) sigue sin copiar nada.
+- Nuevo `.clone()` para obtener una copia independiente de cualquier valor: `Vec`, `HashMap`, `HashSet`, `Box`, `Option`, `Result`, `struct`, `enum` y tuplas.
+- Los elementos se pueden cambiar en su sitio: `tabla[0].push(5)`, `pedidos[i].lineas.push(x)` y `&mut tabla[0]`.
+- La regla se comprueba al compilar. No añade trabajo al ejecutar el programa.
+
+### Memoria Liberada en Nativo (`VELO-SPEC-048`)
+- Los programas nativos liberan memoria al terminar cada función y durante los bucles largos, como WASM. 200.000 copias de una lista pasan de `4 GB` a `2 MB` y van 10 veces más rápido; 3 millones de textos pasan de `98 MB` a `2 MB`, un 40 % más rápido. `veloc` nativo se compila a sí mismo con `222 MB` en vez de `1.486 MB`, un 20 % más rápido.
+- No se aplica a los bucles que modifican un `HashMap` que sigue en uso, a los closures ni al código externo, ni a los programas que exportan funciones a C.
+
+### Varios Hilos en Nativo (`VELO-SPEC-049`)
+- Los programas nativos reparten entre los núcleos las llamadas de `.map`, `.filter` y `TaskGroup` cuando eso ahorra tiempo, sin cambiar el programa. Con 12 núcleos, un `.map` con cálculos y textos pasa de `669 ms` a `72 ms`, y un grupo de 40 tareas de `406 ms` a `58 ms`.
+- El resultado es siempre el de un solo hilo: mismo orden, mismos errores y mismas cancelaciones. Las funciones con efectos, o que modifican lo que capturaron, van en un solo hilo.
+- El trabajo pequeño no se reparte, y un programa que nunca reparte no va más lento. `VELO_THREADS=n` fija el máximo; `VELO_THREADS=1` lo desactiva.
+- WASM sigue usando un hilo.
+
+### Archivos, Textos y Dispositivos sin Copias de Más (`VELO-SPEC-050`)
+- Los programas existentes hacen menos trabajo. En nativo, con un archivo de `73 MB`, `read_to_string` pasa de `44 ms` y `293 MB` a `21 ms` y `74 MB`, y separarlo en 3 millones de líneas, de `309 ms` a `64 ms`. En WASM, de `170 ms` a `61 ms` y de `340 ms` a `121 ms`.
+- Nuevo en `std::fs`: `open_read`, `create` y `append` trabajan por partes, así que un archivo de cualquier tamaño necesita poca memoria. Leer esos 3 millones de líneas una a una usa `2 MB`. También sirven para dispositivos y tuberías, que entregan los datos según llegan.
+- Nuevo `std::io::output()`, que agrupa escrituras pequeñas. Escribir un millón de líneas en un archivo pasa de `1.576 ms` con `print` a `27 ms`. Lo pendiente se pierde si el programa termina sin `flush` ni `close`; `print` sigue escribiendo cada línea al momento.
+- `veloc` todavía no tiene las funciones nuevas.
+
+### Listas más Rápidas en Nativo
+- Leer y cambiar elementos de una lista necesita menos instrucciones. `veloc` nativo se compila a sí mismo un 15 % más rápido. Un bucle que solo hace `push` en una lista de listas tarda un 4 % más.
+
+### Corregido
+- En nativo, las lecturas y escrituras repetidas con un puntero podían desaparecer. Ahora ocurren todas y en orden, como necesitan los dispositivos.
+- En nativo, un bucle con millones de `String::from_utf8` o de operaciones con archivos agotaba la pila y fallaba.
+- `let mut r = &x` permitía cambiar `x` aunque fuera inmutable. Ahora es `E0401`.
+- Los programas con `Decimal` se compilaban cada vez a un archivo distinto, aunque equivalente. Ahora el mismo programa da siempre el mismo archivo.
+- El compilador no terminaba nunca si una variable se movía en varios sitios dentro de bucles anidados.
+
 ## `v0.9.0`
 
 ### `Decimal` Desempaquetado en WASM (`VELO-SPEC-041`)

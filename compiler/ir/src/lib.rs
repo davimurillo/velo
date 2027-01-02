@@ -465,6 +465,31 @@ impl IrModule {
         id
     }
 
+    /// Whether two copies of a `ty` value would share memory that can change: a `Vec`, `HashMap`,
+    /// `HashSet` or `Box` is a handle (VELO-SPEC-047).
+    pub fn holds_collection(&self, ty: &IrType) -> bool {
+        fn go(m: &IrModule, ty: &IrType, seen: &mut Vec<IrType>) -> bool {
+            match ty {
+                IrType::Vec(_) | IrType::HashMap(..) | IrType::Box(_) => true,
+                IrType::Option(t) => go(m, t, seen),
+                IrType::Result(a, b) => go(m, a, seen) || go(m, b, seen),
+                IrType::Tuple(ts) => ts.iter().any(|t| go(m, t, seen)),
+                IrType::Struct(_) | IrType::Enum(_) if seen.contains(ty) => false,
+                IrType::Struct(id) => {
+                    seen.push(ty.clone());
+                    m.structs[id.0 as usize].fields.iter().any(|(_, t)| go(m, t, seen))
+                }
+                IrType::Enum(id) => {
+                    seen.push(ty.clone());
+                    let variants = &m.enums[id.0 as usize].variants;
+                    variants.iter().flat_map(|v| &v.fields).any(|t| go(m, t, seen))
+                }
+                _ => false,
+            }
+        }
+        go(self, ty, &mut Vec::new())
+    }
+
     /// Structural Copy predicate over `IrModule` structs, enums, options, and tuples (VELO-SPEC-010/011).
     pub fn is_type_copy(&self, ty: &IrType) -> bool {
         match ty {
@@ -576,6 +601,61 @@ pub struct Instruction {
     pub ty: IrType,
     pub kind: InstKind,
     pub span: Span,
+}
+
+/// Internal functions of the standard library behind `InstKind::Sys`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SysOp {
+    /// The bytes of a `String`, without copying them.
+    StrBytes,
+    /// `String::from_utf8` of bytes that nothing else uses, without copying them.
+    StrAdopt,
+    BytesAppend,
+    /// A new `Vec<UInt8>` of that many zeros.
+    BytesZero,
+    BytesClear,
+    /// Position of a byte from another position on, or -1.
+    BytesFind,
+    FsOpenRead,
+    FsOpenWrite,
+    FsRead,
+    FsWrite,
+    FsClose,
+    IoWrite,
+}
+
+impl SysOp {
+    pub const ALL: [(SysOp, &'static str); 12] = [
+        (SysOp::StrBytes, "__velo_str_bytes"),
+        (SysOp::StrAdopt, "__velo_str_adopt"),
+        (SysOp::BytesAppend, "__velo_bytes_append"),
+        (SysOp::BytesZero, "__velo_bytes_zero"),
+        (SysOp::BytesClear, "__velo_bytes_clear"),
+        (SysOp::BytesFind, "__velo_bytes_find"),
+        (SysOp::FsOpenRead, "__velo_fs_open_read"),
+        (SysOp::FsOpenWrite, "__velo_fs_open_write"),
+        (SysOp::FsRead, "__velo_fs_read"),
+        (SysOp::FsWrite, "__velo_fs_write"),
+        (SysOp::FsClose, "__velo_fs_close"),
+        (SysOp::IoWrite, "__velo_io_write"),
+    ];
+
+    pub fn from_name(name: &str) -> Option<SysOp> {
+        Self::ALL.iter().find(|(_, n)| *n == name).map(|(op, _)| *op)
+    }
+
+    /// Only works with memory, so it can run on any thread and needs no permission.
+    pub fn is_pure(self) -> bool {
+        !matches!(
+            self,
+            SysOp::FsOpenRead
+                | SysOp::FsOpenWrite
+                | SysOp::FsRead
+                | SysOp::FsWrite
+                | SysOp::FsClose
+                | SysOp::IoWrite
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -716,6 +796,17 @@ pub enum InstKind {
         index: ValueId,
         value: ValueId,
     },
+    /// Reference to an element in place, without copying it (VELO-SPEC-047).
+    VecElemRef {
+        vec: ValueId,
+        index: ValueId,
+    },
+    SliceElemRef {
+        slice: ValueId,
+        index: ValueId,
+    },
+    /// New `Vec` with the same element bytes; collections inside elements stay shared.
+    VecCopy(ValueId),
     VecSwap {
         vec: ValueId,
         i: ValueId,
@@ -806,6 +897,23 @@ pub enum InstKind {
         args: Vec<ValueId>,
     },
 
+    // Independent calls that native code may make ahead of time on other threads, while the
+    // program still collects their results in order (`VELO-SPEC-049`). WASM ignores them.
+    /// Announces `len` calls: one function with each element of a collection, or each function
+    /// of a `Vec` with the same argument. The result identifies the batch.
+    BatchStart {
+        calls: ValueId,
+        arg: ValueId,
+        len: ValueId,
+    },
+    /// The next `CallIndirect` of the block is call `index` of the batch.
+    BatchNext {
+        batch: ValueId,
+        index: ValueId,
+    },
+    /// No more results will be asked for.
+    BatchEnd(ValueId),
+
     MakeDynamicMoney {
         currency: ValueId,
         amount: ValueId,
@@ -872,6 +980,11 @@ pub enum InstKind {
         data: ValueId,
     },
     FsExists(ValueId),
+    /// Operations that work with files and text in parts (`VELO-SPEC-050`).
+    Sys {
+        op: SysOp,
+        args: Vec<ValueId>,
+    },
     IoEprintStr(ValueId),
     IoReadLineBytes,
     EnvArgs,
@@ -971,6 +1084,7 @@ impl InstKind {
             | Self::DecParse(a)
             | Self::Int64Parse(a)
             | Self::VecLen(a)
+            | Self::VecCopy(a)
             | Self::VecPop(a)
             | Self::BoxNew(a)
             | Self::BoxGet(a)
@@ -1060,7 +1174,7 @@ impl InstKind {
             Self::StrByteAt { str_val, index } => { f(*str_val); f(*index); }
             Self::VecNew(vs) => vs.iter().for_each(|v| f(*v)),
             Self::VecPush { vec, value } => { f(*vec); f(*value); }
-            Self::VecGet { vec, index } => { f(*vec); f(*index); }
+            Self::VecGet { vec, index } | Self::VecElemRef { vec, index } => { f(*vec); f(*index); }
             Self::VecSet { vec, index, value } => { f(*vec); f(*index); f(*value); }
             Self::VecSwap { vec, i, j } => { f(*vec); f(*i); f(*j); }
             Self::BoxSet { boxed, value } => { f(*boxed); f(*value); }
@@ -1070,13 +1184,17 @@ impl InstKind {
             Self::MapRemove { map, key } => { f(*map); f(*key); }
             Self::SliceFromVec { vec, start, end } => { f(*vec); f(*start); f(*end); }
             Self::SliceSub { slice, start, end } => { f(*slice); f(*start); f(*end); }
-            Self::SliceGet { slice, index } => { f(*slice); f(*index); }
+            Self::SliceGet { slice, index } | Self::SliceElemRef { slice, index } => { f(*slice); f(*index); }
             Self::SliceSet { slice, index, value } => { f(*slice); f(*index); f(*value); }
             Self::SliceSwap { slice, i, j } => { f(*slice); f(*i); f(*j); }
             Self::ClosureEnvNew { fields, .. } => { fields.iter().for_each(|v| f(*v)); }
             Self::ClosureEnvGet { env, .. } => { f(*env); }
             Self::MakeClosure { env, .. } => { env.iter().for_each(|v| f(*v)); }
             Self::CallIndirect { callee, args } => { f(*callee); args.iter().for_each(|v| f(*v)); }
+            Self::BatchStart { calls, arg, len } => { f(*calls); f(*arg); f(*len); }
+            Self::BatchNext { batch, index } => { f(*batch); f(*index); }
+            Self::BatchEnd(batch) => { f(*batch); }
+            Self::Sys { args, .. } => { args.iter().for_each(|v| f(*v)); }
             Self::MakeDynamicMoney { currency, amount } => { f(*currency); f(*amount); }
             Self::EnumNew { fields, .. } => { fields.iter().for_each(|v| f(*v)); }
             Self::EnumField { base, .. } => { f(*base); }
@@ -1453,7 +1571,62 @@ pub fn lower_program(
         }
     }
 
+    for f in &mut module.functions {
+        adopt_fresh_bytes(f);
+    }
     module
+}
+
+/// `String::from_utf8` copies the bytes unless nothing else can reach them: a value just created, or
+/// a variable that only received such values, and that is not used again because it was moved
+/// (VELO-SPEC-050).
+fn adopt_fresh_bytes(f: &mut IrFunction) {
+    let insts = || f.blocks.iter().flat_map(|bb| &bb.instructions);
+    if !insts().any(|i| matches!(i.kind, InstKind::StrFromUtf8(_))) {
+        return;
+    }
+    let defs: HashMap<ValueId, &InstKind> = insts().map(|i| (i.result, &i.kind)).collect();
+    let created = |mut v: ValueId| {
+        // `f()?` and `f().unwrap()` hold the only copy of what `f` created.
+        while let Some(InstKind::ResultUnwrap(x) | InstKind::OptionUnwrap(x)) = defs.get(&v) {
+            v = *x;
+        }
+        matches!(
+            defs.get(&v),
+            Some(
+                InstKind::Call { .. }
+                    | InstKind::VecNew(_)
+                    | InstKind::VecCopy(_)
+                    | InstKind::StrAsBytes(_)
+                    | InstKind::FsReadBytes(_)
+                    | InstKind::IoReadLineBytes
+                    | InstKind::CryptoRandomBytes(_)
+            )
+        )
+    };
+    let adopted: HashSet<ValueId> = insts()
+        .filter(|i| match i.kind {
+            InstKind::StrFromUtf8(v) => match defs.get(&v) {
+                Some(InstKind::LocalGet(l)) => {
+                    let mut sets = insts().filter_map(|i| match i.kind {
+                        InstKind::LocalSet(to, v) if to == *l => Some(v),
+                        _ => None,
+                    });
+                    f.locals[l.0 as usize].ty == IrType::Vec(Box::new(IrType::U8)) && sets.all(created)
+                }
+                _ => created(v),
+            },
+            _ => false,
+        })
+        .map(|i| i.result)
+        .collect();
+    for i in f.blocks.iter_mut().flat_map(|bb| &mut bb.instructions) {
+        if let InstKind::StrFromUtf8(v) = i.kind
+            && adopted.contains(&i.result)
+        {
+            i.kind = InstKind::Sys { op: SysOp::StrAdopt, args: vec![v] };
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2138,6 +2311,9 @@ impl<'a> FnLowerer<'a> {
                                 expr.span,
                             );
                         }
+                        if let Some(r) = self.lower_element_ref(operand, mutable) {
+                            return r;
+                        }
                         self.lower_expr(operand)
                     }
                     ast::UnaryOp::Neg => {
@@ -2401,6 +2577,9 @@ impl<'a> FnLowerer<'a> {
                                     }
                                     _ => self.emit(IrType::Unit, InstKind::ConstUnit, expr.span),
                                 };
+                            }
+                            _ if let Some(op) = SysOp::from_name(name) => {
+                                return self.emit(ir_ty, InstKind::Sys { op, args: arg_vals }, expr.span);
                             }
                             "__velo_fs_read_bytes" => {
                                 return self.emit(
@@ -2767,6 +2946,8 @@ impl<'a> FnLowerer<'a> {
                                         receiver.span,
                                     )
                                 }
+                            } else if let Some(r) = self.lower_element_ref(receiver, mutable) {
+                                r
                             } else if recv_is_ref {
                                 // Receiver already evaluates to `&T` or `&mut T` (e.g., `box_val.as_mut().inc()`).
                                 let v = self.lower_expr(receiver);
@@ -2838,6 +3019,9 @@ impl<'a> FnLowerer<'a> {
                     Some(Type::Ref { inner, .. }) => Some(inner.as_ref().clone()),
                     other => other.clone(),
                 };
+                if method.name == "clone" {
+                    return self.lower_clone_call(receiver, expr.span);
+                }
                 if method.name == "to_string"
                     && matches!(deref_velo_ty, Some(Type::Int(_) | Type::Bool | Type::Decimal))
                 {
@@ -4626,6 +4810,268 @@ impl<'a> FnLowerer<'a> {
         )
     }
 
+    /// `x.clone()`: a value that shares no changeable memory with `x` (VELO-SPEC-047).
+    fn lower_clone_call(&mut self, receiver: &ast::Expr, span: Span) -> ValueId {
+        let ty = match self.expr_ir_type(receiver.id) {
+            IrType::Ref { inner, .. } => *inner,
+            other => other,
+        };
+        let by_ref = matches!(self.expr_ir_type(receiver.id), IrType::Ref { .. });
+        let mut v = self.lower_borrowed_base(receiver);
+        if !by_ref && self.resolve_place_expr(receiver).is_none() {
+            v = self.borrow_temporary(v, &ty, span);
+        }
+        self.clone_from_ref(v, &ty, span)
+    }
+
+    fn borrow_temporary(&mut self, v: ValueId, ty: &IrType, span: Span) -> ValueId {
+        let tmp = self.alloc_local("__clone_src".to_string(), ty.clone(), false, false, span);
+        self.emit(IrType::Unit, InstKind::LocalSet(tmp, v), span);
+        let ref_ty = IrType::Ref { mutable: false, inner: Box::new(ty.clone()) };
+        self.emit(ref_ty, InstKind::Borrow { local: tmp, mutable: false }, span)
+    }
+
+    fn clone_from_ref(&mut self, v: ValueId, ty: &IrType, span: Span) -> ValueId {
+        if !self.module.holds_collection(ty) {
+            return self.emit(ty.clone(), InstKind::Deref(v), span);
+        }
+        let callee = self.clone_function(ty, span);
+        self.emit(ty.clone(), InstKind::Call { callee, args: vec![v] }, span)
+    }
+
+    fn clone_value(&mut self, v: ValueId, ty: &IrType, span: Span) -> ValueId {
+        if !self.module.holds_collection(ty) {
+            return v;
+        }
+        let r = self.borrow_temporary(v, ty, span);
+        self.clone_from_ref(r, ty, span)
+    }
+
+    /// The function `&T -> T` that clones a `T`, created on first use. It is registered before its
+    /// body is built, so recursive types work.
+    fn clone_function(&mut self, ty: &IrType, span: Span) -> FuncId {
+        let ref_ty = IrType::Ref { mutable: false, inner: Box::new(ty.clone()) };
+        let params = vec![("x".to_string(), ref_ty.clone())];
+        if let Some(f) = self.module.functions.iter().find(|f| {
+            f.name.starts_with("__clone_") && f.return_type == *ty && f.params == params
+        }) {
+            return f.id;
+        }
+        let id = FuncId(self.module.functions.len() as u32);
+        self.module.functions.push(IrFunction {
+            id,
+            is_pub: false,
+            extern_abi: None,
+            link_name: None,
+            name: format!("__clone_{}", id.0),
+            params,
+            return_type: ty.clone(),
+            effects: Vec::new(),
+            locals: Vec::new(),
+            blocks: Vec::new(),
+        });
+        let mut inner = FnLowerer {
+            module: self.module,
+            resolution: self.resolution,
+            checked: self.checked,
+            struct_ids: self.struct_ids,
+            enum_ids: self.enum_ids,
+            fn_ids: self.fn_ids,
+            extern_fn_ids: self.extern_fn_ids,
+            const_exprs: self.const_exprs,
+            fn_thunks: self.fn_thunks,
+            fn_return_ty: ty.clone(),
+            locals: Vec::new(),
+            sym_to_local: HashMap::new(),
+            blocks: Vec::new(),
+            current_bb: BlockId(0),
+            next_val: 0,
+            loop_stack: Vec::new(),
+        };
+        inner.new_block();
+        let src = inner.emit(ref_ty, InstKind::ParamGet(0), span);
+        let out = inner.clone_body(src, ty, span);
+        inner.terminate(Terminator::Return(out));
+        let (locals, blocks) = (inner.locals, inner.blocks);
+        let f = &mut self.module.functions[id.0 as usize];
+        f.locals = locals;
+        f.blocks = blocks;
+        id
+    }
+
+    fn clone_body(&mut self, src: ValueId, ty: &IrType, span: Span) -> ValueId {
+        match ty {
+            IrType::Vec(elem) => {
+                let out = self.emit(ty.clone(), InstKind::VecCopy(src), span);
+                if self.module.holds_collection(elem) {
+                    let len = self.emit(IrType::I64, InstKind::VecLen(src), span);
+                    self.clone_loop(len, span, |s, i| {
+                        let get = InstKind::VecGet { vec: src, index: i };
+                        let e = s.emit(elem.as_ref().clone(), get, span);
+                        let value = s.clone_value(e, elem, span);
+                        let set = InstKind::VecSet { vec: out, index: i, value };
+                        s.emit(IrType::Unit, set, span);
+                    });
+                }
+                out
+            }
+            IrType::HashMap(key, value) => {
+                let out = self.emit(ty.clone(), InstKind::MapNew, span);
+                let keys_ty = IrType::Vec(key.clone());
+                let keys = self.emit(keys_ty, InstKind::MapKeys(src), span);
+                let len = self.emit(IrType::I64, InstKind::VecLen(keys), span);
+                self.clone_loop(len, span, |s, i| {
+                    let get = InstKind::VecGet { vec: keys, index: i };
+                    let k = s.emit(key.as_ref().clone(), get, span);
+                    let found = s.emit(
+                        IrType::Option(value.clone()),
+                        InstKind::MapGet { map: src, key: k },
+                        span,
+                    );
+                    let v = s.emit(value.as_ref().clone(), InstKind::OptionUnwrap(found), span);
+                    let value = s.clone_value(v, value, span);
+                    let insert = InstKind::MapInsert { map: out, key: k, value };
+                    s.emit(IrType::Unit, insert, span);
+                });
+                out
+            }
+            IrType::Box(inner) => {
+                let v = self.emit(inner.as_ref().clone(), InstKind::BoxGet(src), span);
+                let v = self.clone_value(v, inner, span);
+                self.emit(ty.clone(), InstKind::BoxNew(v), span)
+            }
+            IrType::Struct(_) | IrType::Tuple(_) => {
+                let tys: Vec<IrType> = match ty {
+                    IrType::Struct(id) => {
+                        let def = &self.module.structs[id.0 as usize];
+                        def.fields.iter().map(|(_, t)| t.clone()).collect()
+                    }
+                    IrType::Tuple(ts) => ts.clone(),
+                    _ => unreachable!("struct or tuple"),
+                };
+                let mut fields = Vec::with_capacity(tys.len());
+                for (k, t) in tys.iter().enumerate() {
+                    let get = InstKind::FieldGet { base: src, field_index: k as u32 };
+                    let v = self.emit(t.clone(), get, span);
+                    fields.push(self.clone_value(v, t, span));
+                }
+                let kind = match ty {
+                    IrType::Struct(id) => InstKind::StructNew { struct_id: *id, fields },
+                    _ => InstKind::TupleNew(fields),
+                };
+                self.emit(ty.clone(), kind, span)
+            }
+            IrType::Option(inner) => {
+                let v = self.emit(ty.clone(), InstKind::Deref(src), span);
+                let some = self.emit(IrType::Bool, InstKind::OptionIsSome(v), span);
+                self.clone_cases(
+                    ty,
+                    vec![some],
+                    span,
+                    |s, k| {
+                        if k == 1 {
+                            return s.emit(ty.clone(), InstKind::MakeNone, span);
+                        }
+                        let p = s.emit(inner.as_ref().clone(), InstKind::OptionUnwrap(v), span);
+                        let p = s.clone_value(p, inner, span);
+                        s.emit(ty.clone(), InstKind::MakeSome(p), span)
+                    },
+                )
+            }
+            IrType::Result(ok, err) => {
+                let v = self.emit(ty.clone(), InstKind::Deref(src), span);
+                let is_ok = self.emit(IrType::Bool, InstKind::ResultIsOk(v), span);
+                self.clone_cases(ty, vec![is_ok], span, |s, k| {
+                    if k == 1 {
+                        let p = s.emit(err.as_ref().clone(), InstKind::ResultUnwrapErr(v), span);
+                        let p = s.clone_value(p, err, span);
+                        return s.emit(ty.clone(), InstKind::MakeErr(p), span);
+                    }
+                    let p = s.emit(ok.as_ref().clone(), InstKind::ResultUnwrap(v), span);
+                    let p = s.clone_value(p, ok, span);
+                    s.emit(ty.clone(), InstKind::MakeOk(p), span)
+                })
+            }
+            IrType::Enum(id) => {
+                let v = self.emit(ty.clone(), InstKind::Deref(src), span);
+                let variants: Vec<Vec<IrType>> = {
+                    let def = &self.module.enums[id.0 as usize];
+                    def.variants.iter().map(|v| v.fields.clone()).collect()
+                };
+                let tag = self.emit(IrType::I64, InstKind::EnumTag(v), span);
+                let mut tests = Vec::new();
+                for k in 0..variants.len().saturating_sub(1) {
+                    let n = self.emit(IrType::I64, InstKind::ConstInt(k as i64), span);
+                    let is = InstKind::IntCmp(CmpOp::Eq, tag, n);
+                    tests.push(self.emit(IrType::Bool, is, span));
+                }
+                self.clone_cases(ty, tests, span, |s, k| {
+                    let mut fields = Vec::new();
+                    for (n, t) in variants[k].iter().enumerate() {
+                        let get = InstKind::EnumField {
+                            base: v,
+                            variant: k as u32,
+                            field_index: n as u32,
+                        };
+                        let p = s.emit(t.clone(), get, span);
+                        fields.push(s.clone_value(p, t, span));
+                    }
+                    let new = InstKind::EnumNew { enum_id: *id, variant: k as u32, fields };
+                    s.emit(ty.clone(), new, span)
+                })
+            }
+            _ => self.emit(ty.clone(), InstKind::Deref(src), span),
+        }
+    }
+
+    /// Runs `body(self, i)` for `i` in `0..len`.
+    fn clone_loop(&mut self, len: ValueId, span: Span, body: impl FnOnce(&mut Self, ValueId)) {
+        let at = self.alloc_local("__clone_i".to_string(), IrType::I64, true, false, span);
+        let zero = self.emit(IrType::I64, InstKind::ConstInt(0), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(at, zero), span);
+        let (header_bb, body_bb, exit_bb) = (self.new_block(), self.new_block(), self.new_block());
+        self.terminate(Terminator::Jump(header_bb));
+        self.switch_to(header_bb);
+        let i = self.emit(IrType::I64, InstKind::LocalGet(at), span);
+        let cond = self.emit(IrType::Bool, InstKind::IntCmp(CmpOp::Lt, i, len), span);
+        self.terminate(Terminator::Branch { cond, then_bb: body_bb, else_bb: exit_bb });
+        self.switch_to(body_bb);
+        body(self, i);
+        let one = self.emit(IrType::I64, InstKind::ConstInt(1), span);
+        let next = self.emit(IrType::I64, InstKind::IntAdd(i, one), span);
+        self.emit(IrType::Unit, InstKind::LocalSet(at, next), span);
+        self.terminate(Terminator::Jump(header_bb));
+        self.switch_to(exit_bb);
+    }
+
+    /// `build(self, k)` for the first true `tests[k]`, or for `tests.len()` when none is.
+    fn clone_cases(
+        &mut self,
+        ty: &IrType,
+        tests: Vec<ValueId>,
+        span: Span,
+        build: impl Fn(&mut Self, usize) -> ValueId,
+    ) -> ValueId {
+        let out = self.alloc_local("__clone_out".to_string(), ty.clone(), true, false, span);
+        let join_bb = self.new_block();
+        for k in 0..=tests.len() {
+            let next_bb = tests.get(k).map(|cond| {
+                let (then_bb, else_bb) = (self.new_block(), self.new_block());
+                self.terminate(Terminator::Branch { cond: *cond, then_bb, else_bb });
+                self.switch_to(then_bb);
+                else_bb
+            });
+            let v = build(self, k);
+            self.emit(IrType::Unit, InstKind::LocalSet(out, v), span);
+            self.terminate(Terminator::Jump(join_bb));
+            if let Some(bb) = next_bb {
+                self.switch_to(bb);
+            }
+        }
+        self.switch_to(join_bb);
+        self.emit(ty.clone(), InstKind::LocalGet(out), span)
+    }
+
     fn lower_combinator_map(
         &mut self,
         col_val: ValueId,
@@ -4653,6 +5099,8 @@ impl<'a> FnLowerer<'a> {
         let zero = self.emit(IrType::I64, InstKind::ConstInt(0), span);
         self.emit(IrType::Unit, InstKind::LocalSet(idx_local, zero), span);
         self.emit(IrType::Unit, InstKind::LocalSet(len_local, len_v), span);
+        let start = InstKind::BatchStart { calls: fn_val, arg: col_val, len: len_v };
+        let batch = self.emit(IrType::I64, start, span);
 
         let header_bb = self.new_block();
         let body_bb = self.new_block();
@@ -4689,6 +5137,7 @@ impl<'a> FnLowerer<'a> {
                 span,
             )
         };
+        self.emit(IrType::Unit, InstKind::BatchNext { batch, index: cur_i }, span);
         let mapped = self.emit(
             out_elem_ty,
             InstKind::CallIndirect {
@@ -4722,6 +5171,7 @@ impl<'a> FnLowerer<'a> {
         self.terminate(Terminator::Jump(header_bb));
 
         self.switch_to(exit_bb);
+        self.emit(IrType::Unit, InstKind::BatchEnd(batch), span);
         self.emit(out_vec_ty, InstKind::LocalGet(out_local), span)
     }
 
@@ -4749,6 +5199,8 @@ impl<'a> FnLowerer<'a> {
         let zero = self.emit(IrType::I64, InstKind::ConstInt(0), span);
         self.emit(IrType::Unit, InstKind::LocalSet(idx_local, zero), span);
         self.emit(IrType::Unit, InstKind::LocalSet(len_local, len_v), span);
+        let start = InstKind::BatchStart { calls: pred_val, arg: col_val, len: len_v };
+        let batch = self.emit(IrType::I64, start, span);
 
         let header_bb = self.new_block();
         let body_bb = self.new_block();
@@ -4787,6 +5239,7 @@ impl<'a> FnLowerer<'a> {
                 span,
             )
         };
+        self.emit(IrType::Unit, InstKind::BatchNext { batch, index: cur_i }, span);
         let keep = self.emit(
             IrType::Bool,
             InstKind::CallIndirect {
@@ -4849,6 +5302,7 @@ impl<'a> FnLowerer<'a> {
         self.terminate(Terminator::Jump(header_bb));
 
         self.switch_to(exit_bb);
+        self.emit(IrType::Unit, InstKind::BatchEnd(batch), span);
         self.emit(out_vec_ty, InstKind::LocalGet(out_local), span)
     }
 
@@ -5055,6 +5509,9 @@ impl<'a> FnLowerer<'a> {
         );
         let len_v = self.emit(IrType::I64, InstKind::VecLen(works_ref0), span);
         self.emit(IrType::Unit, InstKind::LocalSet(n_loc, len_v), span);
+        let token = self.emit(IrType::CancelToken, InstKind::LocalGet(token_loc), span);
+        let start = InstKind::BatchStart { calls: works_ref0, arg: token, len: len_v };
+        let batch = self.emit(IrType::I64, start, span);
 
         // Phase 1: Task execution loop
         let cond_bb = self.new_block();
@@ -5163,6 +5620,7 @@ impl<'a> FnLowerer<'a> {
             span,
         );
         let tok_arg = self.emit(IrType::CancelToken, InstKind::LocalGet(token_loc), span);
+        self.emit(IrType::Unit, InstKind::BatchNext { batch, index: i_now }, span);
         let task_res = self.emit(
             work_ret_ty,
             InstKind::CallIndirect {
@@ -5289,6 +5747,7 @@ impl<'a> FnLowerer<'a> {
 
         // Phase 2: cleanup_init_bb -> run all registered cleanup hooks deterministically
         self.switch_to(cleanup_init_bb);
+        self.emit(IrType::Unit, InstKind::BatchEnd(batch), span);
         let z_cl = self.emit(IrType::I64, InstKind::ConstInt(0), span);
         self.emit(IrType::Unit, InstKind::LocalSet(idx_loc, z_cl), span);
         self.terminate(Terminator::Jump(cleanup_cond_bb));
@@ -5704,7 +6163,79 @@ impl<'a> FnLowerer<'a> {
                 receiver.span,
             );
         }
+        if let Some(r) = self.lower_element_ref(receiver, true) {
+            return r;
+        }
         self.lower_expr(receiver)
+    }
+
+    /// Reference to an element in place: `xs[i]`, `s.xs[i].f`, `xs[i][j]` (VELO-SPEC-047).
+    /// `None` when `expr` does not go through the index of a `Vec` or slice variable.
+    fn lower_element_ref(&mut self, expr: &ast::Expr, mutable: bool) -> Option<ValueId> {
+        let ref_to = |ty: IrType| {
+            let inner = if let IrType::Ref { inner, .. } = ty { inner } else { Box::new(ty) };
+            IrType::Ref { mutable, inner }
+        };
+        // Fields read from the element: `xs[i].f.0`.
+        let mut fields: Vec<&ast::Expr> = Vec::new();
+        let mut cur = expr;
+        while let ast::ExprKind::Field { receiver, .. } | ast::ExprKind::TupleIndex { receiver, .. } =
+            &cur.kind
+        {
+            fields.push(cur);
+            cur = receiver;
+        }
+        let ast::ExprKind::Index { receiver, index } = &cur.kind else { return None };
+        if !is_indexed_place(receiver) {
+            return None;
+        }
+        let base_ty = match self.expr_ir_type(receiver.id) {
+            IrType::Ref { inner, .. } => *inner,
+            other => other,
+        };
+        let elem_ref = ref_to(self.expr_ir_type(cur.id));
+        // The place itself has no effects, so the index can be evaluated first; it may read the
+        // same collection.
+        let index = self.lower_expr(index);
+        let elem = match base_ty {
+            IrType::Vec(_) => {
+                let vec = if mutable {
+                    self.lower_mut_borrowed_base(receiver)
+                } else if self.resolve_place_expr(receiver).is_some() {
+                    self.lower_borrowed_base(receiver)
+                } else {
+                    self.lower_element_ref(receiver, false)?
+                };
+                self.emit(elem_ref.clone(), InstKind::VecElemRef { vec, index }, cur.span)
+            }
+            IrType::MutSlice(_) => {
+                let slice = self.lower_borrowed_base(receiver);
+                self.emit(elem_ref.clone(), InstKind::SliceElemRef { slice, index }, cur.span)
+            }
+            IrType::Slice(_) => {
+                let slice = self.lower_expr(receiver);
+                self.emit(elem_ref.clone(), InstKind::SliceElemRef { slice, index }, cur.span)
+            }
+            _ => return None,
+        };
+        if fields.is_empty() {
+            return Some(elem);
+        }
+        let mut path = Vec::with_capacity(fields.len());
+        for f in fields.iter().rev() {
+            path.push(match &f.kind {
+                ast::ExprKind::Field { receiver, field } => {
+                    let ty = self.expr_ir_type(receiver.id);
+                    self.resolve_field_index(&ty, &field.name)
+                }
+                ast::ExprKind::TupleIndex { index, .. } => *index as u32,
+                _ => unreachable!("only fields are collected"),
+            });
+        }
+        let tmp = self.alloc_local("__elem_ref".to_string(), elem_ref, false, false, cur.span);
+        self.emit(IrType::Unit, InstKind::LocalSet(tmp, elem), cur.span);
+        let ty = ref_to(self.expr_ir_type(expr.id));
+        Some(self.emit(ty, InstKind::BorrowField { local: tmp, path, mutable }, expr.span))
     }
 
     /// Borrows `receiver` when it is a local or field path so reading a field does not
@@ -5741,6 +6272,17 @@ impl<'a> FnLowerer<'a> {
             );
         }
         self.lower_expr(receiver)
+    }
+}
+
+/// A variable, possibly followed by fields and indexes.
+fn is_indexed_place(expr: &ast::Expr) -> bool {
+    match &expr.kind {
+        ast::ExprKind::Path { segments, .. } => segments.len() == 1,
+        ast::ExprKind::Field { receiver, .. }
+        | ast::ExprKind::TupleIndex { receiver, .. }
+        | ast::ExprKind::Index { receiver, .. } => is_indexed_place(receiver),
+        _ => false,
     }
 }
 
@@ -6430,6 +6972,35 @@ fn verify_inst(
                 });
             }
         }
+        InstKind::VecElemRef { vec: base, index } | InstKind::SliceElemRef { slice: base, index } => {
+            let elem = match &inst.ty {
+                IrType::Ref { inner, .. } => inner.as_ref(),
+                other => other,
+            };
+            let base_ok = require_val(func, *base, val_types, errors).is_none_or(|t| {
+                let t = if let IrType::Ref { inner, .. } = t { inner.as_ref() } else { t };
+                matches!(t, IrType::Vec(e) | IrType::Slice(e) | IrType::MutSlice(e) if e.as_ref() == elem)
+            });
+            let index_ok =
+                require_val(func, *index, val_types, errors).is_none_or(|t| *t == IrType::I64);
+            if !matches!(inst.ty, IrType::Ref { .. }) || !base_ok || !index_ok {
+                errors.push(IrVerifyError {
+                    function: func.name.clone(),
+                    message: format!("element reference mismatch: result `{}`", inst.ty),
+                });
+            }
+        }
+        InstKind::VecCopy(v) => {
+            if let Some(t) = require_val(func, *v, val_types, errors) {
+                let t = if let IrType::Ref { inner, .. } = t { inner.as_ref() } else { t };
+                if *t != inst.ty || !matches!(t, IrType::Vec(_)) {
+                    errors.push(IrVerifyError {
+                        function: func.name.clone(),
+                        message: format!("vec_copy mismatch: `{t}` into `{}`", inst.ty),
+                    });
+                }
+            }
+        }
         InstKind::VecSwap { vec, i, j } => {
             if let Some(vt) = require_val(func, *vec, val_types, errors) {
                 let deref = match vt {
@@ -6959,6 +7530,18 @@ fn verify_inst(
                 });
             }
         }
+        InstKind::BatchStart { calls, arg, len } => {
+            require_val(func, *calls, val_types, errors);
+            require_val(func, *arg, val_types, errors);
+            require_val(func, *len, val_types, errors);
+        }
+        InstKind::BatchNext { batch, index } => {
+            require_val(func, *batch, val_types, errors);
+            require_val(func, *index, val_types, errors);
+        }
+        InstKind::BatchEnd(batch) => {
+            require_val(func, *batch, val_types, errors);
+        }
         InstKind::CallIndirect { callee, args } => {
             if let Some(IrType::Fn {
                 params,
@@ -7041,6 +7624,11 @@ fn verify_inst(
                     function: func.name.clone(),
                     message: format!("os/io op expected `str`, found `{pt}`"),
                 });
+            }
+        }
+        InstKind::Sys { args, .. } => {
+            for a in args {
+                require_val(func, *a, val_types, errors);
             }
         }
         InstKind::FsWriteBytes { path, data } => {
