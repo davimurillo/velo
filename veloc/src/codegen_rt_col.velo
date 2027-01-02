@@ -55,6 +55,7 @@ pub struct ColRtFuncs {
     pub vec_set_8: Int64,
     pub vec_set_64: Int64,
     pub vec_as_slice: Int64,
+    pub vec_copy: Int64,
     pub slice_sub: Int64,
     pub str_sub: Int64,
     pub slice_get_8: Int64,
@@ -119,6 +120,7 @@ pub fn reserve_col_rt(m: &mut WasmModuleBuilder) -> ColRtFuncs {
         vec_set_8: m.reserve_func(p_i32_i64_i32.as_slice(), emp.as_slice()),
         vec_set_64: m.reserve_func(p_i32_i64_i64.as_slice(), emp.as_slice()),
         vec_as_slice: m.reserve_func(p_i32.as_slice(), p_i32.as_slice()),
+        vec_copy: m.reserve_func(p_i32.as_slice(), p_i32.as_slice()),
         slice_sub: m.reserve_func(p_sub.as_slice(), p_i32.as_slice()),
         str_sub: m.reserve_func(p_i64_i64_i64.as_slice(), p_i64.as_slice()),
         slice_get_8: m.reserve_func(p_i32_i64.as_slice(), p_i32.as_slice()),
@@ -478,6 +480,35 @@ fn make_vec_as_slice(core: &ColCoreRefs) -> WasmFuncBody {
     bvs.i32_store(2, 8)
     bvs.local_get(sh)
     return bvs
+}
+
+/// New vector with the same element bytes (VELO-SPEC-047).
+fn make_vec_copy(core: &ColCoreRefs, col: &ColRtFuncs) -> WasmFuncBody {
+    let mut b = WasmFuncBody::new()
+    let out = 1 + b.add_local(VAL_I32)
+    let len = 1 + b.add_local(VAL_I32)
+    b.local_get(0)
+    b.i32_load(2, 4)
+    b.local_set(len)
+    b.local_get(0)
+    b.i32_load(2, 12)
+    b.local_get(len)
+    b.call(col.vec_new)
+    b.local_set(out)
+    b.local_get(out)
+    b.i32_load(2, 0)
+    b.local_get(0)
+    b.i32_load(2, 0)
+    b.local_get(len)
+    b.local_get(0)
+    b.i32_load(2, 12)
+    b.i32_mul()
+    b.call(core.mem_copy)
+    b.local_get(out)
+    b.local_get(len)
+    b.i32_store(2, 4)
+    b.local_get(out)
+    return b
 }
 
 fn make_slice_sub(core: &ColCoreRefs) -> WasmFuncBody {
@@ -2571,6 +2602,7 @@ pub fn emit_col_rt_bodies(m: &mut WasmModuleBuilder, core: &ColCoreRefs, col: &C
     m.set_func_body(col.vec_set_8, make_buf_set(core, true))
     m.set_func_body(col.vec_set_64, make_buf_set(core, false))
     m.set_func_body(col.vec_as_slice, make_vec_as_slice(core))
+    m.set_func_body(col.vec_copy, make_vec_copy(core, col))
     m.set_func_body(col.slice_sub, make_slice_sub(core))
     m.set_func_body(col.str_sub, make_str_sub(core))
     m.set_func_body(col.slice_get_8, make_buf_get(core, true))

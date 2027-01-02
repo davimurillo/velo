@@ -5,6 +5,8 @@
 //! - `E0403`: Aliasing XOR Mutability (NLL liveness-based borrow exclusivity)
 //! - `E0404`: Returning references to function-local variables (dangling references)
 
+mod sharing;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use velo_diagnostics::{Diagnostic, DiagnosticBag};
 use velo_ir::{
@@ -27,6 +29,12 @@ enum MoveState {
     Uninit,
     Owned,
     Moved(Span),
+}
+
+/// Equal apart from where each value was moved: with two moves inside a loop the position can
+/// alternate between rounds forever.
+fn same_states(a: &[MoveState], b: &[MoveState]) -> bool {
+    a.iter().zip(b).all(|(x, y)| std::mem::discriminant(x) == std::mem::discriminant(y))
 }
 
 /// Runs ownership, move, borrow-exclusivity, and dangling-reference checks on all functions.
@@ -102,6 +110,8 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
                     | InstKind::ResultUnwrap(v)
                     | InstKind::OptionUnwrap(v)
                     | InstKind::BoxAsRef(v)
+                    | InstKind::VecElemRef { vec: v, .. }
+                    | InstKind::SliceElemRef { slice: v, .. }
                     | InstKind::SliceAsImmut(v)
                     | InstKind::SliceFromVec { vec: v, .. }
                     | InstKind::SliceSub { slice: v, .. }
@@ -364,7 +374,7 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
                     }
                     merged[l] = acc;
                 }
-                if merged != entry_states[idx] {
+                if !same_states(&merged, &entry_states[idx]) {
                     entry_states[idx] = merged;
                     changed = true;
                 }
@@ -374,7 +384,7 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
             for inst in &func.blocks[idx].instructions {
                 apply_move_transfer(module, func, inst, &mut state);
             }
-            if state != exit_states[idx] {
+            if !same_states(&state, &exit_states[idx]) {
                 exit_states[idx] = state;
                 changed = true;
             }
@@ -547,6 +557,8 @@ fn check_function(module: &IrModule, func: &IrFunction, diags: &mut DiagnosticBa
             apply_move_transfer(module, func, inst, &mut state);
         }
     }
+
+    sharing::check(module, func, &inst_live_after, &reachable, &preds, diags);
 }
 
 fn join_move_state(a: MoveState, b: MoveState) -> MoveState {
@@ -676,6 +688,7 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::DecParse(v)
         | InstKind::Int64Parse(v)
         | InstKind::VecLen(v)
+        | InstKind::VecCopy(v)
         | InstKind::VecPop(v)
         | InstKind::MapLen(v)
         | InstKind::MapKeys(v)
@@ -777,6 +790,8 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
         | InstKind::BoxSet { boxed: a, value: b }
         | InstKind::VecGet { vec: a, index: b }
         | InstKind::SliceGet { slice: a, index: b }
+        | InstKind::VecElemRef { vec: a, index: b }
+        | InstKind::SliceElemRef { slice: a, index: b }
         | InstKind::MapGet { map: a, key: b }
         | InstKind::MapContainsKey { map: a, key: b }
         | InstKind::MapRemove { map: a, key: b }
@@ -803,6 +818,10 @@ fn inst_used_values(inst: &Instruction) -> Vec<ValueId> {
             out.extend(args.iter().copied());
             out
         }
+        InstKind::BatchStart { calls, arg, len } => vec![*calls, *arg, *len],
+        InstKind::BatchNext { batch, index } => vec![*batch, *index],
+        InstKind::BatchEnd(batch) => vec![*batch],
+        InstKind::Sys { args, .. } => args.clone(),
         InstKind::ClosureEnvNew { fields, .. } => fields.clone(),
 
         InstKind::DecRound { val, scale, mode } => vec![*val, *scale, *mode],

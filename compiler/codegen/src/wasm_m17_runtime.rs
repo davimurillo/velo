@@ -148,23 +148,15 @@ fn emit_return_invalid_utf8(b: &mut FuncBody, rt: &RuntimeFuncs) {
 }
 
 fn build_str_from_utf8(m: &mut WasmModule, rt: &RuntimeFuncs) {
-    // param 0: vec_ptr (i32) -> Result<String, Error> ptr (i32)
+    // params: 0 = data, 1 = len -> Result<String, Error> ptr (i32). The text is that same memory.
     let mut b = FuncBody::new();
-    let data = 1 + b.add_local(ValType::I32);
-    let len = 1 + b.add_local(ValType::I32);
-    let i = 1 + b.add_local(ValType::I32);
-    let b0 = 1 + b.add_local(ValType::I32);
-    let b1 = 1 + b.add_local(ValType::I32);
-    let b2 = 1 + b.add_local(ValType::I32);
-    let b3 = 1 + b.add_local(ValType::I32);
-    let out_ptr = 1 + b.add_local(ValType::I32);
+    let (data, len) = (0, 1);
+    let i = 2 + b.add_local(ValType::I32);
+    let b0 = 2 + b.add_local(ValType::I32);
+    let b1 = 2 + b.add_local(ValType::I32);
+    let b2 = 2 + b.add_local(ValType::I32);
+    let b3 = 2 + b.add_local(ValType::I32);
 
-    b.local_get(0);
-    b.i32_load(2, 0);
-    b.local_set(data);
-    b.local_get(0);
-    b.i32_load(2, 4);
-    b.local_set(len);
     b.i32_const(0);
     b.local_set(i);
 
@@ -174,6 +166,29 @@ fn build_str_from_utf8(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.local_get(len);
     b.i32_ge_u();
     b.br_if(1);
+
+    // 8 ASCII bytes at once
+    b.local_get(len);
+    b.local_get(i);
+    b.i32_sub();
+    b.i32_const(8);
+    b.i32_ge_u();
+    b.if_(BlockType::Empty);
+    b.local_get(data);
+    b.local_get(i);
+    b.i32_add();
+    b.i64_load(0, 0);
+    b.i64_const(0x8080_8080_8080_8080_u64 as i64);
+    b.i64_and();
+    b.i64_eqz();
+    b.if_(BlockType::Empty);
+    b.local_get(i);
+    b.i32_const(8);
+    b.i32_add();
+    b.local_set(i);
+    b.br(2);
+    b.end();
+    b.end();
 
     b.local_get(data);
     b.local_get(i);
@@ -356,25 +371,11 @@ fn build_str_from_utf8(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.end(); // loop
     b.end(); // block
 
-    // Valid UTF-8 -> clone bytes to fresh owned string storage
-    b.local_get(len);
-    b.i32_const(0);
-    b.i32_gt_u();
-    b.if_(BlockType::Empty);
-    b.local_get(data);
-    b.local_get(len);
-    b.call(rt.mem_clone);
-    b.local_set(out_ptr);
-    b.else_();
-    b.i32_const(0);
-    b.local_set(out_ptr);
-    b.end();
-
     b.local_get(len);
     b.i64_extend_i32_u();
     b.i64_const(32);
     b.i64_shl();
-    b.local_get(out_ptr);
+    b.local_get(data);
     b.i64_extend_i32_u();
     b.i64_or();
     b.call(rt.res_ok);

@@ -43,7 +43,7 @@ all = "warn"
 # Native binaries link `libvelo_rt_ffi.a`. With `panic = "abort"` its `extern "C"` exports carry
 # no unwind guards (`panic_cannot_unwind`), so a native VELO program does not pull in the
 # standard library's panic/backtrace machinery (~430 KB, ~0.25 ms of start-up) (VELO-SPEC-039 §2.4).
-# Nothing in the workspace uses `catch_unwind` or threads; Cargo always builds tests with `unwind`.
+# Nothing in the workspace uses `catch_unwind` or `std::thread`; Cargo always builds tests with `unwind`.
 [profile.dev]
 panic = "abort"
 

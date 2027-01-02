@@ -1,4 +1,4 @@
-/// VELO Standard Library — `std::io` (`VELO-SPEC-022`, M19)
+/// VELO Standard Library — `std::io` (`VELO-SPEC-022`, M19; `VELO-SPEC-050`)
 ///
 /// Standard error (`stderr`) and standard input (`stdin`) operations under
 /// Default-Deny effects (`io.stderr`, `io.stdin`).
@@ -12,5 +12,55 @@ pub fn eprint(msg: String) -> Unit effects [io.stderr] {
 /// and validating strict RFC 3629 UTF-8 (`AbiStatus::InvalidUtf8 = 17`).
 pub fn read_line() -> Result<String, Error> effects [io.stdin] {
     let raw = __velo_io_read_line_bytes()?
-    return String::from_utf8(raw)
+    return __velo_str_adopt(raw)
+}
+
+/// Standard output that groups small writes, for programs that print a lot. What is still in memory
+/// is lost if the program stops before `flush` or `close`, so messages that must not be lost are
+/// for `print`, which writes at once.
+pub struct Output {
+    block: Bytes,
+}
+
+pub fn output() -> Output {
+    return Output { block: Vec::new() }
+}
+
+impl Output {
+    pub fn write_bytes(&mut self, data: &[UInt8]) -> Result<Unit, Error> effects [io.stdout] {
+        if self.block.len() + data.len() > 16384 {
+            self.flush()?
+            if data.len() >= 16384 {
+                return __velo_io_write(data)
+            }
+        }
+        __velo_bytes_append(&mut self.block, data)
+        return Ok(())
+    }
+
+    pub fn write(&mut self, text: String) -> Result<Unit, Error> effects [io.stdout] {
+        return self.write_bytes(__velo_str_bytes(text))
+    }
+
+    /// Writes the text and a line break.
+    pub fn write_line(&mut self, text: String) -> Result<Unit, Error> effects [io.stdout] {
+        self.write_bytes(__velo_str_bytes(text))?
+        return self.write_bytes(__velo_str_bytes("\n"))
+    }
+
+    /// Writes what is still in memory.
+    pub fn flush(&mut self) -> Result<Unit, Error> effects [io.stdout] {
+        if self.block.len() > 0 {
+            let sent = __velo_io_write(self.block.as_slice())
+            __velo_bytes_clear(&mut self.block)
+            return sent
+        }
+        return Ok(())
+    }
+
+    /// Flushes. The output can not be used afterwards.
+    pub fn close(self) -> Result<Unit, Error> effects [io.stdout] {
+        let mut out = self
+        return out.flush()
+    }
 }

@@ -41,7 +41,7 @@ Los argumentos desempaquetados se empaquetan dentro de la región. Un resultado 
 
 ## 4. Límites conocidos
 
-- El resultado de cada llamada (texto, `struct`, `Result`) permanece hasta que retorna la función que la hizo. Un bucle largo que crea esos valores sigue acumulando memoria.
+- El resultado de cada llamada (texto, `struct`, `Result`) permanece hasta que retorna la función que la hizo. `VELO-SPEC-045` los libera antes en la mayoría de los bucles.
 - Las funciones con parámetros `&mut` o que devuelven colecciones no liberan nada.
 - `veloc` (`codegen_wasm.velo`) todavía no emite regiones.
 

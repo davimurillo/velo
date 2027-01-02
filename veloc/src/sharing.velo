@@ -1,0 +1,1308 @@
+// VELO Self-Hosting Compiler `veloc` — Exclusive ownership of collections (VELO-SPEC-047).
+//
+// Pure-VELO port of Stage 0 `compiler/ownership/src/sharing.rs`. `Vec`, `HashMap`, `HashSet` and
+// `Box` are handles: reading one from a field, an element or a payload gives a *view* of memory
+// that its owner still holds. Views are free and may be read, but not stored where they could
+// change the owner's data: that takes a `.clone()`, a borrow, or moving a field out of a variable
+// that is not used again.
+
+import diag { DiagBag }
+import ir {
+    IrModule,
+    IR_OP_BOX_AS_REF,
+    IR_OP_BOX_GET,
+    IR_OP_BOX_NEW,
+    IR_OP_BOX_SET,
+    IR_OP_CALL,
+    IR_OP_CALL_INDIRECT,
+    IR_OP_ENUM_NEW,
+    IR_OP_ENUM_PAYLOAD,
+    IR_OP_FIELD_GET,
+    IR_OP_FIELD_SET,
+    IR_OP_LOCAL_GET,
+    IR_OP_LOCAL_SET,
+    IR_OP_MAKE_CLOSURE,
+    IR_OP_MAKE_ERR,
+    IR_OP_MAKE_OK,
+    IR_OP_MAKE_SOME,
+    IR_OP_MAP_GET,
+    IR_OP_MAP_INSERT,
+    IR_OP_MAP_NEW,
+    IR_OP_MAP_VALUES,
+    IR_OP_PARAM,
+    IR_OP_PTR_WRITE,
+    IR_OP_SET_NEW,
+    IR_OP_SLICE_GET,
+    IR_OP_SLICE_SET,
+    IR_OP_SLICE_SUB,
+    IR_OP_STRUCT_NEW,
+    IR_OP_TUPLE_GET,
+    IR_OP_TUPLE_NEW,
+    IR_OP_UNWRAP_ERR,
+    IR_OP_UNWRAP_OK,
+    IR_OP_UNWRAP_SOME,
+    IR_OP_VEC_AS_SLICE,
+    IR_OP_VEC_COPY,
+    IR_OP_VEC_GET,
+    IR_OP_VEC_NEW,
+    IR_OP_VEC_PUSH,
+    IR_OP_VEC_SET,
+    IR_TERM_BRANCH,
+    IR_TERM_JUMP,
+    IR_TERM_RETURN,
+    IR_TY_BOX,
+    IR_TY_ENUM,
+    IR_TY_MAP,
+    IR_TY_OPTION,
+    IR_TY_RESULT,
+    IR_TY_SET,
+    IR_TY_SLICE,
+    IR_TY_STRUCT,
+    IR_TY_TUPLE,
+    IR_TY_VEC,
+}
+
+/// Own kinds of a user `&` / `&mut` read (see `ownership.velo`).
+const OWN_BORROW: Int64 = 2
+const OWN_BORROW_MUT: Int64 = 3
+
+const E_KEEP: Int64 = 0
+const E_MOVED: Int64 = 1
+const E_CHANGE: Int64 = 2
+const E_TWICE: Int64 = 3
+
+/// Facts about one function. Values and locals are indexed from the function's first one; the
+/// views of each are a linked list of `n_view`/`n_next` nodes, so that no list is allocated for
+/// the many values without views.
+struct Shares {
+    fi: Int64,
+    foreign_params: Bool,
+    first: Int64,
+    count: Int64,
+    ls: Int64,
+    nl: Int64,
+    bs: Int64,
+    nb: Int64,
+    // Places: a path of fields inside a local.
+    pl_local: Vec<Int64>,
+    pl_parent: Vec<Int64>,
+    pl_field: Vec<Int64>,
+    pl_depth: Vec<Int64>,
+    pl_map: HashMap<Int64, Int64>,
+    // Views: a place, read by the instruction `vw_origin`. A closed view goes on through an
+    // element or payload, so fields do not extend its place.
+    vw_place: Vec<Int64>,
+    vw_closed: Vec<Bool>,
+    vw_origin: Vec<Int64>,
+    vw_map: HashMap<Int64, Int64>,
+    n_view: Vec<Int64>,
+    n_next: Vec<Int64>,
+    // Heads and "belongs to the caller" marks; locals follow the values.
+    head: Vec<Int64>,
+    foreign: Vec<Bool>,
+    changed: Bool,
+    // Users of each value.
+    u_head: Vec<Int64>,
+    u_inst: Vec<Int64>,
+    u_next: Vec<Int64>,
+    // Last instruction of its own block that reads each value.
+    u_last: Vec<Int64>,
+    // What may still be in use: values of the block being walked that are read further on,
+    // values read in other blocks, and locals. Only those with views.
+    active: Vec<Int64>,
+    wide: Vec<Int64>,
+    // Result of `touched`, places moved so far in the block being walked, and the errors found.
+    reads: Vec<Int64>,
+    moved: Vec<Int64>,
+    found: DiagBag,
+}
+
+/// Which types hold a collection, by descriptor: computed once for the whole program.
+struct Kinds {
+    td_a: Vec<Bool>,
+    td_b: Vec<Bool>,
+    structs: Vec<Bool>,
+    tuples: Vec<Bool>,
+    enums: Vec<Bool>,
+}
+
+fn all_false(n: Int64) -> Vec<Bool> {
+    let mut out = Vec::<Bool>::new()
+    let mut i = 0
+    while i < n {
+        out.push(false)
+        i = i + 1
+    }
+    return out
+}
+
+fn set_true(xs: &mut Vec<Bool>, i: Int64) -> Unit {
+    let ys = xs.as_mut_slice()
+    ys[i] = true
+}
+
+fn kinds_of(ir: &IrModule) -> Kinds {
+    let mut kd = Kinds {
+        td_a: all_false(ir.td_p0.len()),
+        td_b: all_false(ir.td_p0.len()),
+        structs: all_false(ir.struct_f_starts.len()),
+        tuples: all_false(ir.tuple_starts.len()),
+        enums: all_false(ir.enum_v_starts.len()),
+    }
+    // Repeated until nothing changes, so types that contain themselves work.
+    let mut changed = true
+    while changed {
+        changed = false
+        let mut i = 0
+        while i < ir.td_p0.len() {
+            if !kd.td_a[i] && holds_collection(&kd, ir.td_p0[i], ir.td_s0[i]) {
+                set_true(&mut kd.td_a, i)
+                changed = true
+            }
+            if !kd.td_b[i] && holds_collection(&kd, ir.td_p1[i], ir.td_s1[i]) {
+                set_true(&mut kd.td_b, i)
+                changed = true
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < kd.structs.len() {
+            let st = ir.struct_f_starts[i]
+            let mut f = 0
+            while f < ir.struct_f_counts[i] && !kd.structs[i] {
+                if holds_collection(&kd, ir.struct_f_tys[st + f], ir.struct_f_subs[st + f]) {
+                    set_true(&mut kd.structs, i)
+                    changed = true
+                }
+                f = f + 1
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < kd.tuples.len() {
+            let st = ir.tuple_starts[i]
+            let mut f = 0
+            while f < ir.tuple_counts[i] && !kd.tuples[i] {
+                if holds_collection(&kd, ir.tuple_elem_tys[st + f], ir.tuple_elem_subs[st + f]) {
+                    set_true(&mut kd.tuples, i)
+                    changed = true
+                }
+                f = f + 1
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < kd.enums.len() {
+            let vst = ir.enum_v_starts[i]
+            let mut v = 0
+            while v < ir.enum_v_counts[i] && !kd.enums[i] {
+                let pst = ir.enum_v_p_starts[vst + v]
+                let mut f = 0
+                while f < ir.enum_v_p_counts[vst + v] && !kd.enums[i] {
+                    if holds_collection(&kd, ir.enum_p_tys[pst + f], ir.enum_p_subs[pst + f]) {
+                        set_true(&mut kd.enums, i)
+                        changed = true
+                    }
+                    f = f + 1
+                }
+                v = v + 1
+            }
+            i = i + 1
+        }
+    }
+    return kd
+}
+
+/// Whether two copies of a `(ty, sub)` value would share memory that can change.
+fn holds_collection(kd: &Kinds, ty: Int64, sub: Int64) -> Bool {
+    if ty < IR_TY_STRUCT && ty != IR_TY_RESULT {
+        return false
+    }
+    if ty == IR_TY_VEC || ty == IR_TY_MAP || ty == IR_TY_SET || ty == IR_TY_BOX {
+        return true
+    }
+    if sub < 0 {
+        return false
+    }
+    if ty == IR_TY_STRUCT {
+        return sub < kd.structs.len() && kd.structs[sub]
+    }
+    if ty == IR_TY_OPTION {
+        return sub < kd.td_a.len() && kd.td_a[sub]
+    }
+    if ty == IR_TY_RESULT {
+        return sub < kd.td_a.len() && (kd.td_a[sub] || kd.td_b[sub])
+    }
+    if ty == IR_TY_TUPLE {
+        return sub < kd.tuples.len() && kd.tuples[sub]
+    }
+    return ty == IR_TY_ENUM && sub < kd.enums.len() && kd.enums[sub]
+}
+
+/// Whether value `v` is itself a collection (or holds one), not a reference to it.
+fn is_collection(ir: &IrModule, kd: &Kinds, v: Int64) -> Bool {
+    return ir.inst_ref_flags[v] == 0 && holds_collection(kd, ir.inst_tys[v], ir.inst_subs[v])
+}
+
+fn has_int(xs: &[Int64], x: Int64) -> Bool {
+    let mut i = 0
+    while i < xs.len() {
+        if xs[i] == x {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn is_literal(op: Int64) -> Bool {
+    return op == IR_OP_STRUCT_NEW || op == IR_OP_TUPLE_NEW || op == IR_OP_ENUM_NEW
+}
+
+/// Operations that read a place inside their first operand.
+fn is_inner_read(op: Int64) -> Bool {
+    return op == IR_OP_VEC_GET || op == IR_OP_SLICE_GET || op == IR_OP_VEC_AS_SLICE || op == IR_OP_SLICE_SUB || op == IR_OP_MAP_GET || op == IR_OP_MAP_VALUES || op == IR_OP_ENUM_PAYLOAD || op == IR_OP_BOX_AS_REF || op == IR_OP_BOX_GET || op == IR_OP_UNWRAP_SOME || op == IR_OP_UNWRAP_OK || op == IR_OP_UNWRAP_ERR || op == IR_OP_MAKE_SOME || op == IR_OP_MAKE_OK || op == IR_OP_MAKE_ERR || op == IR_OP_VEC_COPY
+}
+
+/// Appends to `out` the operands of instruction `i` that can hold a collection or a reference.
+fn operands_of(ir: &IrModule, i: Int64, first: Int64, out: &mut Vec<Int64>) -> Unit {
+    let op = ir.inst_ops[i]
+    let lhs = ir.inst_lhs[i]
+    let rhs = ir.inst_rhs[i]
+    let extra = ir.inst_extra[i]
+    if op < 20 && op != IR_OP_LOCAL_SET || op == IR_OP_VEC_NEW || op == IR_OP_MAP_NEW || op == IR_OP_SET_NEW {
+        return
+    }
+    if op == IR_OP_LOCAL_SET || op == IR_OP_MAKE_CLOSURE {
+        if rhs >= first {
+            out.push(rhs)
+        }
+        return
+    }
+    let mut from = -1
+    let mut cnt = 0
+    if op == IR_OP_CALL || op == IR_OP_CALL_INDIRECT || op == IR_OP_ENUM_NEW {
+        from = rhs
+        cnt = extra
+    } else if op == IR_OP_STRUCT_NEW || op == IR_OP_TUPLE_NEW {
+        from = lhs
+        cnt = rhs
+    }
+    if from >= 0 {
+        if op == IR_OP_CALL_INDIRECT {
+            out.push(lhs)
+        }
+        let mut k = 0
+        while k < cnt {
+            out.push(ir.call_args[from + k])
+            k = k + 1
+        }
+        return
+    }
+    if lhs >= first {
+        out.push(lhs)
+    }
+    if rhs >= first && op != IR_OP_FIELD_GET && op != IR_OP_TUPLE_GET && op != IR_OP_ENUM_PAYLOAD && op != IR_OP_FIELD_SET {
+        out.push(rhs)
+    }
+    if extra >= first && (op == IR_OP_FIELD_SET || op == IR_OP_VEC_SET || op == IR_OP_SLICE_SET || op == IR_OP_MAP_INSERT || op == IR_OP_SLICE_SUB) {
+        out.push(extra)
+    }
+}
+
+impl Shares {
+    fn new(ir: &IrModule, fi: Int64, foreign_params: Bool) -> Shares {
+        let bs = ir.fn_bb_starts[fi]
+        let nb = ir.fn_bb_counts[fi]
+        // Blocks are not always filled in order.
+        let mut first = -1
+        let mut end = 0
+        let mut b = 0
+        while b < nb {
+            let st = ir.bb_inst_starts[bs + b]
+            let n = ir.bb_inst_counts[bs + b]
+            if n > 0 {
+                if first < 0 || st < first {
+                    first = st
+                }
+                if st + n > end {
+                    end = st + n
+                }
+            }
+            b = b + 1
+        }
+        if first < 0 {
+            first = 0
+        }
+        let count = end - first
+        let nl = ir.fn_local_counts[fi]
+        let mut head = Vec::<Int64>::new()
+        let mut foreign = Vec::<Bool>::new()
+        let mut u_head = Vec::<Int64>::new()
+        let mut u_last = Vec::<Int64>::new()
+        let mut i = 0
+        while i < count + nl {
+            head.push(-1)
+            foreign.push(false)
+            if i < count {
+                u_head.push(-1)
+                u_last.push(-1)
+            }
+            i = i + 1
+        }
+        let clos = ir.fn_names[fi].starts_with("__closure_")
+        return Shares {
+            fi: fi,
+            foreign_params: foreign_params || clos,
+            first: first,
+            count: count,
+            ls: ir.fn_local_starts[fi],
+            nl: nl,
+            bs: bs,
+            nb: nb,
+            pl_local: Vec::<Int64>::new(),
+            pl_parent: Vec::<Int64>::new(),
+            pl_field: Vec::<Int64>::new(),
+            pl_depth: Vec::<Int64>::new(),
+            pl_map: HashMap::<Int64, Int64>::new(),
+            vw_place: Vec::<Int64>::new(),
+            vw_closed: Vec::<Bool>::new(),
+            vw_origin: Vec::<Int64>::new(),
+            vw_map: HashMap::<Int64, Int64>::new(),
+            n_view: Vec::<Int64>::new(),
+            n_next: Vec::<Int64>::new(),
+            head: head,
+            foreign: foreign,
+            changed: false,
+            u_head: u_head,
+            u_inst: Vec::<Int64>::new(),
+            u_next: Vec::<Int64>::new(),
+            u_last: u_last,
+            active: Vec::<Int64>::new(),
+            wide: Vec::<Int64>::new(),
+            reads: Vec::<Int64>::new(),
+            moved: Vec::<Int64>::new(),
+            found: DiagBag::new(),
+        }
+    }
+
+    /// The place `field` of `parent`, or the whole local `field` when `parent` is -1.
+    fn place(&mut self, parent: Int64, field: Int64) -> Int64 {
+        let key = (parent + 1) * 65536 + field
+        match self.pl_map.get(key) {
+            Some(p) => { return p },
+            None => {},
+        }
+        let id = self.pl_local.len()
+        let local = if parent < 0 { field } else { self.pl_local[parent] }
+        let depth = if parent < 0 { 0 } else { self.pl_depth[parent] + 1 }
+        self.pl_local.push(local)
+        self.pl_parent.push(parent)
+        self.pl_field.push(field)
+        self.pl_depth.push(depth)
+        self.pl_map.insert(key, id)
+        return id
+    }
+
+    /// Whether one of the places contains the other.
+    fn overlap(&self, a: Int64, b: Int64) -> Bool {
+        if self.pl_local[a] != self.pl_local[b] {
+            return false
+        }
+        let mut x = a
+        let mut y = b
+        while self.pl_depth[x] > self.pl_depth[y] {
+            x = self.pl_parent[x]
+        }
+        while self.pl_depth[y] > self.pl_depth[x] {
+            y = self.pl_parent[y]
+        }
+        return x == y
+    }
+
+    fn place_name(&self, ir: &IrModule, p: Int64) -> String {
+        if self.pl_parent[p] < 0 {
+            return ir.local_names[self.ls + self.pl_local[p]] + ""
+        }
+        // Types are followed from the root down.
+        let mut chain = Vec::<Int64>::new()
+        let mut x = p
+        while self.pl_parent[x] >= 0 {
+            chain.push(self.pl_field[x])
+            x = self.pl_parent[x]
+        }
+        let l = self.ls + self.pl_local[p]
+        let mut name = ir.local_names[l] + ""
+        let mut ty = ir.local_types[l]
+        let mut sub = ir.local_subs[l]
+        let mut k = chain.len() - 1
+        while k >= 0 {
+            let f = chain[k]
+            if ty == IR_TY_STRUCT {
+                let at = ir.struct_f_starts[sub] + f
+                name = name + "." + ir.struct_f_names[at]
+                ty = ir.struct_f_tys[at]
+                sub = ir.struct_f_subs[at]
+            } else {
+                name = name + "." + f.to_string()
+                if ty == IR_TY_TUPLE {
+                    let at = ir.tuple_starts[sub] + f
+                    ty = ir.tuple_elem_tys[at]
+                    sub = ir.tuple_elem_subs[at]
+                }
+            }
+            k = k - 1
+        }
+        return name
+    }
+
+    fn view(&mut self, place: Int64, closed: Bool, origin: Int64) -> Int64 {
+        let key = (place * self.count + origin) * 2 + if closed { 1 } else { 0 }
+        match self.vw_map.get(key) {
+            Some(v) => { return v },
+            None => {},
+        }
+        let id = self.vw_place.len()
+        self.vw_place.push(place)
+        self.vw_closed.push(closed)
+        self.vw_origin.push(origin)
+        self.vw_map.insert(key, id)
+        return id
+    }
+
+    /// Adds a view to the value or local `at`.
+    fn add_view(&mut self, at: Int64, vw: Int64) -> Unit {
+        let mut n = self.head[at]
+        while n >= 0 {
+            if self.n_view[n] == vw {
+                return
+            }
+            n = self.n_next[n]
+        }
+        let old = self.head[at]
+        let id = self.n_view.len()
+        self.n_view.push(vw)
+        self.n_next.push(old)
+        let hs = self.head.as_mut_slice()
+        hs[at] = id
+        self.changed = true
+    }
+
+    fn set_foreign(&mut self, at: Int64) -> Unit {
+        if !self.foreign[at] {
+            let fs = self.foreign.as_mut_slice()
+            fs[at] = true
+            self.changed = true
+        }
+    }
+
+    fn has_facts(&self, at: Int64) -> Bool {
+        return self.head[at] >= 0 || self.foreign[at]
+    }
+
+    fn any_facts(&self) -> Bool {
+        let mut i = 0
+        while i < self.foreign.len() {
+            if self.has_facts(i) {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    /// Adds the facts of `from` to `at`. `field` >= 0 follows a field; `close` an element.
+    fn flow(&mut self, from: Int64, at: Int64, field: Int64, close: Bool) -> Unit {
+        if self.foreign[from] {
+            self.set_foreign(at)
+        }
+        let mut n = self.head[from]
+        while n >= 0 {
+            let mut vw = self.n_view[n]
+            let closed = self.vw_closed[vw]
+            if !closed && (close || field >= 0) {
+                let origin = self.vw_origin[vw]
+                let mut p = self.vw_place[vw]
+                if field >= 0 {
+                    p = self.place(p, field)
+                }
+                vw = self.view(p, close, origin)
+            }
+            self.add_view(at, vw)
+            n = self.n_next[n]
+        }
+    }
+
+    fn is_ref_local(&self, ir: &IrModule, l: Int64) -> Bool {
+        let g = self.ls + l
+        return ir.local_ref_kinds[g] != 0 || ir.local_ref_flags[g] != 0 || ir.local_types[g] == IR_TY_SLICE
+    }
+
+    /// A local the compiler added to pass a value along (`if`, `match`, `for`).
+    fn is_hidden(&self, ir: &IrModule, l: Int64) -> Bool {
+        return ir.local_names[self.ls + l] == ""
+    }
+
+    /// Whether `i` stores its operand `v` where the program may change it (`v` is a collection).
+    fn stores(&self, ir: &IrModule, i: Int64, v: Int64) -> Bool {
+        let op = ir.inst_ops[i]
+        if op == IR_OP_LOCAL_SET {
+            let g = ir.inst_lhs[i]
+            return ir.local_muts[g] && ir.local_ref_kinds[g] == 0 && !self.is_hidden(ir, g - self.ls)
+        }
+        if op == IR_OP_CALL {
+            let target = ir.inst_lhs[i]
+            let p0 = ir.fn_p_starts[target]
+            let mut k = 0
+            while k < ir.inst_extra[i] {
+                if ir.call_args[ir.inst_rhs[i] + k] == v && ir.param_ref_kinds[p0 + k] == 0 {
+                    return true
+                }
+                k = k + 1
+            }
+            return false
+        }
+        if op == IR_OP_VEC_PUSH {
+            return ir.inst_rhs[i] == v && self.pushes_to(ir, i) < 0
+        }
+        if op == IR_OP_BOX_NEW {
+            return true
+        }
+        if op == IR_OP_VEC_SET || op == IR_OP_SLICE_SET || op == IR_OP_MAP_INSERT || op == IR_OP_FIELD_SET {
+            return ir.inst_extra[i] == v
+        }
+        return (op == IR_OP_BOX_SET || op == IR_OP_PTR_WRITE) && ir.inst_rhs[i] == v
+    }
+
+    /// Where a `push` the compiler generated collects its value: the vector of a literal, or the
+    /// hidden local of `.filter()` and `.map()`. -1 for a `push` of the program.
+    fn pushes_to(&self, ir: &IrModule, i: Int64) -> Int64 {
+        let vec = ir.inst_lhs[i]
+        if ir.inst_ops[vec] == IR_OP_VEC_NEW {
+            return vec - self.first
+        }
+        if ir.inst_ops[vec] == IR_OP_LOCAL_GET {
+            let l = ir.inst_lhs[vec] - self.ls
+            if self.is_hidden(ir, l) {
+                return self.count + l
+            }
+        }
+        return -1
+    }
+
+    fn propagate(&mut self, ir: &IrModule, kd: &Kinds) -> Unit {
+        let mut ops = Vec::<Int64>::new()
+        let mut k = 0
+        while k < self.count {
+            let i = self.first + k
+            let op = ir.inst_ops[i]
+            let lhs = ir.inst_lhs[i]
+            let rhs = ir.inst_rhs[i]
+            if op == IR_OP_LOCAL_SET {
+                if rhs >= self.first && self.has_facts(rhs - self.first) && !(is_collection(ir, kd, rhs) && self.stores(ir, i, rhs)) {
+                    let to = self.count + lhs - self.ls
+                    let from = rhs - self.first
+                    self.flow(from, to, -1, false)
+                }
+            } else if op == IR_OP_VEC_PUSH {
+                let to = self.pushes_to(ir, i)
+                if to >= 0 && self.has_facts(rhs - self.first) {
+                    let from = rhs - self.first
+                    self.flow(from, to, -1, true)
+                }
+            } else if op == IR_OP_PARAM {
+                if self.foreign_params && is_collection(ir, kd, i) {
+                    self.set_foreign(k)
+                }
+            } else if op == IR_OP_LOCAL_GET {
+                let l = lhs - self.ls
+                if holds_collection(kd, ir.inst_tys[i], ir.inst_subs[i]) || ir.inst_tys[i] == IR_TY_SLICE {
+                    let from = self.count + l
+                    self.flow(from, k, -1, false)
+                    if self.is_ref_local(ir, l) {
+                        if !self.has_facts(k) {
+                            self.set_foreign(k)
+                        }
+                    } else if ir.inst_own_kinds[i] >= OWN_BORROW {
+                        let p = self.place(-1, l)
+                        let vw = self.view(p, false, k)
+                        self.add_view(k, vw)
+                    }
+                }
+            } else if op == IR_OP_FIELD_GET || op == IR_OP_TUPLE_GET {
+                if self.has_facts(lhs - self.first) && holds_collection(kd, ir.inst_tys[i], ir.inst_subs[i]) {
+                    let from = lhs - self.first
+                    self.flow(from, k, rhs, false)
+                }
+            } else if is_inner_read(op) {
+                if self.has_facts(lhs - self.first) && (ir.inst_tys[i] == IR_TY_SLICE || holds_collection(kd, ir.inst_tys[i], ir.inst_subs[i])) {
+                    let from = lhs - self.first
+                    self.flow(from, k, -1, true)
+                }
+            } else if is_literal(op) {
+                while ops.len() > 0 {
+                    let _ = ops.pop()
+                }
+                operands_of(ir, i, self.first, &mut ops)
+                let mut a = 0
+                while a < ops.len() {
+                    if self.has_facts(ops[a] - self.first) && is_collection(ir, kd, ops[a]) {
+                        let from = ops[a] - self.first
+                        self.flow(from, k, -1, true)
+                    }
+                    a = a + 1
+                }
+            }
+            k = k + 1
+        }
+    }
+
+    fn collect_users(&mut self, ir: &IrModule) -> Unit {
+        let mut ops = Vec::<Int64>::new()
+        let mut b = 0
+        while b < self.nb {
+            let st = ir.bb_inst_starts[self.bs + b]
+            let end = st + ir.bb_inst_counts[self.bs + b]
+            let mut i = st
+            while i < end {
+                while ops.len() > 0 {
+                    let _ = ops.pop()
+                }
+                operands_of(ir, i, self.first, &mut ops)
+                let mut a = 0
+                while a < ops.len() {
+                    let v = ops[a] - self.first
+                    let old = self.u_head[v]
+                    let id = self.u_inst.len()
+                    self.u_inst.push(i)
+                    self.u_next.push(old)
+                    let hs = self.u_head.as_mut_slice()
+                    hs[v] = id
+                    self.note_read(ops[a], i, st)
+                    a = a + 1
+                }
+                i = i + 1
+            }
+            let rv = ir.bb_term_vals[self.bs + b]
+            if ir.bb_term_kinds[self.bs + b] == IR_TERM_RETURN && rv >= self.first {
+                self.note_read(rv, end, st)
+            }
+            b = b + 1
+        }
+        let mut l = self.count
+        while l < self.count + self.nl {
+            if self.head[l] >= 0 {
+                self.wide.push(l)
+            }
+            l = l + 1
+        }
+    }
+
+    fn note_read(&mut self, v: Int64, at: Int64, block_start: Int64) -> Unit {
+        let k = v - self.first
+        if self.head[k] < 0 {
+            return
+        }
+        if v >= block_start && v < at {
+            let ls = self.u_last.as_mut_slice()
+            ls[k] = at
+        } else if !has_int(self.wide.as_slice(), k) {
+            self.wide.push(k)
+        }
+    }
+
+    /// Drops from `active` the values that nothing reads after instruction `i`.
+    fn prune_active(&mut self, i: Int64) -> Unit {
+        let mut kept = 0
+        let n = self.active.len()
+        let mut k = 0
+        while k < n {
+            let x = self.active[k]
+            if self.u_last[x] > i {
+                if kept < k {
+                    let xs = self.active.as_mut_slice()
+                    xs[kept] = x
+                }
+                kept = kept + 1
+            }
+            k = k + 1
+        }
+        while self.active.len() > kept {
+            let _ = self.active.pop()
+        }
+    }
+
+    /// Entry `k` of what may be in use after instruction `i` of block `b`, or -1 if it is not.
+    fn in_use(&self, ir: &IrModule, b: Int64, i: Int64, k: Int64) -> Int64 {
+        let x = if k < self.active.len() { self.active[k] } else { self.wide[k - self.active.len()] }
+        return if self.only_written(ir, x) || (k >= self.active.len() && !self.is_live(ir, b, i, x)) { -1 } else { x }
+    }
+
+    /// Places below `place` that the users of value `v` really read. Storing a field reads nothing.
+    fn touched(&mut self, ir: &IrModule, v: Int64, place: Int64) -> Unit {
+        let mut u = self.u_head[v]
+        if u < 0 {
+            self.reads.push(place)
+            return
+        }
+        let mut whole = false
+        while u >= 0 {
+            let op = ir.inst_ops[self.u_inst[u]]
+            if op != IR_OP_FIELD_GET && op != IR_OP_TUPLE_GET && !(op == IR_OP_FIELD_SET && ir.inst_lhs[self.u_inst[u]] == self.first + v) {
+                whole = true
+            }
+            u = self.u_next[u]
+        }
+        if whole {
+            self.reads.push(place)
+            return
+        }
+        u = self.u_head[v]
+        while u >= 0 {
+            let i = self.u_inst[u]
+            if ir.inst_ops[i] != IR_OP_FIELD_SET {
+                let p = self.place(place, ir.inst_rhs[i])
+                let at = i - self.first
+                self.touched(ir, at, p)
+            }
+            u = self.u_next[u]
+        }
+    }
+
+    /// Whether `x` is only the target of field assignments, read before the value they store.
+    fn only_written(&self, ir: &IrModule, x: Int64) -> Bool {
+        if x >= self.count || self.u_head[x] < 0 {
+            return false
+        }
+        let mut u = self.u_head[x]
+        while u >= 0 {
+            let i = self.u_inst[u]
+            let op = ir.inst_ops[i]
+            let target = op == IR_OP_FIELD_SET && ir.inst_lhs[i] == self.first + x
+            let inner = (op == IR_OP_FIELD_GET || op == IR_OP_TUPLE_GET) && self.only_written(ir, i - self.first)
+            if !target && !inner {
+                return false
+            }
+            u = self.u_next[u]
+        }
+        return true
+    }
+
+    /// The place written by a field assignment, or -1 when it is not inside an own local.
+    fn place_written(&mut self, ir: &IrModule, i: Int64) -> Int64 {
+        let mut chain = Vec::<Int64>::new()
+        chain.push(ir.inst_rhs[i])
+        let mut v = ir.inst_lhs[i]
+        while ir.inst_ops[v] == IR_OP_FIELD_GET || ir.inst_ops[v] == IR_OP_TUPLE_GET {
+            chain.push(ir.inst_rhs[v])
+            v = ir.inst_lhs[v]
+        }
+        if ir.inst_ops[v] != IR_OP_LOCAL_GET {
+            return -1
+        }
+        let l = ir.inst_lhs[v] - self.ls
+        if self.is_ref_local(ir, l) {
+            return -1
+        }
+        let mut p = self.place(-1, l)
+        while chain.len() > 0 {
+            let f = chain.pop().unwrap()
+            p = self.place(p, f)
+        }
+        return p
+    }
+
+    /// Whether block `b` reads (1) or overwrites (2) `x` first, from instruction `from` on.
+    fn first_access(&self, ir: &IrModule, b: Int64, from: Int64, x: Int64) -> Int64 {
+        let end = ir.bb_inst_starts[self.bs + b] + ir.bb_inst_counts[self.bs + b]
+        if x < self.count {
+            let def = self.first + x
+            if def >= from && def < end {
+                return 2
+            }
+            let mut u = self.u_head[x]
+            while u >= 0 {
+                if self.u_inst[u] >= from && self.u_inst[u] < end {
+                    return 1
+                }
+                u = self.u_next[u]
+            }
+            return if ir.bb_term_kinds[self.bs + b] == IR_TERM_RETURN && ir.bb_term_vals[self.bs + b] == def { 1 } else { 0 }
+        }
+        let g = self.ls + x - self.count
+        let mut i = from
+        while i < end {
+            if ir.inst_lhs[i] == g {
+                if ir.inst_ops[i] == IR_OP_LOCAL_GET {
+                    return 1
+                }
+                if ir.inst_ops[i] == IR_OP_LOCAL_SET {
+                    return 2
+                }
+            }
+            i = i + 1
+        }
+        return 0
+    }
+
+    /// Whether the value or local `x` is read after instruction `i` of block `b`.
+    fn is_live(&self, ir: &IrModule, b: Int64, i: Int64, x: Int64) -> Bool {
+        let here = self.first_access(ir, b, i + 1, x)
+        if here != 0 {
+            return here == 1
+        }
+        let mut seen = Vec::<Bool>::new()
+        let mut j = 0
+        while j < self.nb {
+            seen.push(false)
+            j = j + 1
+        }
+        let mut stack = Vec::<Int64>::new()
+        stack.push(b)
+        while stack.len() > 0 {
+            let at = self.bs + stack.pop().unwrap()
+            let tk = ir.bb_term_kinds[at]
+            let mut w = 0
+            while w < 2 {
+                let t = if w == 0 { ir.bb_term_then[at] - self.bs } else { ir.bb_term_else[at] - self.bs }
+                let goes = tk == IR_TERM_BRANCH || (tk == IR_TERM_JUMP && w == 0)
+                if goes && t >= 0 && t < self.nb && !seen[t] {
+                    let ss = seen.as_mut_slice()
+                    ss[t] = true
+                    let acc = self.first_access(ir, t, ir.bb_inst_starts[self.bs + t], x)
+                    if acc == 1 {
+                        return true
+                    }
+                    if acc == 0 {
+                        stack.push(t)
+                    }
+                }
+                w = w + 1
+            }
+        }
+        return false
+    }
+
+    /// Whether some view of `x` overlaps a view of `v` that was read separately.
+    fn meets(&self, x: Int64, v: Int64) -> Bool {
+        let mut a = self.head[x]
+        while a >= 0 {
+            let va = self.n_view[a]
+            let mut c = self.head[v]
+            while c >= 0 {
+                let vc = self.n_view[c]
+                if self.vw_origin[va] != self.vw_origin[vc] && self.overlap(self.vw_place[va], self.vw_place[vc]) {
+                    return true
+                }
+                c = self.n_next[c]
+            }
+            a = self.n_next[a]
+        }
+        return false
+    }
+
+    fn first_place(&self, x: Int64) -> Int64 {
+        return if self.head[x] < 0 { -1 } else { self.vw_place[self.n_view[self.head[x]]] }
+    }
+
+    /// Source position of `v`: that of the variable it was read from.
+    fn position(&self, ir: &IrModule, v: Int64) -> (Int64, Int64) {
+        let mut i = v
+        while i >= self.first && ir.inst_lines[i] == 0 {
+            let op = ir.inst_ops[i]
+            let reads = op == IR_OP_FIELD_GET || op == IR_OP_TUPLE_GET || is_inner_read(op)
+            i = if reads { ir.inst_lhs[i] } else { -1 }
+        }
+        if i >= self.first {
+            return (ir.inst_lines[i], ir.inst_cols[i])
+        }
+        // The nearest earlier read of a variable.
+        i = v
+        while i >= self.first && ir.inst_lines[i] == 0 {
+            i = i - 1
+        }
+        return if i >= self.first { (ir.inst_lines[i], ir.inst_cols[i]) } else { (0, 0) }
+    }
+
+    fn fail(&mut self, ir: &IrModule, kind: Int64, place: Int64, v: Int64) -> Unit {
+        let at = self.position(ir, v)
+        let name = if place >= 0 { self.place_name(ir, place) } else { "" }
+        if kind == E_MOVED {
+            self.found.error("E0402", "use of moved value `" + name + "`", at.0, at.1, 0, 0)
+        } else if kind == E_CHANGE {
+            self.found.error("E0403", "cannot change `" + name + "` while a value read from it is still in use", at.0, at.1, 0, 0)
+        } else if kind == E_TWICE {
+            self.found.error("E0402", "`" + name + "` is used twice here, and both would share its contents", at.0, at.1, 0, 0)
+        } else if place >= 0 {
+            self.found.error("E0402", "cannot take a collection out of `" + name + "`, which still owns it", at.0, at.1, 0, 0)
+        } else {
+            self.found.error("E0402", "cannot take a collection that still belongs to its owner", at.0, at.1, 0, 0)
+        }
+    }
+
+    /// `v` is stored somewhere else by instruction `i`: every place it views must give it up.
+    fn take(
+    &mut self,
+    ir: &IrModule,
+    b: Int64,
+    i: Int64,
+    v: Int64,
+    report: Bool,
+    ) -> Unit {
+        let at = v - self.first
+        if !self.has_facts(at) {
+            return
+        }
+        if report {
+            let mut bad = self.foreign[at]
+            self.prune_active(i)
+            let mut k = 0
+            while k < self.active.len() + self.wide.len() && !bad {
+                let c = if k < self.active.len() { self.active[k] } else { self.wide[k - self.active.len()] }
+                // Values that only name a place (`&x`, `x.f`) matter while something reads them.
+                bad = c != at && self.meets(c, at) && self.in_use(ir, b, i, k) >= 0
+                k = k + 1
+            }
+            if bad {
+                let p = self.first_place(at)
+                self.fail(ir, E_KEEP, p, v)
+                return
+            }
+        }
+        if !self.foreign[at] {
+            let mut n = self.head[at]
+            while n >= 0 {
+                let p = self.vw_place[self.n_view[n]]
+                if !has_int(self.moved.as_slice(), p) {
+                    self.moved.push(p)
+                }
+                n = self.n_next[n]
+            }
+        }
+    }
+
+    fn check_change(&mut self, ir: &IrModule, kd: &Kinds, b: Int64, i: Int64, place: Int64) -> Unit {
+        self.prune_active(i)
+        let mut k = 0
+        while k < self.active.len() + self.wide.len() {
+            let x = if k < self.active.len() { self.active[k] } else { self.wide[k - self.active.len()] }
+            let mut n = self.head[x]
+            let mut hit = -1
+            while n >= 0 && hit < 0 {
+                let vw = self.n_view[n]
+                if self.vw_origin[vw] != i - self.first && self.overlap(self.vw_place[vw], place) {
+                    hit = self.vw_place[vw]
+                }
+                n = self.n_next[n]
+            }
+            if hit >= 0 {
+                let counts = if x < self.count { is_collection(ir, kd, self.first + x) } else { !self.is_ref_local(ir, x - self.count) }
+                if counts && self.in_use(ir, b, i, k) >= 0 {
+                    self.fail(ir, E_CHANGE, hit, i)
+                    return
+                }
+            }
+            k = k + 1
+        }
+    }
+
+    /// One instruction that receives the same place twice: `f(s.v, s.v)`, `D { a: s.v, b: s.v }`.
+    fn check_twice(&mut self, ir: &IrModule, kd: &Kinds, i: Int64, ops: &Vec<Int64>) -> Unit {
+        let literal = ir.inst_ops[i] != IR_OP_CALL
+        let mut a = 0
+        while a < ops.len() {
+            let va = ops[a] - self.first
+            if self.head[va] >= 0 && is_collection(ir, kd, ops[a]) {
+                let mut c = 0
+                while c < ops.len() {
+                    let vc = ops[c] - self.first
+                    if c != a && self.head[vc] >= 0 && self.meets(va, vc) && (!literal || is_collection(ir, kd, ops[c])) {
+                        let p = self.first_place(va)
+                        self.fail(ir, E_TWICE, p, ops[a])
+                        return
+                    }
+                    c = c + 1
+                }
+            }
+            a = a + 1
+        }
+    }
+
+    /// Applies block `b` to the set of moved places, reporting errors when `report` is set.
+    fn walk(&mut self, ir: &IrModule, kd: &Kinds, b: Int64, report: Bool) -> Unit {
+        let st = ir.bb_inst_starts[self.bs + b]
+        let n = ir.bb_inst_counts[self.bs + b]
+        let mut ops = Vec::<Int64>::new()
+        let mut lit = Vec::<Int64>::new()
+        while self.active.len() > 0 {
+            let _ = self.active.pop()
+        }
+        let mut i = st
+        while i < st + n {
+            let op = ir.inst_ops[i]
+            if op == IR_OP_LOCAL_GET {
+                let l = ir.inst_lhs[i] - self.ls
+                if report && (self.moved.len() > 0 || ir.inst_own_kinds[i] == OWN_BORROW_MUT) && !self.is_ref_local(ir, l) && holds_collection(kd, ir.inst_tys[i], ir.inst_subs[i]) {
+                    self.reads = Vec::<Int64>::new()
+                    let root = self.place(-1, l)
+                    let at = i - self.first
+                    self.touched(ir, at, root)
+                    let mut hit = -1
+                    let mut a = 0
+                    while a < self.reads.len() && hit < 0 {
+                        let mut m = 0
+                        while m < self.moved.len() && hit < 0 {
+                            if self.overlap(self.reads[a], self.moved[m]) {
+                                hit = self.moved[m]
+                            }
+                            m = m + 1
+                        }
+                        a = a + 1
+                    }
+                    if hit >= 0 {
+                        self.fail(ir, E_MOVED, hit, i)
+                    } else if ir.inst_own_kinds[i] == OWN_BORROW_MUT && self.reads.len() > 0 {
+                        let p = self.reads[0]
+                        self.check_change(ir, kd, b, i, p)
+                    }
+                }
+            } else if self.may_take(op) {
+                while ops.len() > 0 {
+                    let _ = ops.pop()
+                }
+                operands_of(ir, i, self.first, &mut ops)
+                if report && (op == IR_OP_CALL || is_literal(op)) {
+                    self.check_twice(ir, kd, i, &ops)
+                }
+                let mut a = 0
+                while a < ops.len() {
+                    if self.has_facts(ops[a] - self.first) && is_collection(ir, kd, ops[a]) && self.stores(ir, i, ops[a]) {
+                        self.take(ir, b, i, ops[a], report)
+                    }
+                    a = a + 1
+                }
+                if op == IR_OP_LOCAL_SET {
+                    let l = ir.inst_lhs[i] - self.ls
+                    let root = self.place(-1, l)
+                    self.forget(root)
+                } else if op == IR_OP_FIELD_SET {
+                    let p = self.place_written(ir, i)
+                    if p >= 0 {
+                        self.forget(p)
+                    }
+                } else if report && op == IR_OP_VEC_PUSH && self.pushes_to(ir, i) >= 0 && self.pushes_to(ir, i) < self.count {
+                    // `[a, b]` is one literal: gather its elements until another vector starts.
+                    if lit.len() > 0 && ir.inst_lhs[lit[0]] != ir.inst_lhs[i] {
+                        while lit.len() > 0 {
+                            let _ = lit.pop()
+                        }
+                    }
+                    let v = ir.inst_rhs[i]
+                    let mut a = 0
+                    while a < lit.len() {
+                        let w = ir.inst_rhs[lit[a]]
+                        if self.meets(w - self.first, v - self.first) && is_collection(ir, kd, v) && is_collection(ir, kd, w) {
+                            let p = self.first_place(v - self.first)
+                            self.fail(ir, E_TWICE, p, v)
+                            a = lit.len()
+                        }
+                        a = a + 1
+                    }
+                    lit.push(i)
+                }
+            }
+            if report && self.u_last[i - self.first] > i {
+                let k = i - self.first
+                self.active.push(k)
+            }
+            i = i + 1
+        }
+        if ir.bb_term_kinds[self.bs + b] == IR_TERM_RETURN {
+            let v = ir.bb_term_vals[self.bs + b]
+            if v >= self.first && self.has_facts(v - self.first) && is_collection(ir, kd, v) {
+                self.take(ir, b, st + n, v, report)
+            }
+        }
+    }
+
+    fn may_take(&self, op: Int64) -> Bool {
+        return op == IR_OP_LOCAL_SET || op == IR_OP_CALL || op == IR_OP_VEC_PUSH || op == IR_OP_VEC_SET || op == IR_OP_SLICE_SET || op == IR_OP_MAP_INSERT || op == IR_OP_FIELD_SET || op == IR_OP_BOX_NEW || op == IR_OP_BOX_SET || op == IR_OP_PTR_WRITE || is_literal(op)
+    }
+
+    /// `place` holds a new value: nothing inside it is moved any more.
+    fn forget(&mut self, place: Int64) -> Unit {
+        if self.moved.len() == 0 {
+            return
+        }
+        let mut ms = self.moved.clone()
+        let mut kept = 0
+        let mut m = 0
+        while m < ms.len() {
+            let p = ms[m]
+            if !(self.overlap(p, place) && self.pl_depth[p] >= self.pl_depth[place]) {
+                ms[kept] = p
+                kept = kept + 1
+            }
+            m = m + 1
+        }
+        while ms.len() > kept {
+            let _ = ms.pop()
+        }
+        self.moved = ms
+    }
+
+    /// Whether the function stores or returns a collection that belongs to its caller.
+    fn keeps_foreign(&self, ir: &IrModule, kd: &Kinds) -> Bool {
+        let mut ops = Vec::<Int64>::new()
+        let mut k = 0
+        while k < self.count {
+            let i = self.first + k
+            if self.may_take(ir.inst_ops[i]) {
+                while ops.len() > 0 {
+                    let _ = ops.pop()
+                }
+                operands_of(ir, i, self.first, &mut ops)
+                let mut a = 0
+                while a < ops.len() {
+                    if self.foreign[ops[a] - self.first] && is_collection(ir, kd, ops[a]) && self.stores(ir, i, ops[a]) {
+                        return true
+                    }
+                    a = a + 1
+                }
+            }
+            k = k + 1
+        }
+        let mut b = 0
+        while b < self.nb {
+            let v = ir.bb_term_vals[self.bs + b]
+            if ir.bb_term_kinds[self.bs + b] == IR_TERM_RETURN && v >= self.first && self.foreign[v - self.first] && is_collection(ir, kd, v) {
+                return true
+            }
+            b = b + 1
+        }
+        return false
+    }
+
+    /// Blocks reached from the entry, each after at least one block that leads to it.
+    fn reachable(&self, ir: &IrModule) -> Vec<Int64> {
+        let mut seen = Vec::<Bool>::new()
+        let mut b = 0
+        while b < self.nb {
+            seen.push(b == 0)
+            b = b + 1
+        }
+        let mut out = [0]
+        let mut at = 0
+        while at < out.len() {
+            let gb = self.bs + out[at]
+            let tk = ir.bb_term_kinds[gb]
+            let mut w = 0
+            while w < 2 {
+                let t = if w == 0 { ir.bb_term_then[gb] - self.bs } else { ir.bb_term_else[gb] - self.bs }
+                let goes = tk == IR_TERM_BRANCH || (tk == IR_TERM_JUMP && w == 0)
+                if goes && t >= 0 && t < self.nb && !seen[t] {
+                    let ss = seen.as_mut_slice()
+                    ss[t] = true
+                    out.push(t)
+                }
+                w = w + 1
+            }
+            at = at + 1
+        }
+        return out
+    }
+
+    /// Follows the moved places through the function, then reports errors once.
+    fn report(&mut self, ir: &IrModule, kd: &Kinds) -> Unit {
+        let order = self.reachable(ir)
+        // Places moved on entry to each block.
+        let mut entry = Vec::<Vec<Int64>>::new()
+        let mut b = 0
+        while b < self.nb {
+            entry.push(Vec::<Int64>::new())
+            b = b + 1
+        }
+        let mut again = true
+        while again {
+            again = false
+            let mut k = 0
+            while k < order.len() {
+                let x = order[k]
+                self.moved = entry[x].clone()
+                self.walk(ir, kd, x, false)
+                let gb = self.bs + x
+                let tk = ir.bb_term_kinds[gb]
+                let mut w = 0
+                while w < 2 && self.moved.len() > 0 {
+                    let t = if w == 0 { ir.bb_term_then[gb] - self.bs } else { ir.bb_term_else[gb] - self.bs }
+                    if (tk == IR_TERM_BRANCH || (tk == IR_TERM_JUMP && w == 0)) && t >= 0 && t < self.nb {
+                        let mut m = 0
+                        while m < self.moved.len() {
+                            if !has_int(entry[t].as_slice(), self.moved[m]) {
+                                entry[t].push(self.moved[m])
+                                again = true
+                            }
+                            m = m + 1
+                        }
+                    }
+                    w = w + 1
+                }
+                k = k + 1
+            }
+        }
+        let mut k = 0
+        while k < order.len() {
+            let x = order[k]
+            self.moved = entry[x].clone()
+            self.walk(ir, kd, x, true)
+            k = k + 1
+        }
+    }
+}
+
+fn facts_of(ir: &IrModule, kd: &Kinds, fi: Int64, foreign_params: Bool) -> Shares {
+    let mut s = Shares::new(ir, fi, foreign_params)
+    s.changed = true
+    while s.changed {
+        s.changed = false
+        s.propagate(ir, kd)
+    }
+    return s
+}
+
+/// Checks every function of `ir`.
+pub fn check_sharing(ir: &IrModule, diags: &mut DiagBag) -> Unit {
+    let kd = kinds_of(ir)
+    let mut fi = 0
+    while fi < ir.fn_names.len() {
+        let name = ir.fn_names[fi]
+        if !name.starts_with("__clone_") && ir.fn_bb_counts[fi] > 0 {
+            let mut s = facts_of(ir, &kd, fi, false)
+            if s.any_facts() {
+                s.collect_users(ir)
+                s.report(ir, &kd)
+                let mut e = 0
+                while e < s.found.codes.len() {
+                    diags.error(s.found.codes[e], s.found.messages[e], s.found.lines[e], s.found.cols[e], 0, 0)
+                    e = e + 1
+                }
+            }
+            // A function used as a value may be handed elements that stay in their collection.
+            if name.starts_with("__fnwrap_") {
+                let mut i = s.first
+                while i < s.first + s.count {
+                    if ir.inst_ops[i] == IR_OP_CALL {
+                        let target = ir.inst_lhs[i]
+                        let t = facts_of(ir, &kd, target, true)
+                        if t.keeps_foreign(ir, &kd) {
+                            let at = t.position(ir, t.first + t.count - 1)
+                            diags.error("E0402", "`" + ir.fn_names[target] + "` keeps or changes the collection it receives, so it cannot be used as a value", at.0, at.1, 0, 0)
+                        }
+                    }
+                    i = i + 1
+                }
+            }
+        }
+        fi = fi + 1
+    }
+}

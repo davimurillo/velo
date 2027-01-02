@@ -1654,6 +1654,12 @@ impl Checker {
     }
 
     fn check_root_mutable(&mut self, eid: Int64, action: String) -> Unit {
+        let through = action.starts_with("call ")
+        self.check_mutable_at(eid, action, through)
+    }
+
+    /// `through`: the action changes what `eid` holds, so `let mut r = &x` is not enough.
+    fn check_mutable_at(&mut self, eid: Int64, action: String, through: Bool) -> Unit {
         if eid < 0 {
             return
         }
@@ -1661,9 +1667,10 @@ impl Checker {
         if k == EXPR_IDENT {
             let name = self.ast.expr_texts[eid]
             let idx = self.lookup_local(name + "")
-            if idx >= 0 && !self.var_muts[idx] {
+            if idx >= 0 {
                 let vty = self.var_types[idx]
-                if !vty.starts_with("&mut ") && !vty.starts_with("&mut [") {
+                let read_only = if self.var_muts[idx] { through && vty.starts_with("&") } else { true }
+                if read_only && !vty.starts_with("&mut ") && !vty.starts_with("&mut [") {
                     let el = self.ast.expr_lines[eid]
                     let ec = self.ast.expr_cols[eid]
                     self.err_at(
@@ -1678,7 +1685,7 @@ impl Checker {
         }
         if k == EXPR_FIELD || k == EXPR_INDEX || k == EXPR_SLICE || k == EXPR_TUPLE_INDEX {
             let lhs = self.ast.expr_lhs[eid]
-            self.check_root_mutable(lhs, action)
+            self.check_mutable_at(lhs, action, true)
         }
     }
 
@@ -2833,6 +2840,18 @@ impl Checker {
                     return self.check_fn_call_args(sig_idx, arg_start, argc, owner_key, line, col)
                 },
                 None => {},
+            }
+
+            // `.clone()`: an independent copy (VELO-SPEC-047)
+            if mname == "clone" {
+                if argc != 0 {
+                    self.err_at("E0303", "`.clone()` takes 0 arguments", line, col)
+                }
+                if base_ty.starts_with("&mut [") || base_ty == "Arena" || base_ty.starts_with("TaskGroup<") || base_ty.starts_with("TaskReport<") {
+                    self.err_at("E0301", "`" + base_ty + "` cannot be cloned", line, col)
+                    return "<unknown>"
+                }
+                return base_ty
             }
 
             // Functional combinators (`.map`, `.filter`, `.fold`) on `Vec<T>`, `&[T]`, `&mut [T]`

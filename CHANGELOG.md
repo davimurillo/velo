@@ -8,6 +8,48 @@
 
 ---
 
+## `v0.10.0` (in development)
+
+### Memory Released During Loops in WASM (`VELO-SPEC-045`)
+- A long loop releases what its past iterations created and keeps only what is still in use. A program with 3 million iterations of `Result`, `struct` and text goes from `251 MB` to `9 MB`, in the same time. It fits in `1 MB` of WASM memory. Loops that build many large lists with `push` take about 9% longer, using `11 MB` instead of `380 MB`.
+- It does not apply when the loop modifies a `HashMap` that is still in use or stores text or elements through a `&mut` parameter.
+
+### Fixed: Copies That Changed the Original (`VELO-SPEC-046`)
+- In WASM, changing a `struct` or tuple read from a `Result` with `unwrap()` or `?` also changed the value stored in the `Result`. Native code was correct.
+- The `veloc` compiler had the same bug with almost any copy: variables, fields, `Vec`, `HashMap`, `Option`, parameters and closures. All three code generators now give the same result.
+
+### One Owner per Collection (`VELO-SPEC-047`)
+- **Behavior change:** some programs no longer compile. `let mut row = table[0]` followed by `table` gave two variables that shared the same `Vec`: changing one changed the other. It is now an error (`E0402` or `E0403`) that suggests what to write instead. Reading (`let row = table[0]`) still copies nothing.
+- New `.clone()` for an independent copy of any value: `Vec`, `HashMap`, `HashSet`, `Box`, `Option`, `Result`, `struct`, `enum` and tuples.
+- Elements can be changed in place: `table[0].push(5)`, `orders[i].lines.push(x)` and `&mut table[0]`.
+- The rule is checked when compiling. It adds no work when the program runs.
+
+### Memory Released in Native Code (`VELO-SPEC-048`)
+- Native programs now release memory when a function returns and during long loops, like WASM. 200,000 copies of a list go from `4 GB` to `2 MB` and run 10 times faster; 3 million texts go from `98 MB` to `2 MB`, 40% faster. Native `veloc` compiles itself in `222 MB` instead of `1,486 MB`, 20% faster.
+- It does not apply to loops that modify a `HashMap` still in use, closures or external code, nor to programs that export functions to C.
+
+### Several Threads in Native Code (`VELO-SPEC-049`)
+- Native programs share the calls of `.map`, `.filter` and `TaskGroup` among the cores when that saves time, without changing the program. On 12 cores, a `.map` with calculations and text goes from `669 ms` to `72 ms`, and a group of 40 tasks from `406 ms` to `58 ms`.
+- The result is always that of one thread: same order, same errors, same cancellations. Functions with effects, or that change what they captured, run on one thread.
+- Small work is not shared, and a program that never shares work does not get slower. `VELO_THREADS=n` sets the maximum; `VELO_THREADS=1` turns it off.
+- WASM still uses one thread.
+
+### Files, Text and Devices Without Extra Copies (`VELO-SPEC-050`)
+- Existing programs do less work. In native code, with a `73 MB` file, `read_to_string` goes from `44 ms` and `293 MB` to `21 ms` and `74 MB`, and splitting it into 3 million lines from `309 ms` to `64 ms`. In WASM, from `170 ms` to `61 ms` and from `340 ms` to `121 ms`.
+- New in `std::fs`: `open_read`, `create` and `append` work in parts, so a file of any size needs little memory. Reading those 3 million lines one by one uses `2 MB`. They also work with devices and pipes, which deliver data as it arrives.
+- New `std::io::output()` groups small writes. Writing a million lines to a file goes from `1,576 ms` with `print` to `27 ms`. What is pending is lost if the program ends without `flush` or `close`; `print` still writes each line at once.
+- `veloc` does not have the new functions yet.
+
+### Faster Lists in Native Code
+- Reading and changing elements of a list takes fewer instructions. Native `veloc` compiles itself 15% faster. A loop that only does `push` in a list of lists takes 4% longer.
+
+### Fixed
+- `let mut r = &x` allowed changing `x` even if it was immutable. It is now `E0401`.
+- Programs with `Decimal` compiled to a different file each time, although equivalent. The same program now always gives the same file.
+- In native code, repeated reads and writes through a pointer could be removed. Each one now happens, in order, as devices need.
+- In native code, a loop with millions of `String::from_utf8` or file operations ran out of stack and crashed.
+- The compiler never finished if a variable was moved in several places inside nested loops.
+
 ## `v0.9.0`
 
 ### Unboxed `Decimal` in WASM (`VELO-SPEC-041`)

@@ -9,8 +9,8 @@
 //! minimal browser/Node.js WASI shims (`fd_write` + `proc_exit`).
 
 use crate::wasm_bin::{BlockType, FuncBody, ValType, WasmModule};
-use crate::wasm_runtime::{IO_NL_BYTE, MOCK_RNG_INIT, MOCK_RNG_STATE, RuntimeFuncs, StaticData};
-use velo_ir::{InstKind, IrModule};
+use crate::wasm_runtime::{IO_IOVEC, IO_NL_BYTE, IO_NWRITTEN, MOCK_RNG_INIT, MOCK_RNG_STATE, RuntimeFuncs, StaticData};
+use velo_ir::{InstKind, IrModule, SysOp};
 use velo_rt_abi::AbiStatus;
 
 /// Which modular WASI Preview 1 capability families the IR module actually uses.
@@ -22,6 +22,8 @@ pub struct WasiImportNeeds {
     pub need_env_var: bool,
     pub need_random: bool,
     pub need_clock: bool,
+    /// Operations of `InstKind::Sys` by their number.
+    pub sys: [bool; SysOp::ALL.len()],
 }
 
 impl WasiImportNeeds {
@@ -34,6 +36,10 @@ impl WasiImportNeeds {
                         InstKind::FsReadBytes(_)
                         | InstKind::FsWriteBytes { .. }
                         | InstKind::FsExists(_) => needs.need_fs = true,
+                        InstKind::Sys { op, .. } => {
+                            needs.sys[op as usize] = true;
+                            needs.need_fs |= !op.is_pure() && op != SysOp::IoWrite;
+                        }
                         InstKind::IoReadLineBytes => needs.need_stdin = true,
                         InstKind::EnvArgs => needs.need_env_args = true,
                         InstKind::EnvVar(_) => needs.need_env_var = true,
@@ -569,10 +575,14 @@ fn build_wasi_open_path(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.i32_const(1); // LOOKUP_SYMLINK_FOLLOW
     b.local_get(rel_ptr);
     b.local_get(rel_len);
-    b.local_get(2); // oflags
+    b.local_get(2); // oflags, with the fdflags in the high half
+    b.i32_const(0xFFFF);
+    b.i32_and();
     b.local_get(3); // fs_rights_base
     b.local_get(3); // fs_rights_inheriting
-    b.i32_const(0); // fdflags
+    b.local_get(2);
+    b.i32_const(16);
+    b.i32_shr_u(); // fdflags
     b.local_get(out_fd);
     b.call(rt.m19.wasi_path_open.unwrap());
     b.local_set(oerr);
@@ -633,9 +643,6 @@ fn build_fs_read_bytes(m: &mut WasmModule, rt: &RuntimeFuncs) {
     let mut b = FuncBody::new();
     let fd = 1 + b.add_local(ValType::I32);
     let vec = 1 + b.add_local(ValType::I32);
-    let chunk = 1 + b.add_local(ValType::I32);
-    let iov = 1 + b.add_local(ValType::I32);
-    let nread_ptr = 1 + b.add_local(ValType::I32);
     let nread = 1 + b.add_local(ValType::I32);
     let cur_len = 1 + b.add_local(ValType::I32);
     let err = 1 + b.add_local(ValType::I32);
@@ -663,34 +670,39 @@ fn build_fs_read_bytes(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.end();
 
     b.i32_const(1);
-    b.i32_const(256);
+    b.i32_const(4096);
     b.call(rt.vec_new);
     b.local_set(vec);
 
-    b.i32_const(4096);
-    b.call(rt.alloc);
-    b.local_set(chunk);
-    b.i32_const(16);
-    b.call(rt.alloc);
-    b.local_set(iov);
-    b.local_get(iov);
-    b.i32_const(8);
-    b.i32_add();
-    b.local_set(nread_ptr);
-
     b.block(BlockType::Empty);
     b.loop_(BlockType::Empty);
-    b.local_get(iov);
-    b.local_get(chunk);
+    b.local_get(vec);
+    b.i32_load(2, 4);
+    b.local_set(cur_len);
+    b.local_get(vec);
+    b.local_get(cur_len);
+    b.i32_const(1);
+    b.i32_add();
+    b.call(rt.vec_ensure_cap);
+
+    // Directly to the free part of the buffer.
+    b.i32_const(IO_IOVEC);
+    b.local_get(vec);
+    b.i32_load(2, 0);
+    b.local_get(cur_len);
+    b.i32_add();
     b.i32_store(2, 0);
-    b.local_get(iov);
-    b.i32_const(4096);
+    b.i32_const(IO_IOVEC);
+    b.local_get(vec);
+    b.i32_load(2, 8);
+    b.local_get(cur_len);
+    b.i32_sub();
     b.i32_store(2, 4);
 
     b.local_get(fd);
-    b.local_get(iov);
+    b.i32_const(IO_IOVEC);
     b.i32_const(1);
-    b.local_get(nread_ptr);
+    b.i32_const(IO_NWRITTEN);
     b.call(rt.m19.wasi_fd_read.unwrap());
     b.local_set(err);
 
@@ -706,31 +718,11 @@ fn build_fs_read_bytes(m: &mut WasmModule, rt: &RuntimeFuncs) {
     b.return_();
     b.end();
 
-    b.local_get(nread_ptr);
+    b.i32_const(IO_NWRITTEN);
     b.i32_load(2, 0);
-    b.local_set(nread);
-    b.local_get(nread);
+    b.local_tee(nread);
     b.i32_eqz();
     b.br_if(1);
-
-    b.local_get(vec);
-    b.i32_load(2, 4);
-    b.local_set(cur_len);
-
-    b.local_get(vec);
-    b.local_get(cur_len);
-    b.local_get(nread);
-    b.i32_add();
-    b.call(rt.vec_ensure_cap);
-
-    // mem_copy(vec.data + cur_len, chunk, nread)
-    b.local_get(vec);
-    b.i32_load(2, 0);
-    b.local_get(cur_len);
-    b.i32_add();
-    b.local_get(chunk);
-    b.local_get(nread);
-    b.call(rt.mem_copy);
 
     b.local_get(vec);
     b.local_get(cur_len);

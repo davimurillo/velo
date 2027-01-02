@@ -5,13 +5,17 @@
 
 pub mod bindings;
 pub mod llvm;
+mod llvm_region;
 pub mod wasm_bin;
 mod wasm_m14_runtime;
 mod wasm_m17_runtime;
 mod wasm_m19_runtime;
 mod wasm_m20_runtime;
+mod wasm_copy;
+mod wasm_loop;
 mod wasm_region;
 mod wasm_runtime;
+mod wasm_sys;
 mod wasm_unbox;
 
 pub use bindings::{emit_c_header, emit_web_bindings};
@@ -20,7 +24,7 @@ pub use llvm::LlvmIrBackend;
 use std::collections::{HashMap, HashSet};
 use velo_diagnostics::Diagnostic;
 use velo_ir::{
-    CmpOp, ExternFuncId, FuncId, InstKind, IrFunction, IrModule, IrType, Terminator, ValueId,
+    CmpOp, ExternFuncId, FuncId, InstKind, IrFunction, IrModule, IrType, SysOp, Terminator, ValueId,
 };
 use velo_rt_abi::AbiStatus;
 use velo_span::Span;
@@ -148,6 +152,8 @@ impl CodegenBackend for WasmWasiBackend {
         }
 
         let regions = wasm_region::build_regions(ir, &mut wasm, &rt);
+        let loops = wasm_loop::build_loops(ir, &mut wasm, &rt, &regions);
+        let fresh_results = wasm_copy::fresh_result_functions(ir);
 
         // Emit all user IR functions
         for func in &ir.functions {
@@ -163,6 +169,8 @@ impl CodegenBackend for WasmWasiBackend {
                 &ir_strings,
                 &dec_consts,
                 &regions,
+                &loops,
+                &fresh_results,
             )?;
             wasm.set_func_body(widx, body);
         }
@@ -445,6 +453,8 @@ fn compile_function(
     strings: &[(i32, i32)],
     dec_consts: &HashMap<(bool, u128, u8), i32>,
     regions: &wasm_region::Regions,
+    loops: &wasm_loop::Loops,
+    fresh_results: &HashSet<FuncId>,
 ) -> Result<FuncBody, Diagnostic> {
     let mut b = FuncBody::new();
     let param_count = func.params.len() as u32;
@@ -481,6 +491,9 @@ fn compile_function(
     let tmp_i64_2 = param_count + b.add_local(ValType::I64);
     let region_mark = param_count + b.add_local(ValType::I32);
 
+    let loops = loops.for_function(func, &mut b, param_count);
+    let owned_results = wasm_copy::owned_results(func, fresh_results);
+
     let is_void_extern = func.extern_abi.is_some() && func.return_type == IrType::Unit;
 
     let ctx = EmitCtx {
@@ -497,6 +510,8 @@ fn compile_function(
         nonzero_ints: &nonzero_ints,
         const_ptrs: &const_ptrs,
         regions,
+        loops: &loops,
+        owned_results: &owned_results,
         region_mark,
         tmp_ptr,
         tmp_ptr2,
@@ -562,6 +577,7 @@ fn compile_function(
         // Depth to jump back to outer dispatch loop from handler idx:
         // There are (n - 1 - idx) outer blocks still open, plus the loop itself -> depth = (n - 1 - idx)
         let loop_depth = (n - 1 - idx) as u32;
+        ctx.loops.emit_edge(&mut b, &ctx, idx, &bb.terminator, Default::default);
         wasm_unbox::emit_terminator(&mut b, &bb.terminator, &ctx, pc, is_void_extern, loop_depth, |t| {
             t as i32
         });
@@ -587,11 +603,25 @@ struct EmitCtx<'a> {
     const_ptrs: &'a HashMap<ValueId, i32>,
     /// Callees whose allocations are released on return (VELO-SPEC-042).
     regions: &'a wasm_region::Regions,
+    /// Loops that release memory at their back edges (VELO-SPEC-045).
+    loops: &'a wasm_loop::FuncLoops<'a>,
+    /// Results whose payload needs no copy when read (VELO-SPEC-046).
+    owned_results: &'a HashSet<ValueId>,
     region_mark: u32,
     tmp_ptr: u32,
     tmp_ptr2: u32,
     tmp_i64: u32,
     tmp_i64_2: u32,
+}
+
+/// Turns the address of a place into a reference to it: aggregates are referenced by address, any
+/// other value (a `Vec` is a handle) by itself.
+fn load_unless_aggregate(b: &mut FuncBody, ref_ty: &IrType) {
+    if let IrType::Ref { inner, .. } = ref_ty
+        && !inner.is_aggregate()
+    {
+        emit_wasm_load(b, inner, 0);
+    }
 }
 
 fn emit_wasm_load(b: &mut FuncBody, ty: &IrType, off: u32) {
@@ -1620,7 +1650,14 @@ fn emit_inst(
             b.local_set(dst);
         }
         InstKind::StrFromUtf8(bytes_v) => {
-            b.local_get(get(*bytes_v));
+            let v = get(*bytes_v);
+            b.local_get(v);
+            b.i32_load(2, 0);
+            b.local_get(v);
+            b.i32_load(2, 4);
+            b.call(rt.mem_clone);
+            b.local_get(v);
+            b.i32_load(2, 4);
             b.call(rt.str_from_utf8);
             b.local_set(dst);
         }
@@ -1784,8 +1821,15 @@ fn emit_inst(
             b.i32_ne();
             b.local_set(dst);
         }
-        InstKind::TaskEffectBarrier => {
+        InstKind::TaskEffectBarrier
+        | InstKind::BatchNext { .. }
+        | InstKind::BatchEnd(_) => {
             b.i32_const(0);
+            b.local_set(dst);
+        }
+        // WASM has one thread: every call is made when its result is asked for.
+        InstKind::BatchStart { .. } => {
+            b.i64_const(0);
             b.local_set(dst);
         }
         InstKind::ErrorFromCode(v) => {
@@ -1905,6 +1949,51 @@ fn emit_inst(
                 emit_wasm_load(b, &inst.ty, 0);
             }
             b.local_set(dst);
+        }
+        InstKind::VecElemRef { vec, index } => {
+            b.local_get(get(*vec));
+            b.local_get(get(*index));
+            b.call(rt.vec_elem_ptr);
+            load_unless_aggregate(b, &inst.ty);
+            b.local_set(dst);
+        }
+        InstKind::SliceElemRef { slice, index } => {
+            let IrType::Ref { inner, .. } = &inst.ty else { unreachable!("checked by the verifier") };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, inner);
+            b.local_get(get(*slice));
+            b.i32_wrap_i64();
+            b.local_get(get(*slice));
+            b.i64_const(32);
+            b.i64_shr_u();
+            b.i32_const(elem_sz as i32);
+            b.local_get(get(*index));
+            b.call(rt.slice_elem_ptr);
+            load_unless_aggregate(b, &inst.ty);
+            b.local_set(dst);
+        }
+        InstKind::VecCopy(src) => {
+            let IrType::Vec(elem) = &inst.ty else { unreachable!("checked by the verifier") };
+            let (elem_sz, _) = wasm_type_layout(ctx.module, elem);
+            b.i32_const(elem_sz as i32);
+            b.local_get(get(*src));
+            b.i32_load(2, 4);
+            b.i32_const(4); // capacity: the length, and at least 4
+            b.i32_or();
+            b.call(rt.vec_new);
+            b.local_set(dst);
+            b.local_get(dst);
+            b.local_get(get(*src));
+            b.i32_load(2, 4);
+            b.i32_store(2, 4);
+            b.local_get(dst);
+            b.i32_load(2, 0);
+            b.local_get(get(*src));
+            b.i32_load(2, 0);
+            b.local_get(get(*src));
+            b.i32_load(2, 4);
+            b.i32_const(elem_sz as i32);
+            b.i32_mul();
+            b.call(rt.mem_copy);
         }
         InstKind::VecSet { vec, index, value } => {
             let elem_ty = val_slots[value].1.clone();
@@ -2516,6 +2605,15 @@ fn emit_inst(
             if ir_to_valtype(&inst.ty) == ValType::I32 {
                 b.i32_wrap_i64();
             }
+            // A `Copy` payload stays in the `Result`: changing what was read must not change it.
+            if inst.ty.is_aggregate()
+                && ctx.module.is_type_copy(&inst.ty)
+                && !ctx.owned_results.contains(res)
+            {
+                let (sz, _) = wasm_type_layout(ctx.module, &inst.ty);
+                b.i32_const(sz as i32);
+                b.call(rt.mem_clone);
+            }
             b.local_set(dst);
         }
         InstKind::ResultUnwrapErr(res) => {
@@ -2592,6 +2690,16 @@ fn emit_inst(
             b.local_get(get(*v));
             b.call(rt.m19.eprint_str);
             b.i32_const(0);
+            b.local_set(dst);
+        }
+        InstKind::Sys { op, args } => {
+            args.iter().for_each(|a| b.local_get(get(*a)));
+            if *op != SysOp::StrBytes {
+                b.call(rt.sys[*op as usize].unwrap());
+            }
+            if inst.ty == IrType::Unit {
+                b.i32_const(0);
+            }
             b.local_set(dst);
         }
         InstKind::FsReadBytes(path) => {

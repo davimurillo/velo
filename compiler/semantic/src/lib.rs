@@ -1272,7 +1272,8 @@ impl<'a> Checker<'a> {
                         }
                         AssignTarget::Field { root, steps } => {
                             let is_mut_ref = matches!(root_ty, Type::Ref { mutable: true, .. });
-                            let is_mut_local = matches!(sym.kind, SymbolKind::Local { mutable: true });
+                            let is_mut_local = matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                && !matches!(root_ty, Type::Ref { mutable: false, .. });
                             if !is_mut_ref && !is_mut_local {
                                 self.diags.push(
                                     Diagnostic::error(
@@ -1290,7 +1291,8 @@ impl<'a> Checker<'a> {
                         }
                         AssignTarget::Index { root, index } => {
                             let is_mut_ref = matches!(root_ty, Type::Ref { mutable: true, .. });
-                            let is_mut_local = matches!(sym.kind, SymbolKind::Local { mutable: true });
+                            let is_mut_local = matches!(sym.kind, SymbolKind::Local { mutable: true })
+                                && !matches!(root_ty, Type::Ref { mutable: false, .. });
                             let base_ty = match &root_ty {
                                 Type::Ref { inner, .. } => inner.as_ref(),
                                 other => other,
@@ -1594,6 +1596,7 @@ impl<'a> Checker<'a> {
                             let is_mut_ref = matches!(root_ty, Some(Type::Ref { mutable: true, .. }));
                             if !matches!(sym.kind, SymbolKind::Local { mutable: true })
                                 && !(has_steps && is_mut_ref)
+                                || has_steps && !self.is_mutable_place(operand)
                             {
                                 self.diags.push(
                                     Diagnostic::error(
@@ -2265,6 +2268,21 @@ impl<'a> Checker<'a> {
                             }
                         }
                         return Type::Unit;
+                    }
+                    _ if let Some((params, result)) = sys_signature(name) => {
+                        if args.len() != params.len() {
+                            let msg = format!(
+                                "`{name}` expects {} arguments, found {}",
+                                params.len(),
+                                args.len()
+                            );
+                            self.diags.push(Diagnostic::error("E0303", msg, span));
+                        }
+                        for (a, p) in args.iter().zip(&params) {
+                            let t = self.check_expr(a, Some(p));
+                            self.require_same_type(p, &t, a.span, &format!("`{name}` argument"));
+                        }
+                        return result;
                     }
                     "__velo_fs_read_bytes" => {
                         if args.len() != 1 {
@@ -3374,12 +3392,7 @@ impl<'a> Checker<'a> {
                         ));
                     }
                     None => {
-                        let is_mut = self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                            let sym = self.res.symbol(sym_id);
-                            let root_ty = self.out.symbol_types.get(&sym_id);
-                            matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                        });
+                        let is_mut = self.is_mutable_place(receiver);
                         if !is_mut {
                             self.diags.push(
                                 Diagnostic::error(
@@ -3425,6 +3438,22 @@ impl<'a> Checker<'a> {
             other => (other, None),
         };
 
+        // `.clone()`: an independent copy (VELO-SPEC-047)
+        if method.name == "clone" {
+            if !args.is_empty() {
+                self.diags.push(Diagnostic::error("E0303", "`.clone()` takes 0 arguments", span));
+            }
+            if !self.is_cloneable(deref_recv, &mut Vec::new()) {
+                self.diags.push(Diagnostic::error(
+                    "E0301",
+                    format!("`{deref_recv}` cannot be cloned"),
+                    span,
+                ));
+                return Type::Poison;
+            }
+            return deref_recv.clone();
+        }
+
         // Vec<T>, &[T], and &mut [T] methods and functional combinators (VELO-SPEC-013, 016, 021)
         if let Type::Vec(elem_ty) | Type::Slice(elem_ty) | Type::MutSlice(elem_ty) = deref_recv {
             let is_vec = matches!(deref_recv, Type::Vec(_));
@@ -3454,12 +3483,7 @@ impl<'a> Checker<'a> {
                     let is_mut = match recv_mut_ref {
                         Some(true) => true,
                         Some(false) => false,
-                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                            let sym = self.res.symbol(sym_id);
-                            let root_ty = self.out.symbol_types.get(&sym_id);
-                            matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                        }),
+                        None => self.is_mutable_place(receiver),
                     };
                     if !is_mut {
                         self.diags.push(
@@ -3480,12 +3504,7 @@ impl<'a> Checker<'a> {
                     let is_mut = match recv_mut_ref {
                         Some(true) => true,
                         Some(false) => false,
-                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                            let sym = self.res.symbol(sym_id);
-                            let root_ty = self.out.symbol_types.get(&sym_id);
-                            matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                        }),
+                        None => self.is_mutable_place(receiver),
                     };
                     if !is_mut {
                         self.diags.push(
@@ -3521,12 +3540,7 @@ impl<'a> Checker<'a> {
                         let is_mut = match recv_mut_ref {
                             Some(true) => true,
                             Some(false) => false,
-                            None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                                let sym = self.res.symbol(sym_id);
-                                let root_ty = self.out.symbol_types.get(&sym_id);
-                                matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                    || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                            }),
+                            None => self.is_mutable_place(receiver),
                         };
                         if !is_mut {
                             self.diags.push(
@@ -3581,12 +3595,7 @@ impl<'a> Checker<'a> {
                         let is_mut = match recv_mut_ref {
                             Some(true) => true,
                             Some(false) => false,
-                            None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                                let sym = self.res.symbol(sym_id);
-                                let root_ty = self.out.symbol_types.get(&sym_id);
-                                matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                    || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                            }),
+                            None => self.is_mutable_place(receiver),
                         };
                         if !is_mut {
                             self.diags.push(
@@ -3669,12 +3678,7 @@ impl<'a> Checker<'a> {
                     let is_mut = match recv_mut_ref {
                         Some(true) => true,
                         Some(false) => false,
-                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                            let sym = self.res.symbol(sym_id);
-                            let root_ty = self.out.symbol_types.get(&sym_id);
-                            matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                        }),
+                        None => self.is_mutable_place(receiver),
                     };
                     if !is_mut {
                         self.diags.push(
@@ -3721,12 +3725,7 @@ impl<'a> Checker<'a> {
                     let is_mut = match recv_mut_ref {
                         Some(true) => true,
                         Some(false) => false,
-                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                            let sym = self.res.symbol(sym_id);
-                            let root_ty = self.out.symbol_types.get(&sym_id);
-                            matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                        }),
+                        None => self.is_mutable_place(receiver),
                     };
                     if !is_mut {
                         self.diags.push(
@@ -3784,12 +3783,7 @@ impl<'a> Checker<'a> {
                     let is_mut = match recv_mut_ref {
                         Some(true) => true,
                         Some(false) => false,
-                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                            let sym = self.res.symbol(sym_id);
-                            let root_ty = self.out.symbol_types.get(&sym_id);
-                            matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                        }),
+                        None => self.is_mutable_place(receiver),
                     };
                     if !is_mut {
                         self.diags.push(
@@ -3922,12 +3916,7 @@ impl<'a> Checker<'a> {
                 let is_mut = match recv_mut_ref {
                     Some(true) => true,
                     Some(false) => false,
-                    None => this.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                        let sym = this.res.symbol(sym_id);
-                        let root_ty = this.out.symbol_types.get(&sym_id);
-                        matches!(sym.kind, SymbolKind::Local { mutable: true })
-                            || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                    }),
+                    None => this.is_mutable_place(receiver),
                 };
                 if !is_mut {
                     this.diags.push(
@@ -4030,12 +4019,7 @@ impl<'a> Checker<'a> {
                     let is_mut = match recv_mut_ref {
                         Some(true) => true,
                         Some(false) => false,
-                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                            let sym = self.res.symbol(sym_id);
-                            let root_ty = self.out.symbol_types.get(&sym_id);
-                            matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                        }),
+                        None => self.is_mutable_place(receiver),
                     };
                     if !is_mut {
                         self.diags.push(
@@ -4114,12 +4098,7 @@ impl<'a> Checker<'a> {
                     let is_mut = match recv_mut_ref {
                         Some(true) => true,
                         Some(false) => false,
-                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                            let sym = self.res.symbol(sym_id);
-                            let root_ty = self.out.symbol_types.get(&sym_id);
-                            matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                        }),
+                        None => self.is_mutable_place(receiver),
                     };
                     if !is_mut {
                         self.diags.push(
@@ -4228,12 +4207,7 @@ impl<'a> Checker<'a> {
                     let is_mut = match recv_mut_ref {
                         Some(true) => true,
                         Some(false) => false,
-                        None => self.expr_root_symbol(receiver).is_some_and(|(sym_id, _)| {
-                            let sym = self.res.symbol(sym_id);
-                            let root_ty = self.out.symbol_types.get(&sym_id);
-                            matches!(sym.kind, SymbolKind::Local { mutable: true })
-                                || matches!(root_ty, Some(Type::Ref { mutable: true, .. }))
-                        }),
+                        None => self.is_mutable_place(receiver),
                     };
                     if !is_mut {
                         self.diags.push(
@@ -4781,6 +4755,58 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `expr` names a place the program may change: a `let mut` variable or a `&mut`, and
+    /// what they hold through fields and indexes.
+    fn is_mutable_place(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Path { .. } => self.expr_root_symbol(expr).is_some_and(|(id, _)| {
+                matches!(self.res.symbol(id).kind, SymbolKind::Local { mutable: true })
+                    || matches!(self.out.symbol_types.get(&id), Some(Type::Ref { mutable: true, .. }))
+            }),
+            ExprKind::Field { receiver, .. } | ExprKind::TupleIndex { receiver, .. } => {
+                let ty = self.out.expr_types.get(&receiver.id);
+                // `let mut r = &s` lets `r` change, not what it points to.
+                !matches!(ty, Some(Type::Ref { mutable: false, .. })) && self.is_mutable_place(receiver)
+            }
+            ExprKind::Index { receiver, .. } => match self.out.expr_types.get(&receiver.id) {
+                Some(Type::MutSlice(_)) => self.expr_root_symbol(receiver).is_some(),
+                Some(Type::Vec(_)) => self.is_mutable_place(receiver),
+                Some(Type::Ref { mutable: true, inner }) => {
+                    matches!(**inner, Type::Vec(_) | Type::MutSlice(_))
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn is_cloneable(&self, ty: &Type, seen: &mut Vec<String>) -> bool {
+        match ty {
+            Type::MutSlice(_) | Type::Arena | Type::TaskGroup(_) | Type::TaskReport(_) => false,
+            Type::Ref { mutable, .. } => !mutable,
+            Type::Vec(t) | Type::Box(t) | Type::HashSet(t) | Type::Option(t) => {
+                self.is_cloneable(t, seen)
+            }
+            Type::HashMap(a, b) | Type::Result(a, b) => {
+                self.is_cloneable(a, seen) && self.is_cloneable(b, seen)
+            }
+            Type::Tuple(ts) => ts.iter().all(|t| self.is_cloneable(t, seen)),
+            Type::Struct(n) | Type::Enum(n) => {
+                if seen.contains(n) {
+                    return true;
+                }
+                seen.push(n.clone());
+                let fields: Vec<Type> = match (self.out.structs.get(n), self.out.enums.get(n)) {
+                    (Some(s), _) => s.fields.iter().map(|(_, t)| t.clone()).collect(),
+                    (_, Some(e)) => e.variants.iter().flat_map(|v| v.fields.clone()).collect(),
+                    _ => Vec::new(),
+                };
+                fields.iter().all(|t| self.is_cloneable(t, seen))
+            }
+            _ => true,
+        }
+    }
+
     fn expr_root_symbol(&self, expr: &Expr) -> Option<(SymbolId, bool)> {
         let mut cur = expr;
         let mut has_steps = false;
@@ -4789,7 +4815,9 @@ impl<'a> Checker<'a> {
                 ExprKind::Path { segments, .. } if segments.len() == 1 => {
                     return self.res.node_symbols.get(&cur.id).map(|&id| (id, has_steps));
                 }
-                ExprKind::Field { receiver, .. } | ExprKind::TupleIndex { receiver, .. } => {
+                ExprKind::Field { receiver, .. }
+                | ExprKind::TupleIndex { receiver, .. }
+                | ExprKind::Index { receiver, .. } => {
                     has_steps = true;
                     cur = receiver;
                 }
@@ -5580,6 +5608,31 @@ fn map_ast_int_suffix(s: IntLitSuffix) -> IntType {
         IntLitSuffix::U32 => IntType::U32,
         IntLitSuffix::U64 => IntType::U64,
     }
+}
+
+/// Types of the internal functions of the standard library that work in parts (VELO-SPEC-050).
+fn sys_signature(name: &str) -> Option<(Vec<Type>, Type)> {
+    let byte = || Box::new(Type::Int(IntType::U8));
+    let bytes = || Type::Slice(byte());
+    let int = || Type::Int(IntType::I64);
+    let result = |t: Type| Type::Result(Box::new(t), Box::new(Type::Error));
+    let vec = || Type::Vec(byte());
+    let vec_mut = || Type::Ref { mutable: true, inner: Box::new(vec()) };
+    Some(match name {
+        "__velo_str_bytes" => (vec![Type::String], bytes()),
+        "__velo_str_adopt" => (vec![vec()], result(Type::String)),
+        "__velo_bytes_append" => (vec![vec_mut(), bytes()], Type::Unit),
+        "__velo_bytes_zero" => (vec![int()], vec()),
+        "__velo_bytes_clear" => (vec![vec_mut()], Type::Unit),
+        "__velo_bytes_find" => (vec![bytes(), Type::Int(IntType::U8), int()], int()),
+        "__velo_fs_open_read" => (vec![Type::String], result(int())),
+        "__velo_fs_open_write" => (vec![Type::String, Type::Bool], result(int())),
+        "__velo_fs_read" => (vec![int(), Type::MutSlice(byte())], result(int())),
+        "__velo_fs_write" => (vec![int(), bytes()], result(Type::Unit)),
+        "__velo_fs_close" => (vec![int()], result(Type::Unit)),
+        "__velo_io_write" => (vec![bytes()], result(Type::Unit)),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
